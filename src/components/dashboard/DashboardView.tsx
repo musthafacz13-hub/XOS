@@ -19,6 +19,7 @@ import {
   resolveGoalsWithSavings
 } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getMonthString } from '../../utils/formatters';
+import { formatDashboardPeriodLabel, normalizeDashboardPreset } from '../../utils/dateRangeFilter';
 import { EmptyState } from '../common/EmptyState';
 import { XOSModuleIcon } from '../icons/XOSIcons';
 import {
@@ -32,36 +33,27 @@ interface DashboardViewProps {
   dateFilter: DateRangeFilter;
   onOpenQuickAction: (action?: 'expense' | 'income' | 'attendance' | 'goal' | 'savings') => void;
   onNavigateTab: (tab: any) => void;
+  onEditCustomDateRange?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   dateFilter,
   onOpenQuickAction,
-  onNavigateTab
+  onNavigateTab,
+  onEditCustomDateRange
 }) => {
   const data = useXOSData();
-
-  const getPeriodLabel = (preset: DateRangeFilter['preset']) => {
-    switch (preset) {
-      case 'today': return 'Today';
-      case 'this_month': return 'This Month';
-      case 'last_month': return 'Last Month';
-      case 'this_year': return 'This Year';
-      case 'custom': return 'Custom Period';
-      default: return 'Current Period';
-    }
-  };
-
-  const periodLabel = getPeriodLabel(dateFilter.preset);
+  const activePreset = normalizeDashboardPreset(dateFilter.preset);
+  const periodLabel = formatDashboardPeriodLabel(dateFilter);
 
   const filteredIncomes = useMemo(
-    () => filterRecordsByDateRange(data.incomes, dateFilter.preset, dateFilter.startDate, dateFilter.endDate),
-    [data.incomes, dateFilter.preset, dateFilter.startDate, dateFilter.endDate]
+    () => filterRecordsByDateRange(data.incomes, activePreset, dateFilter.startDate, dateFilter.endDate),
+    [data.incomes, activePreset, dateFilter.startDate, dateFilter.endDate]
   );
 
   const filteredExpenses = useMemo(
-    () => filterRecordsByDateRange(data.expenses, dateFilter.preset, dateFilter.startDate, dateFilter.endDate),
-    [data.expenses, dateFilter.preset, dateFilter.startDate, dateFilter.endDate]
+    () => filterRecordsByDateRange(data.expenses, activePreset, dateFilter.startDate, dateFilter.endDate),
+    [data.expenses, activePreset, dateFilter.startDate, dateFilter.endDate]
   );
 
   const archivedGoalSavingsIds = useMemo(
@@ -193,6 +185,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Architectural Financial Stage */}
       <section aria-label="Financial Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
+        {activePreset === 'custom' && (
+          <div className="mb-3 px-1 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6e6e73]">
+            <span>
+              Showing <span className="font-medium text-[#1d1d1f]">{periodLabel}</span>
+            </span>
+            {onEditCustomDateRange && (
+              <button
+                type="button"
+                onClick={onEditCustomDateRange}
+                className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer"
+              >
+                Edit dates
+              </button>
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           {/* Focal Liquid Balance Anchor */}
           <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">

@@ -1,31 +1,28 @@
 import React from 'react';
 import { Plus } from 'lucide-react';
-import { DateFilterPreset, DateRangeFilter, UserSettings } from '../../types';
+import { DateRangeFilter, UserSettings } from '../../types';
 import { ActiveTab, NAV_ITEMS } from './Sidebar';
 import { XOSLogo } from '../common/XOSLogo';
 import { JarvisLogo } from '../ai/JarvisLogo';
-import { SegmentedControl } from '../ui/SegmentedControl';
 import { XOSModuleIcon } from '../icons/XOSIcons';
+import { DashboardDateFilterControl } from './DashboardDateFilterControl';
 
 interface HeaderProps {
   activeTab: ActiveTab;
   dateFilter: DateRangeFilter;
   setDateFilter: React.Dispatch<React.SetStateAction<DateRangeFilter>>;
+  isDateCustomizeOpen: boolean;
+  setIsDateCustomizeOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onOpenQuickAction: () => void;
   settings: UserSettings;
 }
-
-const PRESET_OPTIONS: { id: DateFilterPreset; label: string }[] = [
-  { id: 'today', label: 'Today' },
-  { id: 'this_month', label: 'This Month' },
-  { id: 'last_month', label: 'Last Month' },
-  { id: 'this_year', label: 'This Year' }
-];
 
 export const Header: React.FC<HeaderProps> = React.memo(({
   activeTab,
   dateFilter,
   setDateFilter,
+  isDateCustomizeOpen,
+  setIsDateCustomizeOpen,
   onOpenQuickAction
 }) => {
   const isJarvisAi = activeTab === 'ai-agent';
@@ -41,13 +38,6 @@ export const Header: React.FC<HeaderProps> = React.memo(({
     month: 'short',
     day: 'numeric'
   });
-
-  const handlePresetChange = (preset: DateFilterPreset) => {
-    setDateFilter(prev => ({
-      ...prev,
-      preset
-    }));
-  };
 
   const showDateFilter = activeTab === 'dashboard';
 
@@ -83,30 +73,12 @@ export const Header: React.FC<HeaderProps> = React.memo(({
       {!isJarvisAi && (
         <div className="flex items-center gap-2.5 shrink-0">
           {showDateFilter && (
-            <>
-              <div className="md:hidden">
-                <select
-                  value={dateFilter.preset}
-                  onChange={(e) => handlePresetChange(e.target.value as DateFilterPreset)}
-                  className="min-h-[40px] max-w-[140px] px-2.5 py-1.5 text-base sm:text-xs font-medium text-[#1d1d1f] bg-[#f5f5f7] border border-transparent rounded-xl focus:outline-none focus:bg-white focus:border-[#0071e3]"
-                  aria-label="Filter timeline"
-                >
-                  {PRESET_OPTIONS.map(opt => (
-                    <option key={opt.id} value={opt.id}>{opt.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="hidden md:block">
-                <SegmentedControl
-                  options={PRESET_OPTIONS}
-                  value={dateFilter.preset}
-                  onChange={handlePresetChange}
-                  ariaLabel="Dashboard date range"
-                  size="sm"
-                />
-              </div>
-            </>
+            <DashboardDateFilterControl
+              dateFilter={dateFilter}
+              setDateFilter={setDateFilter}
+              isCustomizeOpen={isDateCustomizeOpen}
+              setIsCustomizeOpen={setIsDateCustomizeOpen}
+            />
           )}
 
           <button

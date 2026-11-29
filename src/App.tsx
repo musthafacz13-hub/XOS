@@ -150,6 +150,13 @@ function XOSApplication() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [collapsed, setCollapsed] = useState(false);
   const [dateFilter, setDateFilter] = useState<DateRangeFilter>({ preset: 'this_month' });
+  const [isDateCustomizeOpen, setIsDateCustomizeOpen] = useState(false);
+
+  useEffect(() => {
+    if (activeTab !== 'dashboard' && isDateCustomizeOpen) {
+      setIsDateCustomizeOpen(false);
+    }
+  }, [activeTab, isDateCustomizeOpen]);
 
   // Quick Action Modal State (lazy-mounted on first open)
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
@@ -356,6 +363,8 @@ function XOSApplication() {
           activeTab={activeTab}
           dateFilter={dateFilter}
           setDateFilter={setDateFilter}
+          isDateCustomizeOpen={isDateCustomizeOpen}
+          setIsDateCustomizeOpen={setIsDateCustomizeOpen}
           onOpenQuickAction={handleOpenQuickAction}
           settings={data.settings}
         />
@@ -375,6 +384,7 @@ function XOSApplication() {
                   dateFilter={dateFilter}
                   onOpenQuickAction={handleOpenQuickAction}
                   onNavigateTab={setActiveTab}
+                  onEditCustomDateRange={() => setIsDateCustomizeOpen(true)}
                 />
               )}
 
