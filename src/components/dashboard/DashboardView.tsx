@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -6,6 +6,7 @@ import {
   CalendarCheck,
   Plus
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useXOSData } from '../../hooks/useXOSData';
 import { DateRangeFilter } from '../../types';
 import {
@@ -14,7 +15,6 @@ import {
   calculateMonthlySalarySummary,
   calculateDebtSummary,
   calculateSeparateDebtTotals,
-  filterRecordsByDateRange,
   isSalaryConfigured,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
@@ -42,18 +42,67 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab,
   onEditCustomDateRange
 }) => {
+  const { user } = useAuth();
   const data = useXOSData();
   const activePreset = normalizeDashboardPreset(dateFilter.preset);
   const periodLabel = formatDashboardPeriodLabel(dateFilter);
+  const { fetchDashboardPeriodData, dashboardPeriod } = data;
+  const periodRevision = dashboardPeriod.revision;
+  const isSupabaseBackend = data.backendStatus.persistenceMode === 'supabase';
+
+  useEffect(() => {
+    if (isSupabaseBackend && !user?.id) {
+      return;
+    }
+    void fetchDashboardPeriodData({
+      preset: activePreset,
+      startDate: dateFilter.startDate,
+      endDate: dateFilter.endDate
+    }).catch(() => {
+      // Handled safely via repository dashboardPeriod.error state
+    });
+  }, [
+    fetchDashboardPeriodData,
+    activePreset,
+    dateFilter.startDate,
+    dateFilter.endDate,
+    user?.id,
+    periodRevision,
+    isSupabaseBackend
+  ]);
+
+  const periodDataMatchesActiveFilter = useMemo(() => {
+    const pd = dashboardPeriod.data;
+    if (!pd) return false;
+    if (isSupabaseBackend && user?.id && pd.userId !== user.id) return false;
+    if (pd.preset !== activePreset) return false;
+    if (activePreset === 'custom') {
+      return (
+        pd.startDate === (dateFilter.startDate?.trim() || '') &&
+        pd.endDate === (dateFilter.endDate?.trim() || '')
+      );
+    }
+    return true;
+  }, [
+    dashboardPeriod.data,
+    isSupabaseBackend,
+    user?.id,
+    activePreset,
+    dateFilter.startDate,
+    dateFilter.endDate
+  ]);
+
+  const isPeriodLoading = dashboardPeriod.loading;
+  const periodError = dashboardPeriod.error;
 
   const filteredIncomes = useMemo(
-    () => filterRecordsByDateRange(data.incomes, activePreset, dateFilter.startDate, dateFilter.endDate),
-    [data.incomes, activePreset, dateFilter.startDate, dateFilter.endDate]
+    () => (periodDataMatchesActiveFilter ? dashboardPeriod.data!.incomes : []),
+    [periodDataMatchesActiveFilter, dashboardPeriod.data]
   );
 
   const filteredExpenses = useMemo(
-    () => filterRecordsByDateRange(data.expenses, activePreset, dateFilter.startDate, dateFilter.endDate),
-    [data.expenses, activePreset, dateFilter.startDate, dateFilter.endDate]
+    () => (periodDataMatchesActiveFilter ? dashboardPeriod.data!.expenses : []),
+    [periodDataMatchesActiveFilter, dashboardPeriod.data]
   );
 
   const archivedGoalSavingsIds = useMemo(
@@ -201,6 +250,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
         )}
+        {periodError && (
+          <div
+            role="status"
+            className="mb-3 px-3 py-2 rounded-xl bg-white border border-[#b42318]/20 flex flex-wrap items-center justify-between gap-2 text-xs text-[#b42318]"
+          >
+            <span>{periodError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                void fetchDashboardPeriodData(
+                  {
+                    preset: activePreset,
+                    startDate: dateFilter.startDate,
+                    endDate: dateFilter.endDate
+                  },
+                  { forceRefresh: true }
+                ).catch(() => {});
+              }}
+              className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           {/* Focal Liquid Balance Anchor */}
           <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
@@ -220,20 +293,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Unified 4-Cell Financial Ledger Rail */}
           <div className="lg:col-span-8 rounded-2xl bg-white border border-black/[0.06] grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:grid-rows-2 overflow-hidden">
-            <div className="p-5 sm:border-b sm:border-r border-black/[0.06] flex flex-col justify-between gap-1.5">
+            <div
+              aria-busy={isPeriodLoading}
+              className="p-5 sm:border-b sm:border-r border-black/[0.06] flex flex-col justify-between gap-1.5"
+            >
               <span className="text-xs font-medium text-[#6e6e73]">Income Summary</span>
-              <div className="text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#1f7a4c]">
-                {formatCurrency(financialTotals.totalIncome, data.settings.currency)}
+              <div
+                className={`text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#1f7a4c] transition-opacity ${
+                  isPeriodLoading ? 'opacity-60' : 'opacity-100'
+                }`}
+              >
+                {isPeriodLoading && !periodDataMatchesActiveFilter ? (
+                  <span className="text-base font-medium text-[#6e6e73] font-sans">Loading...</span>
+                ) : (
+                  formatCurrency(financialTotals.totalIncome, data.settings.currency)
+                )}
               </div>
               <span className="text-xs text-[#86868b]">
                 {filteredIncomes.length} {filteredIncomes.length === 1 ? 'entry' : 'entries'} · {periodLabel}
               </span>
             </div>
 
-            <div className="p-5 sm:border-b border-black/[0.06] flex flex-col justify-between gap-1.5">
+            <div
+              aria-busy={isPeriodLoading}
+              className="p-5 sm:border-b border-black/[0.06] flex flex-col justify-between gap-1.5"
+            >
               <span className="text-xs font-medium text-[#6e6e73]">Expense Summary</span>
-              <div className="text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#1d1d1f]">
-                {formatCurrency(financialTotals.totalExpenses, data.settings.currency)}
+              <div
+                className={`text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#1d1d1f] transition-opacity ${
+                  isPeriodLoading ? 'opacity-60' : 'opacity-100'
+                }`}
+              >
+                {isPeriodLoading && !periodDataMatchesActiveFilter ? (
+                  <span className="text-base font-medium text-[#6e6e73] font-sans">Loading...</span>
+                ) : (
+                  formatCurrency(financialTotals.totalExpenses, data.settings.currency)
+                )}
               </div>
               <span className="text-xs text-[#86868b]">
                 {filteredExpenses.length} {filteredExpenses.length === 1 ? 'transaction' : 'transactions'} · {periodLabel}

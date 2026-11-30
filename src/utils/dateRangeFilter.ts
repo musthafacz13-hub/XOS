@@ -241,3 +241,138 @@ export function formatDashboardPeriodLabel(dateFilter: DateRangeFilter): string 
 
   return 'Custom Range';
 }
+
+export type DashboardQueryBoundsResult =
+  | {
+      valid: true;
+      preset: DashboardDateFilterPreset;
+      startDate: string;
+      endDate: string;
+      accountCreationDate: string | null;
+      today: string;
+    }
+  | {
+      valid: false;
+      error: string;
+    };
+
+/**
+ * Computes inclusive YYYY-MM-01 .. YYYY-MM-<lastDay> local calendar bounds for the active month.
+ */
+export function getCurrentMonthDateBounds(
+  now: Date = new Date(),
+  utcOffsetMinutes?: number
+): { startDate: string; endDate: string } {
+  const today = getLocalTodayDateString(now, utcOffsetMinutes);
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const lastDay = new Date(year, month, 0).getDate();
+  const ym = `${year}-${String(month).padStart(2, '0')}`;
+  return {
+    startDate: `${ym}-01`,
+    endDate: `${ym}-${String(lastDay).padStart(2, '0')}`
+  };
+}
+
+/**
+ * Validates and resolves a Dashboard date filter strictly on the backend boundary
+ * into inclusive YYYY-MM-DD startDate and endDate SQL bounds.
+ * Rejects unsupported presets, unvalidated custom ranges, future dates, inverted ranges,
+ * and ranges earlier than the authenticated user's account creation date.
+ */
+export function resolveDashboardQueryBounds(
+  filter: DateRangeFilter,
+  createdAt?: string | null,
+  now: Date = new Date(),
+  utcOffsetMinutes?: number,
+  options?: { requireAccountCreationDateForCustom?: boolean }
+): DashboardQueryBoundsResult {
+  if (!filter || typeof filter !== 'object') {
+    return {
+      valid: false,
+      error: 'A valid dashboard date filter is required.'
+    };
+  }
+
+  if (filter.preset !== 'today' && filter.preset !== 'this_month' && filter.preset !== 'custom') {
+    return {
+      valid: false,
+      error: `Unsupported dashboard date filter preset: ${String(filter.preset)}.`
+    };
+  }
+
+  const today = getLocalTodayDateString(now, utcOffsetMinutes);
+  const accountCreationDate = resolveAccountCreationDate(createdAt, utcOffsetMinutes);
+
+  if (filter.preset === 'today') {
+    return {
+      valid: true,
+      preset: 'today',
+      startDate: today,
+      endDate: today,
+      accountCreationDate,
+      today
+    };
+  }
+
+  if (filter.preset === 'this_month') {
+    const { startDate, endDate } = getCurrentMonthDateBounds(now, utcOffsetMinutes);
+    return {
+      valid: true,
+      preset: 'this_month',
+      startDate,
+      endDate,
+      accountCreationDate,
+      today
+    };
+  }
+
+  const requireCreationDate = options?.requireAccountCreationDateForCustom !== false;
+  if (requireCreationDate) {
+    const validation = validateCustomDateRange({
+      startDate: filter.startDate,
+      endDate: filter.endDate,
+      accountCreationDate,
+      today
+    });
+    if (!validation.valid) {
+      return {
+        valid: false,
+        error: validation.error
+      };
+    }
+    return {
+      valid: true,
+      preset: 'custom',
+      startDate: validation.startDate,
+      endDate: validation.endDate,
+      accountCreationDate,
+      today
+    };
+  }
+
+  const cleanStart = typeof filter.startDate === 'string' ? filter.startDate.trim() : '';
+  const cleanEnd = typeof filter.endDate === 'string' ? filter.endDate.trim() : '';
+  if (!cleanStart || !isValidCalendarDateString(cleanStart)) {
+    return { valid: false, error: 'Please enter a valid From date.' };
+  }
+  if (!cleanEnd || !isValidCalendarDateString(cleanEnd)) {
+    return { valid: false, error: 'Please enter a valid To date.' };
+  }
+  if (cleanStart > today || cleanEnd > today) {
+    return { valid: false, error: 'Future dates cannot be selected. End date cannot be later than today.' };
+  }
+  if (cleanStart > cleanEnd) {
+    return { valid: false, error: 'Start date cannot be after end date.' };
+  }
+
+  return {
+    valid: true,
+    preset: 'custom',
+    startDate: cleanStart,
+    endDate: cleanEnd,
+    accountCreationDate,
+    today
+  };
+}
+

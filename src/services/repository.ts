@@ -7,6 +7,7 @@ import {
   CurrencyCode,
   DashboardWidgetConfig,
   DateFormat,
+  DateRangeFilter,
   Debt,
   DebtDirection,
   DebtRepayment,
@@ -41,6 +42,7 @@ import {
 } from '../utils/formatters';
 import { calculateDailyEarnedSalary, resolveAttendanceDayType } from '../utils/calculations';
 import { isSafeExternalUrl, sanitizeDatabaseErrorMessage } from '../utils/authValidation';
+import { DashboardDateFilterPreset, resolveDashboardQueryBounds } from '../utils/dateRangeFilter';
 import { supabase, isSupabaseConfigured } from './supabase';
 import { apiOptimization } from './apiClient';
 
@@ -51,6 +53,35 @@ export interface FetchTableError {
 
 export interface FetchAllResult {
   partialErrors: FetchTableError[];
+  stale: boolean;
+}
+
+export interface DashboardPeriodData {
+  preset: DashboardDateFilterPreset;
+  startDate: string;
+  endDate: string;
+  expenses: Expense[];
+  incomes: Income[];
+  userId: string;
+  fetchedAt: number;
+}
+
+export interface DashboardPeriodState {
+  loading: boolean;
+  error: string | null;
+  data: DashboardPeriodData | null;
+  revision: number;
+  lastQueryKey: string | null;
+}
+
+export interface DashboardPeriodFetchOptions {
+  forceRefresh?: boolean;
+  now?: Date;
+  utcOffsetMinutes?: number;
+}
+
+export interface DashboardPeriodFetchResult {
+  data: DashboardPeriodData | null;
   stale: boolean;
 }
 
@@ -193,6 +224,71 @@ let resetInFlightPromise: Promise<void> | null = null;
 const archiveGoalInFlightPromises = new Map<string, Promise<void>>();
 const debtRepaymentQueues = new Map<string, Promise<unknown>>();
 const legacyNoteLinkedExpenseIds = new Set<string>();
+
+const EXPENSE_DASHBOARD_COLUMNS =
+  'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, debt_repayment_id, created_at';
+const INCOME_DASHBOARD_COLUMNS =
+  'id, user_id, title, amount, source, income_date, income_time, notes, salary_payout_id, created_at';
+const DASHBOARD_PERIOD_CACHE_TTL_MS = 30000;
+
+let dashboardFetchSeq = 0;
+let dashboardAbortController: AbortController | null = null;
+let inFlightDashboardFetch: {
+  userId: string;
+  queryKey: string;
+  seq: number;
+  promise: Promise<DashboardPeriodFetchResult>;
+} | null = null;
+const dashboardPeriodCache = new Map<string, { data: DashboardPeriodData; timestamp: number; ttl: number }>();
+
+let dashboardPeriodState: DashboardPeriodState = {
+  loading: false,
+  error: null,
+  data: null,
+  revision: 0,
+  lastQueryKey: null
+};
+
+function deduplicateById<T extends { id: string }>(records: T[]): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of records) {
+    if (!item || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+  }
+  return result;
+}
+
+function invalidateDashboardPeriodCache(bumpRevision: boolean = true): void {
+  dashboardPeriodCache.clear();
+  apiOptimization.invalidateCache('dashboard:period:');
+  inFlightDashboardFetch = null;
+  if (bumpRevision) {
+    dashboardPeriodState = {
+      ...dashboardPeriodState,
+      revision: dashboardPeriodState.revision + 1
+    };
+  }
+}
+
+function resetDashboardPeriodState(): void {
+  dashboardFetchSeq += 1;
+  if (dashboardAbortController) {
+    dashboardAbortController.abort();
+    dashboardAbortController = null;
+  }
+  inFlightDashboardFetch = null;
+  dashboardPeriodCache.clear();
+  apiOptimization.invalidateCache('dashboard:period:');
+  dashboardPeriodState = {
+    loading: false,
+    error: null,
+    data: null,
+    revision: dashboardPeriodState.revision + 1,
+    lastQueryKey: null
+  };
+}
 
 function enqueueDebtRepaymentOp<T>(debtId: string, task: () => Promise<T>): Promise<T> {
   const previous = debtRepaymentQueues.get(debtId) || Promise.resolve();
@@ -1048,6 +1144,7 @@ export const repository = {
       hydratedUserId = null;
       isHydrating = false;
       inFlightFetchAll = null;
+      resetDashboardPeriodState();
     }
   },
 
@@ -1426,6 +1523,288 @@ export const repository = {
     return runFetch;
   },
 
+  getDashboardPeriodState(): DashboardPeriodState {
+    return dashboardPeriodState;
+  },
+
+  invalidateDashboardPeriodCache(): void {
+    invalidateDashboardPeriodCache(true);
+    notifyListeners();
+  },
+
+  /**
+   * Dedicated Dashboard period query path:
+   * Fetches only expenses and incomes within the validated inclusive date range
+   * for the authenticated Supabase session user without modifying global full-history state.
+   */
+  async fetchDashboardPeriodData(
+    filter: DateRangeFilter,
+    options?: DashboardPeriodFetchOptions
+  ): Promise<DashboardPeriodFetchResult> {
+    const forceRefresh = Boolean(options?.forceRefresh);
+    const now = options?.now ?? new Date();
+    const utcOffsetMinutes = options?.utcOffsetMinutes;
+
+    if (!isBackendActive()) {
+      const bounds = resolveDashboardQueryBounds(filter, undefined, now, utcOffsetMinutes, {
+        requireAccountCreationDateForCustom: false
+      });
+      if (!bounds.valid) {
+        dashboardPeriodState = {
+          ...dashboardPeriodState,
+          loading: false,
+          error: bounds.error
+        };
+        notifyListeners();
+        throw new Error(bounds.error);
+      }
+
+      const periodExpenses = deduplicateById(
+        memoryState.expenses.filter(
+          e => Boolean(e.date) && e.date >= bounds.startDate && e.date <= bounds.endDate
+        )
+      );
+      const periodIncomes = deduplicateById(
+        memoryState.incomes.filter(
+          i => Boolean(i.date) && i.date >= bounds.startDate && i.date <= bounds.endDate
+        )
+      );
+
+      const periodData: DashboardPeriodData = {
+        preset: bounds.preset,
+        startDate: bounds.startDate,
+        endDate: bounds.endDate,
+        expenses: periodExpenses,
+        incomes: periodIncomes,
+        userId: activeUserId || 'local',
+        fetchedAt: Date.now()
+      };
+
+      const queryKey = `local:${bounds.preset}:${bounds.startDate}:${bounds.endDate}:r${dashboardPeriodState.revision}`;
+      dashboardPeriodState = {
+        ...dashboardPeriodState,
+        loading: false,
+        error: null,
+        data: periodData,
+        lastQueryKey: queryKey
+      };
+      notifyListeners();
+      return { data: periodData, stale: false };
+    }
+
+    const client = getClient();
+    const { data: sessionData, error: sessionError } = await client.auth.getSession();
+
+    if (sessionError) {
+      const msg = sanitizeDatabaseErrorMessage(sessionError, 'Could not verify authentication session.');
+      dashboardPeriodState = {
+        ...dashboardPeriodState,
+        loading: false,
+        error: msg,
+        data: null
+      };
+      notifyListeners();
+      throw new Error(msg);
+    }
+
+    const sessionUser = sessionData?.session?.user || null;
+    if (!sessionUser || !sessionUser.id) {
+      const msg = 'Your session has expired. Please sign in again.';
+      dashboardPeriodState = {
+        ...dashboardPeriodState,
+        loading: false,
+        error: msg,
+        data: null
+      };
+      notifyListeners();
+      throw new Error(msg);
+    }
+
+    if (activeUserId !== null && sessionUser.id !== activeUserId) {
+      const msg = 'Active user session changed. Please reload before querying dashboard data.';
+      dashboardPeriodState = {
+        ...dashboardPeriodState,
+        loading: false,
+        error: msg,
+        data: null
+      };
+      notifyListeners();
+      throw new Error(msg);
+    }
+
+    const expectedUserId = sessionUser.id;
+    const trustedCreatedAt = sessionUser.created_at ?? null;
+    const bounds = resolveDashboardQueryBounds(filter, trustedCreatedAt, now, utcOffsetMinutes, {
+      requireAccountCreationDateForCustom: true
+    });
+
+    if (!bounds.valid) {
+      dashboardPeriodState = {
+        ...dashboardPeriodState,
+        loading: false,
+        error: bounds.error
+      };
+      notifyListeners();
+      throw new Error(bounds.error);
+    }
+
+    const currentRevision = dashboardPeriodState.revision;
+    const cacheKey = `dashboard:period:${expectedUserId}:${bounds.preset}:${bounds.startDate}:${bounds.endDate}:r${currentRevision}`;
+
+    if (!forceRefresh) {
+      const cached = dashboardPeriodCache.get(cacheKey);
+      if (cached && Date.now() - cached.timestamp < cached.ttl) {
+        dashboardPeriodState = {
+          ...dashboardPeriodState,
+          loading: false,
+          error: null,
+          data: cached.data,
+          lastQueryKey: cacheKey
+        };
+        notifyListeners();
+        return { data: cached.data, stale: false };
+      }
+
+      if (
+        inFlightDashboardFetch &&
+        inFlightDashboardFetch.userId === expectedUserId &&
+        inFlightDashboardFetch.queryKey === cacheKey
+      ) {
+        return inFlightDashboardFetch.promise;
+      }
+    }
+
+    if (dashboardAbortController) {
+      dashboardAbortController.abort();
+      dashboardAbortController = null;
+    }
+
+    const controller = new AbortController();
+    dashboardAbortController = controller;
+    const mySeq = ++dashboardFetchSeq;
+
+    dashboardPeriodState = {
+      ...dashboardPeriodState,
+      loading: true,
+      error: null
+    };
+    notifyListeners();
+
+    const isStale = () =>
+      mySeq !== dashboardFetchSeq ||
+      controller.signal.aborted ||
+      (activeUserId !== null && activeUserId !== expectedUserId);
+
+    const runPeriodQuery = (async (): Promise<DashboardPeriodFetchResult> => {
+      try {
+        let expensesQuery: any = client
+          .from('expenses')
+          .select(EXPENSE_DASHBOARD_COLUMNS)
+          .eq('user_id', expectedUserId)
+          .gte('expense_date', bounds.startDate)
+          .lte('expense_date', bounds.endDate)
+          .order('expense_date', { ascending: false });
+
+        if (typeof expensesQuery.abortSignal === 'function') {
+          expensesQuery = expensesQuery.abortSignal(controller.signal);
+        }
+
+        let incomesQuery: any = client
+          .from('incomes')
+          .select(INCOME_DASHBOARD_COLUMNS)
+          .eq('user_id', expectedUserId)
+          .gte('income_date', bounds.startDate)
+          .lte('income_date', bounds.endDate)
+          .order('income_date', { ascending: false });
+
+        if (typeof incomesQuery.abortSignal === 'function') {
+          incomesQuery = incomesQuery.abortSignal(controller.signal);
+        }
+
+        const [expensesRes, incomesRes] = await Promise.all([expensesQuery, incomesQuery]);
+
+        if (isStale()) {
+          return { data: null, stale: true };
+        }
+
+        if (expensesRes?.error) {
+          throw new Error(
+            sanitizeDatabaseErrorMessage(expensesRes.error, 'Database error: Could not load dashboard expenses.')
+          );
+        }
+        if (incomesRes?.error) {
+          throw new Error(
+            sanitizeDatabaseErrorMessage(incomesRes.error, 'Database error: Could not load dashboard income.')
+          );
+        }
+
+        const rawExpenses: any[] = Array.isArray(expensesRes?.data) ? expensesRes.data : [];
+        const rawIncomes: any[] = Array.isArray(incomesRes?.data) ? incomesRes.data : [];
+
+        const mappedExpenses: Expense[] = deduplicateById<Expense>(
+          rawExpenses.map(row => mapExpenseRow(row))
+        );
+        const mappedIncomes: Income[] = deduplicateById<Income>(
+          rawIncomes.map(row => mapIncomeRow(row))
+        );
+
+        const periodData: DashboardPeriodData = {
+          preset: bounds.preset,
+          startDate: bounds.startDate,
+          endDate: bounds.endDate,
+          expenses: mappedExpenses,
+          incomes: mappedIncomes,
+          userId: expectedUserId,
+          fetchedAt: Date.now()
+        };
+
+        dashboardPeriodCache.set(cacheKey, {
+          data: periodData,
+          timestamp: Date.now(),
+          ttl: DASHBOARD_PERIOD_CACHE_TTL_MS
+        });
+
+        dashboardPeriodState = {
+          ...dashboardPeriodState,
+          loading: false,
+          error: null,
+          data: periodData,
+          lastQueryKey: cacheKey
+        };
+        notifyListeners();
+        return { data: periodData, stale: false };
+      } catch (err) {
+        if (isStale() || classifyFetchError(err) === 'abort') {
+          return { data: null, stale: true };
+        }
+        const safeMessage = sanitizeDatabaseErrorMessage(err, 'Unable to load dashboard period data.');
+        dashboardPeriodState = {
+          ...dashboardPeriodState,
+          loading: false,
+          error: safeMessage
+        };
+        notifyListeners();
+        throw new Error(safeMessage);
+      } finally {
+        if (inFlightDashboardFetch?.seq === mySeq) {
+          inFlightDashboardFetch = null;
+        }
+        if (dashboardAbortController === controller) {
+          dashboardAbortController = null;
+        }
+      }
+    })();
+
+    inFlightDashboardFetch = {
+      userId: expectedUserId,
+      queryKey: cacheKey,
+      seq: mySeq,
+      promise: runPeriodQuery
+    };
+
+    return runPeriodQuery;
+  },
+
   /**
    * Reset local state on user sign out / user switch
    */
@@ -1436,6 +1815,7 @@ export const repository = {
     isHydrating = false;
     inFlightFetchAll = null;
     legacyNoteLinkedExpenseIds.clear();
+    resetDashboardPeriodState();
     memoryState.expenses = [];
     memoryState.incomes = [];
     memoryState.attendance = [];
@@ -2120,6 +2500,7 @@ export const repository = {
 
   saveExpenses(expenses: Expense[]) {
     memoryState.expenses = [...expenses];
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
 
@@ -2214,6 +2595,7 @@ export const repository = {
         confirmedExpense,
         ...memoryState.expenses.filter(e => e.id !== confirmedExpense.id)
       ];
+      invalidateDashboardPeriodCache(true);
       notifyListeners();
       return confirmedExpense;
     }
@@ -2228,6 +2610,7 @@ export const repository = {
       createdAt: getTodayString()
     };
     memoryState.expenses = [newExpense, ...memoryState.expenses];
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
     return newExpense;
   },
@@ -2318,11 +2701,13 @@ export const repository = {
 
       const confirmed = mapExpenseRow(data);
       memoryState.expenses = memoryState.expenses.map(e => (e.id === id ? confirmed : e));
+      invalidateDashboardPeriodCache(true);
       notifyListeners();
       return;
     }
 
     memoryState.expenses = memoryState.expenses.map(e => (e.id === id ? { ...e, ...updates } : e));
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
 
@@ -2354,6 +2739,7 @@ export const repository = {
     }
 
     memoryState.expenses = memoryState.expenses.filter(e => e.id !== id);
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
 
@@ -2364,6 +2750,7 @@ export const repository = {
 
   saveIncomes(incomes: Income[]) {
     memoryState.incomes = [...incomes];
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
 
@@ -2451,6 +2838,7 @@ export const repository = {
         confirmedIncome,
         ...memoryState.incomes.filter(i => i.id !== confirmedIncome.id)
       ];
+      invalidateDashboardPeriodCache(true);
       notifyListeners();
       return confirmedIncome;
     }
@@ -2462,6 +2850,7 @@ export const repository = {
       createdAt: getTodayString()
     };
     memoryState.incomes = [newIncome, ...memoryState.incomes];
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
     return newIncome;
   },
@@ -2510,11 +2899,13 @@ export const repository = {
 
       const confirmed = mapIncomeRow(data);
       memoryState.incomes = memoryState.incomes.map(i => (i.id === id ? confirmed : i));
+      invalidateDashboardPeriodCache(true);
       notifyListeners();
       return;
     }
 
     memoryState.incomes = memoryState.incomes.map(i => (i.id === id ? { ...i, ...updates } : i));
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
 
@@ -2546,6 +2937,7 @@ export const repository = {
     }
 
     memoryState.incomes = memoryState.incomes.filter(i => i.id !== id);
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
 
@@ -3289,6 +3681,9 @@ export const repository = {
       );
       memoryState.salaryPayouts = [confirmedPayout, ...nextPayouts];
 
+      if (confirmedIncome || replacedIds.size > 0) {
+        invalidateDashboardPeriodCache(true);
+      }
       notifyListeners();
       return confirmedPayout;
     }
@@ -3324,6 +3719,9 @@ export const repository = {
     }
 
     memoryState.salaryPayouts = [newPayout, ...remainingPayouts];
+    if (syncToIncome || matchingPayouts.length > 0) {
+      invalidateDashboardPeriodCache(true);
+    }
     notifyListeners();
     return newPayout;
   },
@@ -3343,6 +3741,7 @@ export const repository = {
 
     memoryState.incomes = memoryState.incomes.filter(i => i.salaryPayoutId !== id);
     memoryState.salaryPayouts = memoryState.salaryPayouts.filter(p => p.id !== id);
+    invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
 
@@ -3627,6 +4026,7 @@ export const repository = {
           if (deletedLegacyExpenseIds.size > 0) {
             memoryState.expenses = memoryState.expenses.filter(e => !deletedLegacyExpenseIds.has(e.id));
             deletedLegacyExpenseIds.forEach(eid => legacyNoteLinkedExpenseIds.delete(eid));
+            invalidateDashboardPeriodCache(true);
           }
           notifyListeners();
           throw new Error(
@@ -3647,6 +4047,7 @@ export const repository = {
       memoryState.expenses = memoryState.expenses.filter(
         e => !e.debtRepaymentId || !repaymentIds.has(e.debtRepaymentId)
       );
+      invalidateDashboardPeriodCache(true);
     }
     notifyListeners();
   },
@@ -3907,6 +4308,9 @@ export const repository = {
             );
           }
 
+          if (confirmedExpense) {
+            invalidateDashboardPeriodCache(true);
+          }
           notifyListeners();
           return confirmedRep;
         }
@@ -3934,6 +4338,7 @@ export const repository = {
             createdAt: getTodayString()
           };
           memoryState.expenses = [newExpense, ...memoryState.expenses];
+          invalidateDashboardPeriodCache(true);
         }
 
         const totalRepaidNow = existingRepaid + repayment.amount;
@@ -4023,6 +4428,7 @@ export const repository = {
           if (deletedLegacyExpenseIds.size > 0) {
             memoryState.expenses = memoryState.expenses.filter(e => !deletedLegacyExpenseIds.has(e.id));
             deletedLegacyExpenseIds.forEach(eid => legacyNoteLinkedExpenseIds.delete(eid));
+            invalidateDashboardPeriodCache(true);
           }
           notifyListeners();
           throw new Error(
@@ -4037,6 +4443,9 @@ export const repository = {
 
       linkedExpenses.forEach(e => legacyNoteLinkedExpenseIds.delete(e.id));
       memoryState.expenses = memoryState.expenses.filter(e => e.debtRepaymentId !== id);
+      if (linkedExpenses.length > 0) {
+        invalidateDashboardPeriodCache(true);
+      }
       notifyListeners();
       return;
     }
@@ -4044,6 +4453,9 @@ export const repository = {
     memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.id !== id);
     linkedExpenses.forEach(e => legacyNoteLinkedExpenseIds.delete(e.id));
     memoryState.expenses = memoryState.expenses.filter(e => e.debtRepaymentId !== id);
+    if (linkedExpenses.length > 0) {
+      invalidateDashboardPeriodCache(true);
+    }
 
     const targetDebt = memoryState.debts.find(d => d.id === targetRepayment.debt_id);
     if (targetDebt) {
@@ -4074,6 +4486,7 @@ export const repository = {
     isHydrating = false;
     inFlightFetchAll = null;
     legacyNoteLinkedExpenseIds.clear();
+    resetDashboardPeriodState();
     memoryState.goals = [];
     memoryState.expenses = [];
     memoryState.incomes = [];
@@ -4127,6 +4540,7 @@ export const repository = {
       isHydrating = false;
       inFlightFetchAll = null;
       legacyNoteLinkedExpenseIds.clear();
+      resetDashboardPeriodState();
       memoryState.goals = [];
       memoryState.expenses = [];
       memoryState.incomes = [];
@@ -4204,6 +4618,7 @@ export const repository = {
       if (Array.isArray(data.salaryPayouts)) memoryState.salaryPayouts = [...data.salaryPayouts];
       if (Array.isArray(data.debts)) memoryState.debts = [...data.debts];
       if (Array.isArray(data.debtRepayments)) memoryState.debtRepayments = [...data.debtRepayments];
+      invalidateDashboardPeriodCache(true);
       notifyListeners();
       return true;
     } catch (e) {

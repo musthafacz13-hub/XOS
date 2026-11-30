@@ -39,6 +39,11 @@ const REPOSITORY_ACTIONS = {
 
   clearAllData: () => repository.clearAllData(),
   resetUserData: () => repository.resetUserData(),
+  fetchDashboardPeriodData: (
+    filter: Parameters<typeof repository.fetchDashboardPeriodData>[0],
+    options?: Parameters<typeof repository.fetchDashboardPeriodData>[1]
+  ) => repository.fetchDashboardPeriodData(filter, options),
+  invalidateDashboardPeriodCache: () => repository.invalidateDashboardPeriodCache(),
   exportJSON: () => repository.exportJSON(),
   importJSON: (s: string) => repository.importJSON(s)
 };
@@ -66,6 +71,7 @@ export function useXOSData() {
   const backendStatus = repository.getBackendStatus();
   const fetchErrors = repository.getFetchErrors();
   const hydrationState = repository.getHydrationState();
+  const dashboardPeriod = repository.getDashboardPeriodState();
 
   return useMemo(
     () => ({
@@ -83,6 +89,7 @@ export function useXOSData() {
       fetchErrors,
       hasHydrated: hydrationState.hasHydrated,
       isHydrating: hydrationState.isHydrating,
+      dashboardPeriod,
       ...REPOSITORY_ACTIONS
     }),
     [
@@ -99,7 +106,8 @@ export function useXOSData() {
       backendStatus,
       fetchErrors,
       hydrationState.hasHydrated,
-      hydrationState.isHydrating
+      hydrationState.isHydrating,
+      dashboardPeriod
     ]
   );
 }
