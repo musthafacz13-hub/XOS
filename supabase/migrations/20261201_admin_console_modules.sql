@@ -86,6 +86,45 @@ CREATE POLICY "admin_announcements_select_published_or_admin"
     )
   );
 
+-- Safely reconcile any legacy rows from public.announcements (if that table exists)
+-- into public.admin_announcements without dropping or altering public.announcements.
+DO $$
+BEGIN
+  IF to_regclass('public.announcements') IS NOT NULL THEN
+    INSERT INTO public.admin_announcements (
+      id,
+      title,
+      body,
+      severity,
+      audience,
+      is_published,
+      starts_at,
+      ends_at,
+      created_by_email,
+      created_at,
+      updated_at
+    )
+    SELECT
+      COALESCE(NULLIF(j->>'id', '')::uuid, gen_random_uuid()),
+      LEFT(COALESCE(NULLIF(BTRIM(j->>'title'), ''), 'Announcement'), 160),
+      LEFT(COALESCE(NULLIF(BTRIM(COALESCE(j->>'body', j->>'content', j->>'message')), ''), 'Announcement'), 4000),
+      CASE WHEN (j->>'severity') IN ('info', 'success', 'warning', 'critical') THEN j->>'severity' ELSE 'info' END,
+      CASE WHEN (j->>'audience') IN ('all', 'authenticated', 'new_users') THEN j->>'audience' ELSE 'all' END,
+      COALESCE((j->>'is_published')::boolean, true),
+      NULLIF(j->>'starts_at', '')::timestamptz,
+      NULLIF(j->>'ends_at', '')::timestamptz,
+      COALESCE(j->>'created_by_email', ''),
+      COALESCE(NULLIF(j->>'created_at', '')::timestamptz, NOW()),
+      COALESCE(NULLIF(j->>'updated_at', '')::timestamptz, NOW())
+    FROM public.announcements a
+    CROSS JOIN LATERAL to_jsonb(a) AS j
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE NOTICE 'Skipped legacy public.announcements reconciliation: %', SQLERRM;
+END $$;
+
 -- ============================================================================
 -- 3. SUPPORT TICKETS & MESSAGES
 -- ============================================================================

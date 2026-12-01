@@ -41,6 +41,7 @@ export interface AdminAuthDeps {
   fetchImpl?: typeof fetch;
   authTimeoutMs?: number;
   supabaseUrl?: string;
+  viteSupabaseUrl?: string;
   supabaseAnonKey?: string;
   supabaseServiceRoleKey?: string;
 }
@@ -57,11 +58,20 @@ interface SupabaseAuthUserResponse {
 }
 
 interface AdminUserRow {
+  id?: string;
   user_id?: string;
   email?: string;
   role?: string;
   is_active?: boolean;
 }
+
+export type OwnerDiagnosticCode =
+  | 'OWNER_ROLE_MISSING'
+  | 'ADMIN_DIRECTORY_RECORD_MISSING'
+  | 'ADMIN_ACCOUNT_INACTIVE'
+  | 'ADMIN_ROLE_MISMATCH'
+  | 'OWNER_EMAIL_UNCONFIRMED'
+  | 'SUPABASE_PROJECT_MISMATCH';
 
 interface AdminStatusRpcResult {
   is_admin?: boolean;
@@ -70,6 +80,7 @@ interface AdminStatusRpcResult {
   user_id?: string | null;
   app_metadata_role?: string | null;
   verified_at?: string | null;
+  diagnostic_code?: string | null;
 }
 
 export interface SupabaseServerCredentials {
@@ -78,9 +89,59 @@ export interface SupabaseServerCredentials {
   serviceRoleKey?: string;
 }
 
-export function getSupabaseAdminServerConfig(
+interface ResolvedSupabaseAdminConfig {
+  config: SupabaseServerCredentials | null;
+  projectMismatch?: {
+    serverOrigin: string;
+    clientOrigin: string;
+  };
+}
+
+function parseValidHttpOrigin(rawUrl: string): string | null {
+  if (!rawUrl || rawUrl.includes('your-project-ref')) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.hostname === 'placeholder.supabase.co') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveSupabaseAdminServerConfig(
   deps: AdminAuthDeps = {}
-): SupabaseServerCredentials | null {
+): ResolvedSupabaseAdminConfig {
+  const explicitServerUrl = deps.supabaseUrl !== undefined;
+  const serverEnvUrl = cleanEnvValue(
+    explicitServerUrl ? deps.supabaseUrl : process.env.SUPABASE_URL
+  );
+  const viteEnvUrl = cleanEnvValue(
+    deps.viteSupabaseUrl !== undefined ? deps.viteSupabaseUrl : process.env.VITE_SUPABASE_URL
+  );
+
+  const serverOrigin = parseValidHttpOrigin(serverEnvUrl);
+  const viteOrigin = parseValidHttpOrigin(viteEnvUrl);
+
+  if (
+    (!explicitServerUrl || deps.viteSupabaseUrl !== undefined) &&
+    serverOrigin &&
+    viteOrigin &&
+    serverOrigin !== viteOrigin
+  ) {
+    return {
+      config: null,
+      projectMismatch: {
+        serverOrigin,
+        clientOrigin: viteOrigin
+      }
+    };
+  }
+
   const url = cleanEnvValue(
     deps.supabaseUrl ?? process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL
   );
@@ -102,26 +163,88 @@ export function getSupabaseAdminServerConfig(
       ? anonKey
       : effectiveServiceKey || '';
 
-  if (!url || !effectiveAnonKey) return null;
-  if (url.includes('your-project-ref')) {
-    return null;
-  }
+  const validOrigin = parseValidHttpOrigin(url);
+  if (!validOrigin || !effectiveAnonKey) return { config: null };
 
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return null;
-    }
-    if (parsed.hostname === 'placeholder.supabase.co') {
-      return null;
-    }
-    return {
-      url: parsed.origin,
+  return {
+    config: {
+      url: validOrigin,
       anonKey: effectiveAnonKey,
       serviceRoleKey: effectiveServiceKey
-    };
+    }
+  };
+}
+
+export function getSupabaseAdminServerConfig(
+  deps: AdminAuthDeps = {}
+): SupabaseServerCredentials | null {
+  return resolveSupabaseAdminServerConfig(deps).config;
+}
+
+function logAdminAuthDiagnostic(details: {
+  event: 'admin_auth_denied' | 'admin_auth_misconfigured' | 'admin_auth_unauthorized';
+  reasonCode: string;
+  isDesignatedOwner?: boolean;
+  userId?: string;
+  emailConfirmed?: boolean;
+  appRoleState?: 'missing' | 'super_admin' | 'other';
+  directoryCheckMode?: 'service_role' | 'rpc_and_rls' | 'none';
+  extra?: Record<string, string | boolean | number | null>;
+}): void {
+  const maskedUserId = details.userId ? `${details.userId.slice(0, 8)}...` : null;
+  console.warn(
+    '[OVELIS admin-auth]',
+    JSON.stringify({
+      event: details.event,
+      reasonCode: details.reasonCode,
+      isDesignatedOwner: Boolean(details.isDesignatedOwner),
+      userIdMasked: maskedUserId,
+      emailConfirmed: details.emailConfirmed ?? null,
+      appRoleState: details.appRoleState ?? null,
+      directoryCheckMode: details.directoryCheckMode ?? null,
+      ...(details.extra ?? {}),
+      timestamp: new Date().toISOString()
+    })
+  );
+}
+
+function extractJwtIssuerOriginForLog(token: string): string | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const decoded = Buffer.from(normalized, 'base64').toString('utf8');
+    const claims = JSON.parse(decoded) as { iss?: unknown };
+    if (typeof claims?.iss !== 'string') return null;
+    return parseValidHttpOrigin(claims.iss);
   } catch {
     return null;
+  }
+}
+
+const KNOWN_OWNER_DIAGNOSTIC_CODES = new Set<string>([
+  'OWNER_ROLE_MISSING',
+  'ADMIN_DIRECTORY_RECORD_MISSING',
+  'ADMIN_ACCOUNT_INACTIVE',
+  'ADMIN_ROLE_MISMATCH',
+  'OWNER_EMAIL_UNCONFIRMED',
+  'SUPABASE_PROJECT_MISMATCH'
+]);
+
+function diagnosticMessageForOwnerCode(code: OwnerDiagnosticCode): string {
+  switch (code) {
+    case 'OWNER_EMAIL_UNCONFIRMED':
+      return 'Owner account requires a confirmed, active email address in Supabase Auth.';
+    case 'OWNER_ROLE_MISSING':
+      return 'Owner Auth account is missing trusted app_metadata.role = "super_admin". Sync owner privileges on the server and sign in again.';
+    case 'ADMIN_DIRECTORY_RECORD_MISSING':
+      return 'Owner Auth user ID is not registered in public.admin_users. Run owner provisioning or migration 20261201_admin_role_rbac.sql.';
+    case 'ADMIN_ACCOUNT_INACTIVE':
+      return 'Owner record in public.admin_users is marked inactive (is_active = false).';
+    case 'ADMIN_ROLE_MISMATCH':
+      return 'Owner privileges do not match required super_admin role across Auth app_metadata and public.admin_users.';
+    case 'SUPABASE_PROJECT_MISMATCH':
+      return 'Server SUPABASE_URL and client VITE_SUPABASE_URL point to different Supabase projects.';
   }
 }
 
@@ -171,8 +294,26 @@ export async function verifyAdminRequest(
 ): Promise<VerifyAdminResult> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
-  const cfg = getSupabaseAdminServerConfig(deps);
+  const resolvedConfig = resolveSupabaseAdminServerConfig(deps);
 
+  if (resolvedConfig.projectMismatch) {
+    logAdminAuthDiagnostic({
+      event: 'admin_auth_misconfigured',
+      reasonCode: 'SUPABASE_PROJECT_MISMATCH',
+      extra: {
+        serverOrigin: resolvedConfig.projectMismatch.serverOrigin,
+        clientOrigin: resolvedConfig.projectMismatch.clientOrigin
+      }
+    });
+    return {
+      authorized: false,
+      status: 503,
+      code: 'SUPABASE_PROJECT_MISMATCH',
+      error: diagnosticMessageForOwnerCode('SUPABASE_PROJECT_MISMATCH')
+    };
+  }
+
+  const cfg = resolvedConfig.config;
   if (!cfg) {
     return {
       authorized: false,
@@ -208,6 +349,18 @@ export async function verifyAdminRequest(
     );
 
     if (!userResp.ok) {
+      const tokenIssuerOrigin = extractJwtIssuerOriginForLog(token);
+      const tokenProjectMismatch =
+        Boolean(tokenIssuerOrigin) &&
+        !tokenIssuerOrigin!.startsWith(cfg.url);
+      logAdminAuthDiagnostic({
+        event: 'admin_auth_unauthorized',
+        reasonCode: tokenProjectMismatch ? 'SUPABASE_PROJECT_MISMATCH' : 'unauthorized',
+        extra: {
+          authStatus: userResp.status,
+          tokenProjectMismatch
+        }
+      });
       return {
         authorized: false,
         status: 401,
@@ -232,6 +385,15 @@ export async function verifyAdminRequest(
   const userId = typeof authUser?.id === 'string' ? authUser.id.trim() : '';
   const userEmail = typeof authUser?.email === 'string' ? authUser.email.trim().toLowerCase() : '';
   const isConfirmed = Boolean(authUser?.email_confirmed_at || authUser?.confirmed_at);
+  const isDesignatedOwner = userEmail === OFFICIAL_ADMIN_EMAIL;
+
+  const rawAppRole =
+    typeof authUser?.app_metadata?.role === 'string' ? authUser.app_metadata.role.trim() : '';
+  const appRoleState: 'missing' | 'super_admin' | 'other' = !rawAppRole
+    ? 'missing'
+    : rawAppRole === 'super_admin'
+      ? 'super_admin'
+      : 'other';
 
   if (!userId || !userEmail) {
     return {
@@ -243,18 +405,35 @@ export async function verifyAdminRequest(
   }
 
   if (authUser.deleted_at || !isConfirmed || isUserCurrentlyBanned(authUser.banned_until)) {
+    const code = isDesignatedOwner ? 'OWNER_EMAIL_UNCONFIRMED' : 'forbidden';
+    logAdminAuthDiagnostic({
+      event: 'admin_auth_denied',
+      reasonCode: code,
+      isDesignatedOwner,
+      userId,
+      emailConfirmed: isConfirmed,
+      appRoleState
+    });
     return {
       authorized: false,
       status: 403,
-      code: 'forbidden',
-      error: 'Administrator access requires a confirmed, active account.'
+      code,
+      error: isDesignatedOwner
+        ? diagnosticMessageForOwnerCode('OWNER_EMAIL_UNCONFIRMED')
+        : 'Administrator access requires a confirmed, active account.'
     };
   }
 
-  // Strictly require BOTH the designated owner email AND trusted app_metadata.role === 'super_admin'
-  // (never trust user_metadata or client-only checks).
-  const appRole = normalizeTrustedSuperAdminRole(authUser.app_metadata?.role);
-  if (userEmail !== OFFICIAL_ADMIN_EMAIL || appRole !== 'super_admin') {
+  // Strictly block ordinary (non-owner) users without exposing internal diagnostic details.
+  if (!isDesignatedOwner) {
+    logAdminAuthDiagnostic({
+      event: 'admin_auth_denied',
+      reasonCode: 'forbidden',
+      isDesignatedOwner: false,
+      userId,
+      emailConfirmed: isConfirmed,
+      appRoleState
+    });
     return {
       authorized: false,
       status: 403,
@@ -264,7 +443,57 @@ export async function verifyAdminRequest(
     };
   }
 
+  // Strictly require trusted app_metadata.role === 'super_admin' (never trust user_metadata).
+  const appRole = normalizeTrustedSuperAdminRole(rawAppRole);
+  if (appRole !== 'super_admin') {
+    const ownerCode: OwnerDiagnosticCode =
+      appRoleState === 'missing' ? 'OWNER_ROLE_MISSING' : 'ADMIN_ROLE_MISMATCH';
+    logAdminAuthDiagnostic({
+      event: 'admin_auth_denied',
+      reasonCode: ownerCode,
+      isDesignatedOwner: true,
+      userId,
+      emailConfirmed: isConfirmed,
+      appRoleState
+    });
+    return {
+      authorized: false,
+      status: 403,
+      code: ownerCode,
+      error: diagnosticMessageForOwnerCode(ownerCode)
+    };
+  }
+
   let schemaMissing = false;
+
+  const evaluateDirectoryRow = (row: AdminUserRow | undefined): VerifyAdminResult | null => {
+    if (!row) {
+      return {
+        authorized: false,
+        status: 403,
+        code: 'ADMIN_DIRECTORY_RECORD_MISSING',
+        error: diagnosticMessageForOwnerCode('ADMIN_DIRECTORY_RECORD_MISSING')
+      };
+    }
+    if (row.is_active !== true) {
+      return {
+        authorized: false,
+        status: 403,
+        code: 'ADMIN_ACCOUNT_INACTIVE',
+        error: diagnosticMessageForOwnerCode('ADMIN_ACCOUNT_INACTIVE')
+      };
+    }
+    const rowEmail = typeof row.email === 'string' ? row.email.trim().toLowerCase() : '';
+    if (row.role !== 'super_admin' || rowEmail !== OFFICIAL_ADMIN_EMAIL) {
+      return {
+        authorized: false,
+        status: 403,
+        code: 'ADMIN_ROLE_MISMATCH',
+        error: diagnosticMessageForOwnerCode('ADMIN_ROLE_MISMATCH')
+      };
+    }
+    return null;
+  };
 
   // 1. Primary server-side directory check via SUPABASE_SERVICE_ROLE_KEY (when configured)
   if (cfg.serviceRoleKey) {
@@ -287,13 +516,8 @@ export async function verifyAdminRequest(
       if (roleResp.ok) {
         const rows = (await roleResp.json()) as AdminUserRow[];
         const row = Array.isArray(rows) ? rows[0] : undefined;
-        const rowEmail = typeof row?.email === 'string' ? row.email.trim().toLowerCase() : '';
-        if (
-          row &&
-          row.is_active === true &&
-          row.role === 'super_admin' &&
-          rowEmail === OFFICIAL_ADMIN_EMAIL
-        ) {
+        const denial = evaluateDirectoryRow(row);
+        if (!denial) {
           return {
             authorized: true,
             status: 200,
@@ -312,12 +536,16 @@ export async function verifyAdminRequest(
           };
         }
 
-        return {
-          authorized: false,
-          status: 403,
-          code: 'forbidden',
-          error: 'This account is not active as super_admin in the server admin directory.'
-        };
+        logAdminAuthDiagnostic({
+          event: 'admin_auth_denied',
+          reasonCode: denial.code,
+          isDesignatedOwner: true,
+          userId,
+          emailConfirmed: isConfirmed,
+          appRoleState,
+          directoryCheckMode: 'service_role'
+        });
+        return denial;
       }
 
       if (roleResp.status === 404) {
@@ -381,11 +609,96 @@ export async function verifyAdminRequest(
         };
       }
 
+      if (
+        (rpcUserId && rpcUserId !== userId) ||
+        (typeof payload?.role === 'string' && payload.role && payload.role !== 'super_admin')
+      ) {
+        logAdminAuthDiagnostic({
+          event: 'admin_auth_denied',
+          reasonCode: 'ADMIN_ROLE_MISMATCH',
+          isDesignatedOwner: true,
+          userId,
+          emailConfirmed: isConfirmed,
+          appRoleState,
+          directoryCheckMode: 'rpc_and_rls'
+        });
+        return {
+          authorized: false,
+          status: 403,
+          code: 'ADMIN_ROLE_MISMATCH',
+          error: diagnosticMessageForOwnerCode('ADMIN_ROLE_MISMATCH')
+        };
+      }
+
+      if (payload?.diagnostic_code && KNOWN_OWNER_DIAGNOSTIC_CODES.has(payload.diagnostic_code)) {
+        const diagCode = payload.diagnostic_code as OwnerDiagnosticCode;
+        logAdminAuthDiagnostic({
+          event: 'admin_auth_denied',
+          reasonCode: diagCode,
+          isDesignatedOwner: true,
+          userId,
+          emailConfirmed: isConfirmed,
+          appRoleState,
+          directoryCheckMode: 'rpc_and_rls'
+        });
+        return {
+          authorized: false,
+          status: 403,
+          code: diagCode,
+          error: diagnosticMessageForOwnerCode(diagCode)
+        };
+      }
+
+      // Inspect owner's own public.admin_users row (permitted by admin_users_select_own RLS policy)
+      // so legacy RPC deployments still surface the exact directory diagnostic code.
+      try {
+        const ownRowResp = await fetchWithTimeout(
+          fetchImpl,
+          `${cfg.url}/rest/v1/admin_users?user_id=eq.${encodeURIComponent(userId)}&select=user_id,email,role,is_active&limit=1`,
+          {
+            method: 'GET',
+            headers: {
+              apikey: cfg.anonKey,
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json'
+            }
+          },
+          timeoutMs
+        );
+        if (ownRowResp.ok) {
+          const ownRows = (await ownRowResp.json()) as AdminUserRow[];
+          const denial = evaluateDirectoryRow(Array.isArray(ownRows) ? ownRows[0] : undefined);
+          if (denial) {
+            logAdminAuthDiagnostic({
+              event: 'admin_auth_denied',
+              reasonCode: denial.code,
+              isDesignatedOwner: true,
+              userId,
+              emailConfirmed: isConfirmed,
+              appRoleState,
+              directoryCheckMode: 'rpc_and_rls'
+            });
+            return denial;
+          }
+        }
+      } catch {
+        // Fall through to generic mismatch diagnostic below
+      }
+
+      logAdminAuthDiagnostic({
+        event: 'admin_auth_denied',
+        reasonCode: 'ADMIN_ROLE_MISMATCH',
+        isDesignatedOwner: true,
+        userId,
+        emailConfirmed: isConfirmed,
+        appRoleState,
+        directoryCheckMode: 'rpc_and_rls'
+      });
       return {
         authorized: false,
         status: 403,
-        code: 'forbidden',
-        error: 'This account does not have active OVELIS super_admin privileges.'
+        code: 'ADMIN_ROLE_MISMATCH',
+        error: diagnosticMessageForOwnerCode('ADMIN_ROLE_MISMATCH')
       };
     }
 
@@ -396,11 +709,21 @@ export async function verifyAdminRequest(
     ) {
       schemaMissing = true;
     } else if (rpcResp.status === 401 || rpcResp.status === 403) {
+      logAdminAuthDiagnostic({
+        event: 'admin_auth_denied',
+        reasonCode: 'ADMIN_ROLE_MISMATCH',
+        isDesignatedOwner: true,
+        userId,
+        emailConfirmed: isConfirmed,
+        appRoleState,
+        directoryCheckMode: 'rpc_and_rls',
+        extra: { rpcStatus: rpcResp.status }
+      });
       return {
         authorized: false,
         status: 403,
-        code: 'forbidden',
-        error: 'Administrator role verification failed.'
+        code: 'ADMIN_ROLE_MISMATCH',
+        error: 'Administrator role verification failed at database RPC.'
       };
     }
   } catch (err) {
@@ -416,6 +739,14 @@ export async function verifyAdminRequest(
   }
 
   if (schemaMissing) {
+    logAdminAuthDiagnostic({
+      event: 'admin_auth_misconfigured',
+      reasonCode: 'admin_schema_missing',
+      isDesignatedOwner: true,
+      userId,
+      emailConfirmed: isConfirmed,
+      appRoleState
+    });
     return {
       authorized: false,
       status: 503,
@@ -425,11 +756,19 @@ export async function verifyAdminRequest(
     };
   }
 
+  logAdminAuthDiagnostic({
+    event: 'admin_auth_denied',
+    reasonCode: 'ADMIN_DIRECTORY_RECORD_MISSING',
+    isDesignatedOwner: true,
+    userId,
+    emailConfirmed: isConfirmed,
+    appRoleState
+  });
   return {
     authorized: false,
     status: 403,
-    code: 'forbidden',
-    error: 'This account does not have OVELIS super_admin privileges.'
+    code: 'ADMIN_DIRECTORY_RECORD_MISSING',
+    error: diagnosticMessageForOwnerCode('ADMIN_DIRECTORY_RECORD_MISSING')
   };
 }
 
@@ -544,35 +883,84 @@ export async function syncOwnerAdminViaAuthAdminApi(
       };
     }
 
-    const upsertResp = await fetchWithTimeout(
+    // Reconcile any pre-existing admin_users row for the owner email whose user_id
+    // differs from the active Auth user ID so idx_admin_users_email_lower never conflicts.
+    let directorySynced = false;
+    const existingOwnerLookup = await fetchWithTimeout(
       fetchImpl,
-      `${cfg.url}/rest/v1/admin_users?on_conflict=user_id`,
-      {
-        method: 'POST',
-        headers: {
-          ...serviceHeaders,
-          Prefer: 'resolution=merge-duplicates,return=minimal'
-        },
-        body: JSON.stringify({
-          user_id: matchedUser.id,
-          email: OFFICIAL_ADMIN_EMAIL,
-          role: 'super_admin',
-          is_active: true,
-          assigned_by: 'auth_admin_api'
-        })
-      },
+      `${cfg.url}/rest/v1/admin_users?email=ilike.${encodeURIComponent(OFFICIAL_ADMIN_EMAIL)}&select=id,user_id&limit=1`,
+      { method: 'GET', headers: serviceHeaders },
       timeoutMs
-    );
+    ).catch(() => null);
 
-    if (!upsertResp.ok) {
-      return {
-        status: 502,
-        body: {
-          synced: false,
-          code: 'admin_directory_upsert_failed',
-          error: 'Auth metadata updated, but public.admin_users could not be updated.'
+    if (existingOwnerLookup?.ok) {
+      const existingRows = (await existingOwnerLookup.json().catch(() => [])) as AdminUserRow[];
+      const existingRow = Array.isArray(existingRows) ? existingRows[0] : undefined;
+      if (existingRow?.id && existingRow.user_id && existingRow.user_id !== matchedUser.id) {
+        const patchResp = await fetchWithTimeout(
+          fetchImpl,
+          `${cfg.url}/rest/v1/admin_users?id=eq.${encodeURIComponent(existingRow.id)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              ...serviceHeaders,
+              Prefer: 'return=minimal'
+            },
+            body: JSON.stringify({
+              user_id: matchedUser.id,
+              email: OFFICIAL_ADMIN_EMAIL,
+              role: 'super_admin',
+              is_active: true,
+              assigned_by: 'auth_admin_api'
+            })
+          },
+          timeoutMs
+        );
+        if (!patchResp.ok) {
+          return {
+            status: 502,
+            body: {
+              synced: false,
+              code: 'admin_directory_upsert_failed',
+              error: 'Auth metadata updated, but stale public.admin_users row could not be reconciled.'
+            }
+          };
         }
-      };
+        directorySynced = true;
+      }
+    }
+
+    if (!directorySynced) {
+      const upsertResp = await fetchWithTimeout(
+        fetchImpl,
+        `${cfg.url}/rest/v1/admin_users?on_conflict=user_id`,
+        {
+          method: 'POST',
+          headers: {
+            ...serviceHeaders,
+            Prefer: 'resolution=merge-duplicates,return=minimal'
+          },
+          body: JSON.stringify({
+            user_id: matchedUser.id,
+            email: OFFICIAL_ADMIN_EMAIL,
+            role: 'super_admin',
+            is_active: true,
+            assigned_by: 'auth_admin_api'
+          })
+        },
+        timeoutMs
+      );
+
+      if (!upsertResp.ok) {
+        return {
+          status: 502,
+          body: {
+            synced: false,
+            code: 'admin_directory_upsert_failed',
+            error: 'Auth metadata updated, but public.admin_users could not be updated.'
+          }
+        };
+      }
     }
 
     await fetchWithTimeout(
@@ -596,6 +984,7 @@ export async function syncOwnerAdminViaAuthAdminApi(
       timeoutMs
     ).catch(() => undefined);
 
+    const emailConfirmed = Boolean(matchedUser.email_confirmed_at || matchedUser.confirmed_at);
     return {
       status: 200,
       body: {
@@ -603,6 +992,7 @@ export async function syncOwnerAdminViaAuthAdminApi(
         userId: matchedUser.id,
         email: OFFICIAL_ADMIN_EMAIL,
         role: 'super_admin',
+        emailConfirmed,
         sessionRefreshRequired: true
       }
     };

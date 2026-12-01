@@ -36,6 +36,13 @@ CREATE TABLE IF NOT EXISTS public.admin_users (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Drift safety: ensure columns exist if an earlier draft of public.admin_users existed
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS assigned_by TEXT NOT NULL DEFAULT 'system_migration';
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
 -- Ensure role constraint supports both ('super_admin', 'admin') cleanly on re-runs
 DO $$
 DECLARE
@@ -77,6 +84,12 @@ CREATE TABLE IF NOT EXISTS public.admin_audit_logs (
   metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.admin_audit_logs ADD COLUMN IF NOT EXISTS actor_email TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.admin_audit_logs ADD COLUMN IF NOT EXISTS target_type TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.admin_audit_logs ADD COLUMN IF NOT EXISTS target_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.admin_audit_logs ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE public.admin_audit_logs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created
   ON public.admin_audit_logs (created_at DESC);
@@ -141,6 +154,9 @@ AS $$
 DECLARE
   v_uid UUID := auth.uid();
   v_row RECORD;
+  v_auth RECORD;
+  v_dir RECORD;
+  v_diag TEXT := NULL;
 BEGIN
   IF v_uid IS NULL THEN
     RETURN jsonb_build_object(
@@ -149,6 +165,7 @@ BEGIN
       'email', null,
       'user_id', null,
       'app_metadata_role', null,
+      'diagnostic_code', null,
       'verified_at', NOW()
     );
   END IF;
@@ -174,12 +191,54 @@ BEGIN
   LIMIT 1;
 
   IF NOT FOUND THEN
+    -- Emit a safe diagnostic code ONLY when the verified caller is the designated owner email;
+    -- ordinary users always receive diagnostic_code = null.
+    SELECT
+      LOWER(COALESCE(u.email, '')) AS email,
+      COALESCE(u.raw_app_meta_data->>'role', '') AS app_role,
+      u.deleted_at,
+      u.email_confirmed_at,
+      u.confirmed_at,
+      u.banned_until
+    INTO v_auth
+    FROM auth.users u
+    WHERE u.id = v_uid
+    LIMIT 1;
+
+    IF FOUND AND v_auth.email = 'muhammedmusthafalinkdin@gmail.com' THEN
+      IF v_auth.deleted_at IS NOT NULL
+        OR COALESCE(v_auth.email_confirmed_at, v_auth.confirmed_at) IS NULL
+        OR (v_auth.banned_until IS NOT NULL AND v_auth.banned_until > NOW())
+      THEN
+        v_diag := 'OWNER_EMAIL_UNCONFIRMED';
+      ELSIF NULLIF(BTRIM(v_auth.app_role), '') IS NULL THEN
+        v_diag := 'OWNER_ROLE_MISSING';
+      ELSIF v_auth.app_role <> 'super_admin' THEN
+        v_diag := 'ADMIN_ROLE_MISMATCH';
+      ELSE
+        SELECT au.role, au.is_active, LOWER(au.email) AS email
+        INTO v_dir
+        FROM public.admin_users au
+        WHERE au.user_id = v_uid
+        LIMIT 1;
+
+        IF NOT FOUND THEN
+          v_diag := 'ADMIN_DIRECTORY_RECORD_MISSING';
+        ELSIF v_dir.is_active IS NOT TRUE THEN
+          v_diag := 'ADMIN_ACCOUNT_INACTIVE';
+        ELSE
+          v_diag := 'ADMIN_ROLE_MISMATCH';
+        END IF;
+      END IF;
+    END IF;
+
     RETURN jsonb_build_object(
       'is_admin', false,
       'role', null,
       'email', null,
       'user_id', v_uid,
       'app_metadata_role', null,
+      'diagnostic_code', v_diag,
       'verified_at', NOW()
     );
   END IF;
@@ -190,6 +249,7 @@ BEGIN
     'email', LOWER(v_row.email),
     'user_id', v_row.user_id,
     'app_metadata_role', v_row.app_role,
+    'diagnostic_code', null,
     'verified_at', NOW()
   );
 END;
@@ -303,6 +363,18 @@ BEGIN
   LIMIT 1;
 
   IF FOUND THEN
+    -- Reconcile any pre-existing owner row whose user_id became stale before upserting by user_id
+    UPDATE public.admin_users
+    SET
+      user_id = v_admin_user.id,
+      email = LOWER(v_admin_user.email),
+      role = 'super_admin',
+      is_active = true,
+      assigned_by = 'migration_20261201',
+      updated_at = NOW()
+    WHERE LOWER(email) = v_official_email
+      AND user_id <> v_admin_user.id;
+
     INSERT INTO public.admin_users (
       user_id,
       email,
@@ -381,7 +453,6 @@ DECLARE
   v_has_savings BOOLEAN := to_regclass('public.savings_goals') IS NOT NULL;
   v_has_debts BOOLEAN := to_regclass('public.debts') IS NOT NULL;
   v_has_user_settings BOOLEAN := to_regclass('public.user_settings') IS NOT NULL;
-  v_has_subscriptions BOOLEAN := to_regclass('public.subscriptions') IS NOT NULL;
 
   v_total_users BIGINT := 0;
   v_verified_users BIGINT := 0;

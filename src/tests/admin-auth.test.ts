@@ -178,8 +178,8 @@ async function runAdminAuthTests() {
     handleAdminSettingsPutRequest({ maintenance_mode: true }, 'Bearer normal_user_jwt', normalCfg)
   ]);
   assert(
-    normalResponses.every((r) => r.status === 403),
-    'Standard authenticated user receives 403 Forbidden across all 9 admin APIs'
+    normalResponses.every((r) => r.status === 403 && r.body.code === 'forbidden'),
+    'Standard authenticated user receives opaque 403 Forbidden (code: forbidden) across all 9 admin APIs'
   );
 
   // 5. Forged user_metadata / non-super_admin role / mismatched directory -> rejected (403)
@@ -253,9 +253,12 @@ async function runAdminAuthTests() {
   assert(
     spoofedUserMeta.status === 403 &&
       insufficientRole.status === 403 &&
+      insufficientRole.body.code === 'ADMIN_ROLE_MISMATCH' &&
       wrongOwnerEmail.status === 403 &&
-      rpcUserMismatch.status === 403,
-    'Forged user_metadata, lower role, non-owner email, and mismatched user_id all reject with 403'
+      wrongOwnerEmail.body.code === 'forbidden' &&
+      rpcUserMismatch.status === 403 &&
+      rpcUserMismatch.body.code === 'ADMIN_ROLE_MISMATCH',
+    'Forged user_metadata, lower role, non-owner email (opaque forbidden), and mismatched user_id all reject with 403'
   );
 
   // 6. Owner super_admin -> authorized (200/201) across ALL 9 endpoints + full CRUD/audit verification
@@ -555,11 +558,139 @@ async function runAdminAuthTests() {
       );
     }
   });
-  assert(!inactiveAdmin.authorized && inactiveAdmin.status === 403, 'Inactive admin row fails closed with 403');
+  assert(
+    !inactiveAdmin.authorized &&
+      inactiveAdmin.status === 403 &&
+      inactiveAdmin.code === 'ADMIN_ACCOUNT_INACTIVE',
+    'Inactive admin row fails closed with 403 ADMIN_ACCOUNT_INACTIVE'
+  );
+
+  // Test 8b: Complete Owner Diagnostic Codes & Non-Service-Role Fallback
+  console.log('Test 8b: Owner diagnostic codes (OWNER_ROLE_MISSING, ADMIN_DIRECTORY_RECORD_MISSING, ADMIN_ROLE_MISMATCH, SUPABASE_PROJECT_MISMATCH, OWNER_EMAIL_UNCONFIRMED)...');
+  const ownerMissingRole = await verifyAdminRequest('Bearer owner_jwt', {
+    ...baseCfg,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          id: 'admin-uuid-001',
+          email: 'muhammedmusthafalinkdin@gmail.com',
+          email_confirmed_at: '2026-11-12T08:00:00Z',
+          app_metadata: { provider: 'google' }
+        }),
+        { status: 200 }
+      )
+  });
+  const ownerUnconfirmed = await verifyAdminRequest('Bearer owner_jwt', {
+    ...baseCfg,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          id: 'admin-uuid-001',
+          email: 'muhammedmusthafalinkdin@gmail.com',
+          email_confirmed_at: null,
+          app_metadata: { role: 'super_admin' }
+        }),
+        { status: 200 }
+      )
+  });
+  const ownerDirMissingService = await verifyAdminRequest('Bearer owner_jwt', {
+    ...baseCfg,
+    supabaseServiceRoleKey: testServerKey,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({
+            id: 'admin-uuid-001',
+            email: 'muhammedmusthafalinkdin@gmail.com',
+            email_confirmed_at: '2026-11-12T08:00:00Z',
+            app_metadata: { role: 'super_admin' }
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+  });
+  const ownerDirMissingRpcFallback = await verifyAdminRequest('Bearer owner_jwt', {
+    ...baseCfg,
+    fetchImpl: async (url) => {
+      const sUrl = String(url);
+      if (sUrl.endsWith('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({
+            id: 'admin-uuid-001',
+            email: 'muhammedmusthafalinkdin@gmail.com',
+            email_confirmed_at: '2026-11-12T08:00:00Z',
+            app_metadata: { role: 'super_admin' }
+          }),
+          { status: 200 }
+        );
+      }
+      if (sUrl.endsWith('/rest/v1/rpc/get_my_admin_status')) {
+        return new Response(
+          JSON.stringify({ is_admin: false, user_id: 'admin-uuid-001', diagnostic_code: null }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+  });
+  const ownerDirectoryRoleMismatch = await verifyAdminRequest('Bearer owner_jwt', {
+    ...baseCfg,
+    supabaseServiceRoleKey: testServerKey,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({
+            id: 'admin-uuid-001',
+            email: 'muhammedmusthafalinkdin@gmail.com',
+            email_confirmed_at: '2026-11-12T08:00:00Z',
+            app_metadata: { role: 'super_admin' }
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            user_id: 'admin-uuid-001',
+            email: 'muhammedmusthafalinkdin@gmail.com',
+            role: 'admin',
+            is_active: true
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+  });
+  const projectMismatch = await verifyAdminRequest('Bearer owner_jwt', {
+    supabaseUrl: 'https://project-a.supabase.co',
+    viteSupabaseUrl: 'https://project-b.supabase.co',
+    supabaseAnonKey: testAnonKey
+  });
+
+  assert(
+    ownerMissingRole.status === 403 &&
+      ownerMissingRole.code === 'OWNER_ROLE_MISSING' &&
+      ownerUnconfirmed.status === 403 &&
+      ownerUnconfirmed.code === 'OWNER_EMAIL_UNCONFIRMED' &&
+      ownerDirMissingService.status === 403 &&
+      ownerDirMissingService.code === 'ADMIN_DIRECTORY_RECORD_MISSING' &&
+      ownerDirMissingRpcFallback.status === 403 &&
+      ownerDirMissingRpcFallback.code === 'ADMIN_DIRECTORY_RECORD_MISSING' &&
+      ownerDirectoryRoleMismatch.status === 403 &&
+      ownerDirectoryRoleMismatch.code === 'ADMIN_ROLE_MISMATCH' &&
+      projectMismatch.status === 503 &&
+      projectMismatch.code === 'SUPABASE_PROJECT_MISMATCH',
+    'All owner authorization failure diagnostics resolve accurately while preserving fail-closed HTTP statuses'
+  );
 
   // Auth Admin API sync check
-  console.log('Test 9: Supabase Auth Admin API sync check...');
-  const capturedAuthAdmin: { body: Record<string, unknown> | null } = { body: null };
+  console.log('Test 9: Supabase Auth Admin API sync check & stale user_id reconciliation...');
+  const capturedAuthAdmin: { body: Record<string, unknown> | null; patchedStaleRow: boolean } = {
+    body: null,
+    patchedStaleRow: false
+  };
   const syncResult = await syncOwnerAdminViaAuthAdminApi({
     supabaseUrl: testSupabaseUrl,
     supabaseAnonKey: testAnonKey,
@@ -573,6 +704,7 @@ async function runAdminAuthTests() {
               {
                 id: 'admin-uuid-001',
                 email: 'muhammedmusthafalinkdin@gmail.com',
+                email_confirmed_at: '2026-11-12T08:00:00Z',
                 app_metadata: { provider: 'google', providers: ['google'] }
               }
             ]
@@ -584,6 +716,16 @@ async function runAdminAuthTests() {
         capturedAuthAdmin.body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>;
         return new Response(JSON.stringify({ id: 'admin-uuid-001' }), { status: 200 });
       }
+      if (sUrl.includes('/rest/v1/admin_users?email=ilike.') && init?.method === 'GET') {
+        return new Response(
+          JSON.stringify([{ id: 'row-stale-1', user_id: 'old-deleted-uuid' }]),
+          { status: 200 }
+        );
+      }
+      if (sUrl.includes('/rest/v1/admin_users?id=eq.row-stale-1') && init?.method === 'PATCH') {
+        capturedAuthAdmin.patchedStaleRow = true;
+        return new Response(null, { status: 204 });
+      }
       return new Response('{}', { status: 201 });
     }
   });
@@ -591,10 +733,12 @@ async function runAdminAuthTests() {
   assert(
     syncResult.status === 200 &&
       syncResult.body.synced === true &&
+      syncResult.body.emailConfirmed === true &&
+      capturedAuthAdmin.patchedStaleRow === true &&
       updatedAppMeta?.provider === 'google' &&
       updatedAppMeta?.role === 'super_admin' &&
       !('user_metadata' in (capturedAuthAdmin.body || {})),
-    'Auth Admin API preserves existing app_metadata, sets super_admin, and never touches user_metadata'
+    'Auth Admin API preserves app_metadata, reconciles stale admin_users user_id, sets super_admin, and never touches user_metadata'
   );
 
   // Static & Architectural Security Audit
@@ -609,7 +753,10 @@ async function runAdminAuthTests() {
     rbacSql.includes('muhammedmusthafalinkdin@gmail.com') &&
       rbacSql.includes("raw_app_meta_data->>'role', '') = 'super_admin'") &&
       rbacSql.includes("to_jsonb(us)->>'currency_code'") &&
+      rbacSql.includes("'diagnostic_code'") &&
+      rbacSql.includes('ADD COLUMN IF NOT EXISTS assigned_by') &&
       modulesSql.includes('admin_announcements') &&
+      modulesSql.includes("to_regclass('public.announcements')") &&
       modulesSql.includes('support_tickets') &&
       modulesSql.includes('subscription_plans') &&
       modulesSql.includes('user_subscriptions') &&
@@ -618,7 +765,7 @@ async function runAdminAuthTests() {
       !/CREATE\s+TRIGGER[\s\S]{0,120}ON\s+auth\.users/i.test(combinedSql) &&
       combinedSql.includes('SECURITY DEFINER') &&
       combinedSql.includes("SET search_path = ''"),
-    'Migrations enforce super_admin, fix currency_code drift, secure all module tables with RLS, and avoid auth.users triggers'
+    'Migrations enforce super_admin, emit owner diagnostics, reconcile drift/announcements, secure all module tables with RLS, and avoid auth.users triggers'
   );
 
   const forbiddenTableMutation =

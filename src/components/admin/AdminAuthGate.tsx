@@ -23,6 +23,33 @@ interface AdminSessionApiResponse {
   admin?: VerifiedAdminSession;
 }
 
+const OWNER_DIAGNOSTIC_LABELS: Record<string, { title: string; hint: string }> = {
+  OWNER_ROLE_MISSING: {
+    title: 'Owner Auth Role Missing',
+    hint: 'Run npx tsx scripts/provision-owner-admin.ts on the server, then sign out and sign back in to refresh your JWT.'
+  },
+  ADMIN_DIRECTORY_RECORD_MISSING: {
+    title: 'Admin Directory Record Missing',
+    hint: 'Apply supabase/migrations/20261201_admin_role_rbac.sql and run npx tsx scripts/provision-owner-admin.ts.'
+  },
+  ADMIN_ACCOUNT_INACTIVE: {
+    title: 'Admin Account Inactive',
+    hint: 'Reactivate the owner record in public.admin_users (is_active = true) or run npx tsx scripts/provision-owner-admin.ts.'
+  },
+  ADMIN_ROLE_MISMATCH: {
+    title: 'Admin Role Mismatch',
+    hint: 'Ensure both Auth app_metadata.role and public.admin_users.role equal super_admin, then sign out and back in.'
+  },
+  OWNER_EMAIL_UNCONFIRMED: {
+    title: 'Owner Email Confirmation Required',
+    hint: 'Verify that the owner account email is confirmed and active in Supabase Auth.'
+  },
+  SUPABASE_PROJECT_MISMATCH: {
+    title: 'Supabase Project Mismatch',
+    hint: 'Ensure server SUPABASE_URL and frontend VITE_SUPABASE_URL point to the exact same Supabase project.'
+  }
+};
+
 export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
   onExitToApp,
   onRedirectToLogin,
@@ -297,41 +324,75 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
             </div>
           )}
 
-          {gateStatus === 'denied' && (
-            <div className="space-y-4 text-center" role="alert">
-              <div className="w-11 h-11 rounded-2xl bg-[#fef2f2] text-[#c92a2a] flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-5 h-5" />
-              </div>
-              <div className="space-y-1.5">
-                <h2 className="text-sm font-semibold text-[#1d1d1f]">
-                  Administrator Privileges Required
-                </h2>
-                <p className="text-xs text-[#6e6e73] leading-relaxed">{gateMessage}</p>
-                {user?.email && (
-                  <p className="text-[11px] text-[#86868b] font-mono pt-1">
-                    Signed in as: {user.email}
-                  </p>
+          {gateStatus === 'denied' && (() => {
+            const ownerDiag = gateCode ? OWNER_DIAGNOSTIC_LABELS[gateCode] : undefined;
+            return (
+              <div className="space-y-4 text-center" role="alert">
+                <div className="w-11 h-11 rounded-2xl bg-[#fef2f2] text-[#c92a2a] flex items-center justify-center mx-auto">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-sm font-semibold text-[#1d1d1f]">
+                    {ownerDiag ? ownerDiag.title : 'Administrator Privileges Required'}
+                  </h2>
+                  <p className="text-xs text-[#6e6e73] leading-relaxed">{gateMessage}</p>
+                  {ownerDiag && (
+                    <div className="mt-2 rounded-xl border border-black/[0.08] bg-[#f5f5f7] px-3 py-2 text-left space-y-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#0071e3] font-mono">
+                        Diagnostic Code: {gateCode}
+                      </p>
+                      <p className="text-[11px] text-[#424245] leading-relaxed">{ownerDiag.hint}</p>
+                    </div>
+                  )}
+                  {user?.email && (
+                    <p className="text-[11px] text-[#86868b] font-mono pt-1">
+                      Signed in as: {user.email}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 pt-2">
+                  {ownerDiag ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        refreshedForUserRef.current = null;
+                        void verifyAdminSession();
+                      }}
+                      className={`${ACCENT_BUTTON_CLASS} flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5`}
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Retry Verification</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={redirectNonAdminAway}
+                      className={`${ACCENT_BUTTON_CLASS} flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5`}
+                    >
+                      <span>Return to OVELIS</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className={`${SECONDARY_BUTTON_CLASS} flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5`}
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+                {ownerDiag && (
+                  <button
+                    type="button"
+                    onClick={redirectNonAdminAway}
+                    className="text-xs text-[#0071e3] hover:text-[#0077ed] font-medium cursor-pointer"
+                  >
+                    Return to OVELIS
+                  </button>
                 )}
               </div>
-              <div className="flex flex-col sm:flex-row gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={redirectNonAdminAway}
-                  className={`${ACCENT_BUTTON_CLASS} flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5`}
-                >
-                  <span>Return to OVELIS</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  className={`${SECONDARY_BUTTON_CLASS} flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5`}
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {(gateStatus === 'setup_required' || gateStatus === 'error') && (
             <div className="space-y-4 text-center">
@@ -342,11 +403,18 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
                 <h2 className="text-sm font-semibold text-[#1d1d1f]">
                   {gateCode === 'admin_schema_missing'
                     ? 'Supabase Admin Migration Required'
-                    : gateCode === 'supabase_unconfigured'
-                      ? 'Supabase Credentials Not Configured'
-                      : 'Could Not Verify Administrator Role'}
+                    : gateCode === 'SUPABASE_PROJECT_MISMATCH'
+                      ? 'Supabase Project Mismatch'
+                      : gateCode === 'supabase_unconfigured'
+                        ? 'Supabase Credentials Not Configured'
+                        : 'Could Not Verify Administrator Role'}
                 </h2>
                 <p className="text-xs text-[#6e6e73] leading-relaxed">{gateMessage}</p>
+                {gateCode === 'SUPABASE_PROJECT_MISMATCH' && (
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#a16207] font-mono pt-0.5">
+                    Diagnostic Code: SUPABASE_PROJECT_MISMATCH
+                  </p>
+                )}
                 {user?.email && (
                   <p className="text-[11px] text-[#86868b] font-mono pt-1">
                     Signed in as: {user.email}
