@@ -353,14 +353,39 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           />
         );
       case 'plans':
-        return <PlansScreen data={dashboardData} loading={dashboardLoading} />;
+        return (
+          <PlansScreen
+            accessToken={session?.access_token || ''}
+            onDataChanged={() => {
+              void loadDashboard(windowDays);
+              void loadAuditLogs();
+            }}
+          />
+        );
       case 'announcements':
-        return <AnnouncementsScreen data={dashboardData} loading={dashboardLoading} />;
+        return (
+          <AnnouncementsScreen
+            accessToken={session?.access_token || ''}
+            onDataChanged={() => {
+              void loadDashboard(windowDays);
+              void loadAuditLogs();
+            }}
+          />
+        );
       case 'support':
-        return <SupportScreen data={dashboardData} loading={dashboardLoading} />;
+        return (
+          <SupportScreen
+            accessToken={session?.access_token || ''}
+            onDataChanged={() => {
+              void loadDashboard(windowDays);
+              void loadAuditLogs();
+            }}
+          />
+        );
       case 'security':
         return (
           <SecurityAuditScreen
+            accessToken={session?.access_token || ''}
             liveAuditLogs={liveAuditLogs}
             loading={auditLoading}
             error={auditError}
@@ -371,8 +396,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       case 'settings':
         return (
           <AdminSettingsScreen
+            accessToken={session?.access_token || ''}
             verifiedAdmin={verifiedAdmin}
             data={dashboardData}
+            onSettingsSaved={() => void loadAuditLogs()}
             onSignOut={() => void handleSignOut()}
           />
         );

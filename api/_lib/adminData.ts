@@ -1,12 +1,20 @@
-import { DEFAULT_AUTH_TIMEOUT_MS } from './aiHandler.js';
 import {
   AdminAuthDeps,
   AdminHandlerResponse,
+  DEFAULT_AUTH_TIMEOUT_MS,
   fetchWithTimeout,
   verifyAdminRequest
 } from './adminAuth.js';
-import { getGeminiApiKey } from './gemini.js';
-import { getGroqApiKey } from './groq.js';
+
+function isGroqServerConfigured(): boolean {
+  const raw = (process.env.GROQ_API_KEY ?? '').trim();
+  return Boolean(raw && raw !== 'MY_GROQ_API_KEY');
+}
+
+function isGeminiServerConfigured(): boolean {
+  const raw = (process.env.GEMINI_API_KEY ?? '').trim();
+  return Boolean(raw && raw !== 'MY_GEMINI_API_KEY');
+}
 
 function parseWindowDays(raw: unknown): 7 | 30 | 90 {
   const num = Number(raw);
@@ -42,8 +50,8 @@ export async function handleAdminDashboardRequest(
   const timeoutMs = deps.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
   const { url, anonKey } = verification.config;
 
-  const groqConfigured = Boolean(getGroqApiKey());
-  const geminiConfigured = Boolean(getGeminiApiKey());
+  const groqConfigured = isGroqServerConfigured();
+  const geminiConfigured = isGeminiServerConfigured();
   const aiStatus = {
     aiConfigured: groqConfigured || geminiConfigured,
     primaryProvider: groqConfigured ? 'groq' : geminiConfigured ? 'gemini' : 'unconfigured',

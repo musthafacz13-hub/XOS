@@ -473,7 +473,7 @@ BEGIN
     IF v_has_user_settings THEN
       WITH exp_by_curr AS (
         SELECT
-          COALESCE(NULLIF(UPPER(us.currency), ''), 'UNSPECIFIED') AS currency,
+          COALESCE(NULLIF(UPPER(COALESCE(to_jsonb(us)->>'currency_code', to_jsonb(us)->>'currency')), ''), 'UNSPECIFIED') AS currency,
           COUNT(*)::bigint AS expense_count,
           COALESCE(SUM(e.amount), 0)::numeric AS expense_total
         FROM public.expenses e
@@ -482,7 +482,7 @@ BEGIN
       ),
       inc_by_curr AS (
         SELECT
-          COALESCE(NULLIF(UPPER(us.currency), ''), 'UNSPECIFIED') AS currency,
+          COALESCE(NULLIF(UPPER(COALESCE(to_jsonb(us)->>'currency_code', to_jsonb(us)->>'currency')), ''), 'UNSPECIFIED') AS currency,
           COUNT(*)::bigint AS income_count,
           COALESCE(SUM(i.amount), 0)::numeric AS income_total
         FROM public.incomes i
@@ -739,10 +739,11 @@ BEGIN
     'dailySeries', v_daily_series,
     'recentActivity', v_recent_activity,
     'capabilities', jsonb_build_object(
-      'subscriptionsAvailable', v_has_subscriptions,
+      'subscriptionsAvailable', to_regclass('public.subscription_plans') IS NOT NULL AND to_regclass('public.user_subscriptions') IS NOT NULL,
       'aiLatencyTelemetryAvailable', false,
       'supportTicketsAvailable', to_regclass('public.support_tickets') IS NOT NULL,
-      'announcementsAvailable', to_regclass('public.announcements') IS NOT NULL
+      'announcementsAvailable', to_regclass('public.admin_announcements') IS NOT NULL OR to_regclass('public.announcements') IS NOT NULL,
+      'adminSettingsAvailable', to_regclass('public.admin_settings') IS NOT NULL
     )
   );
 END;
@@ -779,19 +780,19 @@ BEGIN
     AND (
       v_search = ''
       OR LOWER(COALESCE(u.email, '')) LIKE '%' || v_search || '%'
-      OR LOWER(COALESCE(p.display_name, '')) LIKE '%' || v_search || '%'
+      OR LOWER(COALESCE(to_jsonb(p)->>'display_name', '')) LIKE '%' || v_search || '%'
     );
 
   WITH page_users AS (
     SELECT
       u.id,
       COALESCE(u.email, '') AS email,
-      COALESCE(NULLIF(BTRIM(p.display_name), ''), SPLIT_PART(COALESCE(u.email, 'User'), '@', 1)) AS display_name,
+      COALESCE(NULLIF(BTRIM(COALESCE(to_jsonb(p)->>'display_name', '')), ''), SPLIT_PART(COALESCE(u.email, 'User'), '@', 1)) AS display_name,
       COALESCE(NULLIF(LOWER(u.raw_app_meta_data->>'role'), ''), 'user') AS app_role,
       COALESCE(NULLIF(LOWER(u.raw_app_meta_data->>'provider'), ''), 'email') AS auth_provider,
       COALESCE(u.email_confirmed_at, u.confirmed_at) IS NOT NULL AS email_confirmed,
       (u.banned_until IS NOT NULL AND u.banned_until > NOW()) AS is_banned,
-      COALESCE(NULLIF(UPPER(us.currency), ''), 'INR') AS currency,
+      COALESCE(NULLIF(UPPER(COALESCE(to_jsonb(us)->>'currency_code', to_jsonb(us)->>'currency')), ''), 'INR') AS currency,
       u.created_at,
       u.last_sign_in_at
     FROM auth.users u
@@ -801,7 +802,7 @@ BEGIN
       AND (
         v_search = ''
         OR LOWER(COALESCE(u.email, '')) LIKE '%' || v_search || '%'
-        OR LOWER(COALESCE(p.display_name, '')) LIKE '%' || v_search || '%'
+        OR LOWER(COALESCE(to_jsonb(p)->>'display_name', '')) LIKE '%' || v_search || '%'
       )
     ORDER BY u.created_at DESC
     LIMIT v_page_size

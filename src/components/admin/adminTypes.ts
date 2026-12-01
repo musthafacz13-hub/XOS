@@ -56,35 +56,35 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     label: 'Plans & Subscriptions',
     shortLabel: 'Plans',
     category: 'platform',
-    description: 'Subscription and billing table availability status in Supabase.'
+    description: 'Manage subscription tiers, AI quotas, and user billing status in Supabase.'
   },
   {
     id: 'announcements',
     label: 'Announcements',
     shortLabel: 'Announce',
     category: 'platform',
-    description: 'Broadcast announcement table availability status in Supabase.'
+    description: 'Create, publish, and manage live OVELIS workspace announcements.'
   },
   {
     id: 'support',
     label: 'Support',
     shortLabel: 'Support',
     category: 'platform',
-    description: 'Support ticket table availability status in Supabase.'
+    description: 'Triage support tickets, reply to users, and track resolution status.'
   },
   {
     id: 'security',
     label: 'Security & Audit Logs',
     shortLabel: 'Security',
     category: 'governance',
-    description: 'Verified admin RBAC enforcement and live admin_audit_logs records.'
+    description: 'Admin role governance and live admin_audit_logs records.'
   },
   {
     id: 'settings',
     label: 'Settings',
     shortLabel: 'Settings',
     category: 'governance',
-    description: 'Verified administrator identity, connection health, and schema configuration.'
+    description: 'Verified session details, connection health, and operational platform settings.'
   }
 ];
 
@@ -109,6 +109,94 @@ export interface LiveAdminAuditLog {
   target_id: string;
   metadata: Record<string, unknown>;
   created_at: string;
+}
+
+export interface AdminRoleAccount {
+  id: string;
+  user_id: string;
+  email: string;
+  role: 'super_admin' | 'admin';
+  is_active: boolean;
+  assigned_by?: string | null;
+  notes?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface AdminAnnouncement {
+  id: string;
+  title: string;
+  body: string;
+  severity: 'info' | 'success' | 'warning' | 'critical';
+  audience: 'all' | 'authenticated' | 'new_users';
+  is_published: boolean;
+  starts_at?: string | null;
+  ends_at?: string | null;
+  created_by_email?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface SupportTicketItem {
+  id: string;
+  user_id: string;
+  user_email: string;
+  subject: string;
+  category: string;
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  status: 'open' | 'in_progress' | 'resolved' | 'closed';
+  resolved_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SupportTicketMessage {
+  id: string;
+  ticket_id: string;
+  sender_user_id: string;
+  sender_role: 'user' | 'admin';
+  sender_email: string;
+  message: string;
+  created_at: string;
+}
+
+export interface SubscriptionPlanItem {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  price_monthly: number;
+  price_yearly: number;
+  currency: string;
+  ai_monthly_limit: number;
+  features: string[];
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface UserSubscriptionItem {
+  id: string;
+  user_id: string;
+  user_email: string;
+  plan_id: string;
+  status: 'active' | 'trialing' | 'past_due' | 'canceled';
+  billing_cycle: 'monthly' | 'yearly';
+  current_period_start?: string;
+  current_period_end?: string | null;
+  cancel_at_period_end: boolean;
+  notes?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminPlatformSettings {
+  maintenance_mode: boolean;
+  allow_new_signups: boolean;
+  ai_assistant_enabled: boolean;
+  support_email: string;
+  audit_retention_days: number;
 }
 
 export interface AdminProviderBreakdown {
@@ -183,6 +271,7 @@ export interface AdminDashboardPayload {
     aiLatencyTelemetryAvailable: boolean;
     supportTicketsAvailable: boolean;
     announcementsAvailable: boolean;
+    settingsAvailable?: boolean;
   };
   aiStatus: {
     aiConfigured: boolean;

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Loader2, LogOut, RefreshCw } from 'lucide-react';
+import { AlertCircle, Loader2, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { supabase } from '../../services/supabase';
 import { XOSLogo } from '../common/XOSLogo';
 import { ACCENT_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '../ui/FormControls';
 import { AdminConsole } from './AdminConsole';
@@ -15,22 +14,13 @@ interface AdminAuthGateProps {
   onRedirectNonAdmin: () => void;
 }
 
-type GateStatus = 'checking' | 'authorized' | 'setup_required' | 'error';
+type GateStatus = 'checking' | 'authorized' | 'denied' | 'setup_required' | 'error';
 
 interface AdminSessionApiResponse {
   authorized?: boolean;
   code?: string;
   error?: string;
   admin?: VerifiedAdminSession;
-}
-
-interface AdminRpcResponse {
-  is_admin?: boolean;
-  role?: 'super_admin' | null;
-  email?: string | null;
-  user_id?: string | null;
-  app_metadata_role?: string | null;
-  verified_at?: string | null;
 }
 
 export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
@@ -73,59 +63,6 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
     }
     onRedirectNonAdmin();
   }, [onRedirectNonAdmin]);
-
-  const verifyViaDatabaseRpc = useCallback(async (): Promise<void> => {
-    const { data, error } = await supabase.rpc('get_my_admin_status');
-    if (!mountedRef.current) return;
-
-    if (error) {
-      const msg = error.message || '';
-      const code = (error as { code?: string }).code || '';
-      if (
-        code === 'PGRST202' ||
-        code === '42883' ||
-        code === '42P01' ||
-        /could not find the function|does not exist/i.test(msg)
-      ) {
-        setGateStatus('setup_required');
-        setGateCode('admin_schema_missing');
-        setGateMessage(
-          'Apply the Supabase admin RBAC migration (20261201_admin_role_rbac.sql) and sync super_admin metadata to enable server-verified admin access.'
-        );
-        return;
-      }
-
-      setGateStatus('error');
-      setGateCode('verification_failed');
-      setGateMessage('Unable to verify administrator privileges right now. Please retry.');
-      return;
-    }
-
-    const rpcResult = (data && typeof data === 'object' ? data : {}) as AdminRpcResponse;
-    if (
-      rpcResult.is_admin === true &&
-      rpcResult.role === 'super_admin' &&
-      rpcResult.app_metadata_role === 'super_admin'
-    ) {
-      const identity: VerifiedAdminSession = {
-        userId: rpcResult.user_id || user?.id || '',
-        email: (rpcResult.email || user?.email || '').toLowerCase(),
-        role: 'super_admin',
-        appMetadataRole: 'super_admin',
-        verificationSource: 'database_rpc',
-        verifiedAt: rpcResult.verified_at || new Date().toISOString(),
-        lastSignInAt: user?.last_sign_in_at ?? null
-      };
-      setVerifiedAdmin(identity);
-      setGateStatus('authorized');
-      setGateCode('authorized');
-      setGateMessage('');
-      return;
-    }
-
-    setVerifiedAdmin(null);
-    redirectNonAdminAway();
-  }, [redirectNonAdminAway, user?.email, user?.id, user?.last_sign_in_at]);
 
   const verifyAdminSession = useCallback(async () => {
     if (authLoading) {
@@ -177,13 +114,24 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
       if (!mountedRef.current) return;
 
       const contentType = response.headers.get('content-type') || '';
-      if (response.status === 404 || !contentType.includes('application/json')) {
-        await verifyViaDatabaseRpc();
+      if (response.status === 404 || !contentType.toLowerCase().includes('application/json')) {
+        // Fail closed when the admin verification API endpoint is missing or returned HTML
+        setVerifiedAdmin(null);
+        setGateStatus('error');
+        setGateCode(response.status === 404 ? 'admin_api_unavailable' : 'invalid_api_response');
+        setGateMessage(
+          response.status === 404
+            ? 'The server-side administrator verification API (/api/admin/session) is unavailable. Administrative access is blocked.'
+            : 'The server returned an unexpected response while verifying administrator privileges. Administrative access is blocked.'
+        );
         return;
       }
 
-      // Refresh JWT once if newly assigned super_admin claim is not yet in the active token
-      if (response.status === 403 && refreshedForUserRef.current !== user.id) {
+      // Refresh JWT once on 401/403 in case session rotated or newly assigned super_admin claim is pending
+      if (
+        (response.status === 401 || response.status === 403) &&
+        refreshedForUserRef.current !== user.id
+      ) {
         refreshedForUserRef.current = user.id;
         const refreshed = await refreshSession();
         if (!mountedRef.current) return;
@@ -194,12 +142,23 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
         }
       }
 
+      const retryContentType = response.headers.get('content-type') || '';
+      if (!retryContentType.toLowerCase().includes('application/json')) {
+        setVerifiedAdmin(null);
+        setGateStatus('error');
+        setGateCode('invalid_api_response');
+        setGateMessage(
+          'Administrator verification returned a non-JSON response. Administrative access is blocked.'
+        );
+        return;
+      }
+
       const payload = (await response.json()) as AdminSessionApiResponse;
       if (!mountedRef.current) return;
 
       if (
         response.ok &&
-        payload.authorized &&
+        payload.authorized === true &&
         payload.admin &&
         payload.admin.role === 'super_admin' &&
         payload.admin.appMetadataRole === 'super_admin'
@@ -244,7 +203,12 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
       }
 
       if (response.status === 403) {
-        redirectNonAdminAway();
+        setGateStatus('denied');
+        setGateCode(payload.code || 'forbidden');
+        setGateMessage(
+          payload.error ||
+            'Access denied. Only the designated OVELIS owner administrator with trusted super_admin role may access /admin.'
+        );
         return;
       }
 
@@ -262,17 +226,21 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
       setGateMessage(payload.error || 'Unable to verify administrator session.');
     } catch {
       if (!mountedRef.current) return;
-      await verifyViaDatabaseRpc();
+      // Fail closed on network failures or aborted checks — never grant access client-side
+      setVerifiedAdmin(null);
+      setGateStatus('error');
+      setGateCode('verification_network_error');
+      setGateMessage(
+        'Unable to reach the server-side administrator verification API. Administrative access is blocked until server verification succeeds.'
+      );
     }
   }, [
     authLoading,
     isConfigured,
-    redirectNonAdminAway,
     redirectToLogin,
     refreshSession,
     session?.access_token,
-    user,
-    verifyViaDatabaseRpc
+    user
   ]);
 
   useEffect(() => {
@@ -312,6 +280,7 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
             </p>
             <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[#1d1d1f] mt-1">
               {gateStatus === 'checking' && 'Verifying Administrator Access'}
+              {gateStatus === 'denied' && '403 · Access Denied'}
               {gateStatus === 'setup_required' && 'Admin Setup Required'}
               {gateStatus === 'error' && 'Verification Unavailable'}
             </h1>
@@ -325,6 +294,42 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
               <p className="text-xs text-[#6e6e73] leading-relaxed">
                 Checking your Supabase session and server-side super_admin permissions...
               </p>
+            </div>
+          )}
+
+          {gateStatus === 'denied' && (
+            <div className="space-y-4 text-center" role="alert">
+              <div className="w-11 h-11 rounded-2xl bg-[#fef2f2] text-[#c92a2a] flex items-center justify-center mx-auto">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-sm font-semibold text-[#1d1d1f]">
+                  Administrator Privileges Required
+                </h2>
+                <p className="text-xs text-[#6e6e73] leading-relaxed">{gateMessage}</p>
+                {user?.email && (
+                  <p className="text-[11px] text-[#86868b] font-mono pt-1">
+                    Signed in as: {user.email}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={redirectNonAdminAway}
+                  className={`${ACCENT_BUTTON_CLASS} flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5`}
+                >
+                  <span>Return to OVELIS</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className={`${SECONDARY_BUTTON_CLASS} flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5`}
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
             </div>
           )}
 

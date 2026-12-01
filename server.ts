@@ -19,6 +19,23 @@ import {
   handleAdminDashboardRequest,
   handleAdminUsersRequest
 } from './api/_lib/adminData.js';
+import {
+  handleAdminAnnouncementsDeleteRequest,
+  handleAdminAnnouncementsGetRequest,
+  handleAdminAnnouncementsPatchRequest,
+  handleAdminAnnouncementsPostRequest,
+  handleAdminPlansGetRequest,
+  handleAdminPlansPatchRequest,
+  handleAdminPlansPostRequest,
+  handleAdminRolesGetRequest,
+  handleAdminRolesPatchRequest,
+  handleAdminRolesPostRequest,
+  handleAdminSettingsGetRequest,
+  handleAdminSettingsPutRequest,
+  handleAdminSupportGetRequest,
+  handleAdminSupportPatchRequest,
+  handleAdminSupportPostRequest
+} from './api/_lib/adminModules.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
@@ -142,6 +159,167 @@ async function startServer() {
     }
   });
 
+  app.get('/api/admin/roles', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminRolesGetRequest(req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to load admin roles.', code: 'server_error' });
+    }
+  });
+
+  app.post('/api/admin/roles', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminRolesPostRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to assign admin role.', code: 'server_error' });
+    }
+  });
+
+  app.patch('/api/admin/roles', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminRolesPatchRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to update admin role.', code: 'server_error' });
+    }
+  });
+
+  app.get('/api/admin/announcements', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminAnnouncementsGetRequest(req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to load announcements.', code: 'server_error' });
+    }
+  });
+
+  app.post('/api/admin/announcements', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminAnnouncementsPostRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to create announcement.', code: 'server_error' });
+    }
+  });
+
+  app.patch('/api/admin/announcements', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminAnnouncementsPatchRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to update announcement.', code: 'server_error' });
+    }
+  });
+
+  app.delete('/api/admin/announcements', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const targetId = req.query.id ?? (req.body as { id?: unknown } | undefined)?.id;
+      const result = await handleAdminAnnouncementsDeleteRequest(targetId, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to delete announcement.', code: 'server_error' });
+    }
+  });
+
+  app.get('/api/admin/support', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminSupportGetRequest(req.query.status, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to load support queue.', code: 'server_error' });
+    }
+  });
+
+  app.post('/api/admin/support', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminSupportPostRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to post support reply.', code: 'server_error' });
+    }
+  });
+
+  app.patch('/api/admin/support', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminSupportPatchRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to update support ticket.', code: 'server_error' });
+    }
+  });
+
+  app.get('/api/admin/plans', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminPlansGetRequest(req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to load subscription plans.', code: 'server_error' });
+    }
+  });
+
+  app.post('/api/admin/plans', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminPlansPostRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to save subscription record.', code: 'server_error' });
+    }
+  });
+
+  app.patch('/api/admin/plans', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminPlansPatchRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to update subscription record.', code: 'server_error' });
+    }
+  });
+
+  app.get('/api/admin/settings', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminSettingsGetRequest(req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to load admin settings.', code: 'server_error' });
+    }
+  });
+
+  app.put('/api/admin/settings', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminSettingsPutRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to save admin settings.', code: 'server_error' });
+    }
+  });
+
+  app.post('/api/admin/settings', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminSettingsPutRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to save admin settings.', code: 'server_error' });
+    }
+  });
+
   // Explicit 404 JSON for unknown /api/* routes
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.', code: 'not_found', category: 'server_error' });
@@ -191,11 +369,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`XOS server listening on http://0.0.0.0:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`);
+    console.log(`OVELIS server listening on http://0.0.0.0:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start XOS server:', err);
+  console.error('Failed to start OVELIS server:', err);
   process.exit(1);
 });

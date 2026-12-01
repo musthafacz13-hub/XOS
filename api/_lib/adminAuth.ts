@@ -1,4 +1,22 @@
-import { DEFAULT_AUTH_TIMEOUT_MS, extractBearerToken } from './aiHandler.js';
+export const DEFAULT_AUTH_TIMEOUT_MS = 6000;
+
+export function extractBearerToken(authHeader?: string | string[]): string | null {
+  const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+  if (!raw || typeof raw !== 'string') return null;
+  const match = /^Bearer\s+([^\s]+)$/i.exec(raw.trim());
+  return match ? match[1] : null;
+}
+
+function cleanEnvValue(value?: string): string {
+  const trimmed = (value ?? '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
 export const OFFICIAL_ADMIN_EMAIL = 'muhammedmusthafalinkdin@gmail.com';
 
@@ -63,23 +81,15 @@ export interface SupabaseServerCredentials {
 export function getSupabaseAdminServerConfig(
   deps: AdminAuthDeps = {}
 ): SupabaseServerCredentials | null {
-  const url = (
-    deps.supabaseUrl ??
-    process.env.SUPABASE_URL ??
-    process.env.VITE_SUPABASE_URL ??
-    ''
-  ).trim();
-  const anonKey = (
-    deps.supabaseAnonKey ??
-    process.env.SUPABASE_ANON_KEY ??
-    process.env.VITE_SUPABASE_ANON_KEY ??
-    ''
-  ).trim();
-  const serviceRoleKey = (
-    deps.supabaseServiceRoleKey ??
-    process.env.SUPABASE_SERVICE_ROLE_KEY ??
-    ''
-  ).trim();
+  const url = cleanEnvValue(
+    deps.supabaseUrl ?? process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL
+  );
+  const anonKey = cleanEnvValue(
+    deps.supabaseAnonKey ?? process.env.SUPABASE_ANON_KEY ?? process.env.VITE_SUPABASE_ANON_KEY
+  );
+  const serviceRoleKey = cleanEnvValue(
+    deps.supabaseServiceRoleKey ?? process.env.SUPABASE_SERVICE_ROLE_KEY
+  );
 
   const effectiveServiceKey =
     serviceRoleKey && !serviceRoleKey.includes('your-service-role-key')
@@ -635,6 +645,87 @@ export async function handleAdminSessionRequest(
   };
 }
 
+export function isMissingSchemaErrorText(status: number, text: string): boolean {
+  return status === 404 || /PGRST202|PGRST205|42883|42P01|could not find|does not exist/i.test(text);
+}
+
+export async function recordAdminAuditEvent(params: {
+  config: SupabaseServerCredentials;
+  token: string;
+  admin: VerifiedAdminIdentity;
+  action: string;
+  targetType?: string;
+  targetId?: string;
+  metadata?: Record<string, unknown>;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<{ recorded: boolean; logId: string | null }> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const timeoutMs = params.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
+  const { url, anonKey, serviceRoleKey } = params.config;
+  const cleanAction = params.action.trim().slice(0, 120);
+  const cleanTargetType = (params.targetType ?? '').trim().slice(0, 80);
+  const cleanTargetId = (params.targetId ?? '').trim().slice(0, 160);
+  const metadata = params.metadata ?? {};
+
+  try {
+    if (serviceRoleKey) {
+      const insertResp = await fetchWithTimeout(
+        fetchImpl,
+        `${url}/rest/v1/admin_audit_logs`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation'
+          },
+          body: JSON.stringify({
+            actor_user_id: params.admin.userId,
+            actor_email: params.admin.email,
+            action: cleanAction,
+            target_type: cleanTargetType,
+            target_id: cleanTargetId,
+            metadata
+          })
+        },
+        timeoutMs
+      );
+      if (insertResp.ok) {
+        const inserted = (await insertResp.json().catch(() => [])) as Array<{ id?: string }>;
+        return { recorded: true, logId: inserted?.[0]?.id ?? null };
+      }
+    }
+
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      `${url}/rest/v1/rpc/log_admin_event`,
+      {
+        method: 'POST',
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${params.token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({
+          p_action: cleanAction,
+          p_target_type: cleanTargetType,
+          p_target_id: cleanTargetId,
+          p_metadata: metadata
+        })
+      },
+      timeoutMs
+    );
+    if (!resp.ok) return { recorded: false, logId: null };
+    const logId = (await resp.json().catch(() => null)) as string | null;
+    return { recorded: true, logId };
+  } catch {
+    return { recorded: false, logId: null };
+  }
+}
+
 export async function handleAdminAuditGetRequest(
   authHeader?: string | string[],
   deps: AdminAuthDeps = {}
@@ -672,11 +763,23 @@ export async function handleAdminAuditGetRequest(
     );
 
     if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      if (isMissingSchemaErrorText(resp.status, errText)) {
+        return {
+          status: 503,
+          body: {
+            logs: [],
+            schemaReady: false,
+            code: 'admin_schema_missing',
+            error: 'Admin audit logs table is not ready yet. Apply migration 20261201_admin_role_rbac.sql.'
+          }
+        };
+      }
       return {
-        status: 200,
+        status: 502,
         body: {
-          logs: [],
-          schemaReady: false
+          error: 'Failed to load admin audit logs from Supabase.',
+          code: 'database_error'
         }
       };
     }
@@ -689,12 +792,15 @@ export async function handleAdminAuditGetRequest(
         schemaReady: true
       }
     };
-  } catch {
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
     return {
-      status: 200,
+      status: isAbort ? 504 : 503,
       body: {
-        logs: [],
-        schemaReady: false
+        error: isAbort
+          ? 'Timed out while loading admin audit logs.'
+          : 'Unable to reach Supabase audit logs right now.',
+        code: isAbort ? 'database_timeout' : 'database_unavailable'
       }
     };
   }
