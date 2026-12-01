@@ -106,7 +106,7 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
 
           <div className="p-3.5 bg-[#f5f5f7] rounded-xl text-left text-xs text-[#6e6e73] leading-relaxed space-y-1">
             <span className="font-semibold text-[#1d1d1f] block">Next Steps:</span>
-            <p>1. Open your inbox and look for an email from Supabase / XOS.</p>
+            <p>1. Open your inbox and look for an email from Supabase / OVELIS.</p>
             <p>2. Click "Log In" inside the email to establish your session.</p>
             <p>3. The link expires in 15 minutes.</p>
           </div>

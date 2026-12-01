@@ -22,8 +22,8 @@ export interface RouteSeoConfig {
   canonicalPath: string | null;
 }
 
-export const SITE_NAME = 'XOS';
-export const DEFAULT_PUBLIC_TITLE = 'XOS — Personal Finance, Attendance & Salary Tracker';
+export const SITE_NAME = 'OVELIS';
+export const DEFAULT_PUBLIC_TITLE = 'OVELIS — Personal Finance, Attendance & Salary Tracker';
 export const DEFAULT_PUBLIC_DESCRIPTION =
   'Track daily expenses, income, debt, work attendance, daily salary, savings, goals, notes, and Jarvis AI insights in one focused personal workspace.';
 export const OG_IMAGE_PATH = '/assets/branding/og-cover.png';
@@ -97,57 +97,57 @@ export function getPublicOrAuthSeoConfig(route: PublicOrAuthRoute): RouteSeoConf
       };
     case 'login':
       return {
-        title: 'Sign In — XOS',
-        description: 'Sign in to access your private XOS workspace for finances, attendance, salary, savings, and goals.',
+        title: 'Sign In — OVELIS',
+        description: 'Sign in to access your private OVELIS workspace for finances, attendance, salary, savings, and goals.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };
     case 'signup':
       return {
-        title: 'Create Account — XOS',
-        description: 'Create a private XOS account to organize your expenses, income, work attendance, salary, and savings.',
+        title: 'Create Account — OVELIS',
+        description: 'Create a private OVELIS account to organize your expenses, income, work attendance, salary, and savings.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };
     case 'magic-link':
       return {
-        title: 'Magic Link Sign In — XOS',
-        description: 'Request a one-time passwordless sign-in link for your XOS workspace.',
+        title: 'Magic Link Sign In — OVELIS',
+        description: 'Request a one-time passwordless sign-in link for your OVELIS workspace.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };
     case 'forgot-password':
       return {
-        title: 'Reset Password — XOS',
-        description: 'Request a password reset email to recover access to your XOS account.',
+        title: 'Reset Password — OVELIS',
+        description: 'Request a password reset email to recover access to your OVELIS account.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };
     case 'reset-password':
       return {
-        title: 'Set New Password — XOS',
-        description: 'Choose a new password for your private XOS account.',
+        title: 'Set New Password — OVELIS',
+        description: 'Choose a new password for your private OVELIS account.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };
     case 'verify-email':
       return {
-        title: 'Verify Email — XOS',
-        description: 'Confirm your email address to activate your XOS workspace.',
+        title: 'Verify Email — OVELIS',
+        description: 'Confirm your email address to activate your OVELIS workspace.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };
     case 'callback':
       return {
-        title: 'Signing In — XOS',
-        description: 'Completing authentication for your XOS session.',
+        title: 'Signing In — OVELIS',
+        description: 'Completing authentication for your OVELIS session.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };
     case 'not-found':
       return {
-        title: 'Page Not Found (404) — XOS',
-        description: 'The requested page could not be found on XOS.',
+        title: 'Page Not Found (404) — OVELIS',
+        description: 'The requested page could not be found on OVELIS.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };
@@ -156,7 +156,7 @@ export function getPublicOrAuthSeoConfig(route: PublicOrAuthRoute): RouteSeoConf
 
 export function getWorkspaceSeoConfig(tabLabel: string): RouteSeoConfig {
   return {
-    title: `${tabLabel} — XOS`,
+    title: `${tabLabel} — OVELIS`,
     description: DEFAULT_PUBLIC_DESCRIPTION,
     robots: 'noindex, nofollow',
     canonicalPath: null

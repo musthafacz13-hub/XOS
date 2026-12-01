@@ -23,8 +23,8 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
           }}
           className="flex items-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] rounded-xl"
         >
-          <XOSLogo size="md" alt="XOS logo" />
-          <span className="text-base font-semibold tracking-tight text-[#1d1d1f]">XOS</span>
+          <XOSLogo size="md" alt="OVELIS logo" />
+          <span className="text-base font-semibold tracking-tight text-[#1d1d1f]">OVELIS</span>
         </a>
 
         <a
@@ -58,7 +58,7 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
           distance={6}
           className="text-sm text-[#6e6e73] leading-relaxed"
         >
-          Return to XOS to manage your finances, work attendance, salary calculations, savings, and goals.
+          Return to OVELIS to manage your finances, work attendance, salary calculations, savings, and goals.
         </BlurText>
         <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
           <a
@@ -76,7 +76,7 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
       </main>
 
       <footer className="w-full max-w-5xl mx-auto text-center text-xs text-[#86868b]">
-        <span>© {new Date().getFullYear()} XOS</span>
+        <span>© {new Date().getFullYear()} OVELIS</span>
       </footer>
     </div>
   );

@@ -54,7 +54,7 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
             <div className="flex items-center gap-2.5 mb-3">
               <XOSLogo size="sm" />
               <span className="text-xs font-medium text-[#6e6e73]">
-                XOS Account
+                OVELIS Account
               </span>
             </div>
 

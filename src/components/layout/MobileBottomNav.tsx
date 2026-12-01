@@ -395,7 +395,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
       <ConfirmDialog
         isOpen={isSignOutOpen}
         title="Sign Out of Workspace?"
-        message="Are you sure you want to sign out of your XOS workspace? Your active session will be securely terminated."
+        message="Are you sure you want to sign out of your OVELIS workspace? Your active session will be securely terminated."
         confirmLabel="Sign Out"
         isDestructive={false}
         onConfirm={() => {

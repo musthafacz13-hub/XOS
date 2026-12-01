@@ -123,7 +123,7 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
 
       const pdfBlob = await generateXOSReportPDF(data, options);
 
-      const filename = `XOS_Report_${getTodayString()}.pdf`;
+      const filename = `OVELIS_Report_${getTodayString()}.pdf`;
       const url = URL.createObjectURL(pdfBlob);
       const link = document.createElement('a');
       link.href = url;

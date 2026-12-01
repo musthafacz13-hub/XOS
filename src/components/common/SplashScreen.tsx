@@ -73,7 +73,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
         <div className="space-y-2 w-full">
           <span className="block text-base font-semibold tracking-tight text-[#1d1d1f]">
-            XOS
+            OVELIS
           </span>
 
           {error ? (

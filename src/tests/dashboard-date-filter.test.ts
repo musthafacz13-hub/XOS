@@ -98,7 +98,7 @@ function runDashboardDateFilterTests() {
     'DashboardDateFilterControl reads Supabase user.created_at directly from AuthContext'
   );
   assert(
-    controlSrc.includes('Your XOS history starts on '),
+    controlSrc.includes('Your OVELIS history starts on '),
     'Displays required account history explanatory line'
   );
   assert(

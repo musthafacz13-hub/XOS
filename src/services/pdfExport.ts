@@ -320,12 +320,12 @@ export async function generateXOSReportPDF(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(...COLOR_BLACK);
-  doc.text('XOS', marginX, currentY + 1);
+  doc.text('OVELIS', marginX, currentY + 1);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(...COLOR_SECONDARY);
-  doc.text('Personal Life Operating System — Statement Report', marginX + 14.5, currentY + 1);
+  doc.text('Personal Life Operating System — Statement Report', marginX + 24.5, currentY + 1);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
@@ -778,7 +778,7 @@ export async function generateXOSReportPDF(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(...COLOR_MUTED);
-      doc.text('XOS — Statement Report', marginX, 11);
+      doc.text('OVELIS — Statement Report', marginX, 11);
       doc.text(dateRangeLabel, pageWidth - marginX, 11, { align: 'right' });
 
       doc.setDrawColor(...COLOR_RULE_LIGHT);

@@ -915,12 +915,12 @@ export const SettingsView: React.FC = () => {
               <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <h4 className="text-sm font-medium text-[#1d1d1f]">
-                    Install XOS on Device
+                    Install OVELIS on Device
                   </h4>
                   <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
                     {isIOS
-                      ? 'Add XOS to your iPhone Home Screen for a full-screen standalone app experience.'
-                      : 'Install XOS for quick Home Screen launch and offline asset caching.'}
+                      ? 'Add OVELIS to your iPhone Home Screen for a full-screen standalone app experience.'
+                      : 'Install OVELIS for quick Home Screen launch and offline asset caching.'}
                   </p>
                 </div>
                 <PWAInstallButton variant="row" className="self-start sm:self-center" />
@@ -956,7 +956,7 @@ export const SettingsView: React.FC = () => {
                   Reset All App Data
                 </h4>
                 <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
-                  Permanently deletes your signed-in XOS records (expenses, income, attendance, debts, goals, savings, and payouts) and restores clean settings. Your account, profile, and active sign-in session are preserved.
+                  Permanently deletes your signed-in OVELIS records (expenses, income, attendance, debts, goals, savings, and payouts) and restores clean settings. Your account, profile, and active sign-in session are preserved.
                 </p>
               </div>
               <button
@@ -995,10 +995,10 @@ export const SettingsView: React.FC = () => {
 
         <div className="md:col-span-8">
           <div className="border border-black/[0.08] rounded-2xl divide-y divide-black/[0.06] bg-white">
-            {/* About XOS */}
+            {/* About OVELIS */}
             <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
-                <h4 className="text-sm font-medium text-[#1d1d1f]">About XOS</h4>
+                <h4 className="text-sm font-medium text-[#1d1d1f]">About OVELIS</h4>
                 <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
                   Version, open-source developer information, and GitHub repository.
                 </p>
@@ -1070,7 +1070,7 @@ export const SettingsView: React.FC = () => {
       <ConfirmDialog
         isOpen={isResetModalOpen}
         title="Reset All App Data?"
-        message="This will permanently delete all your XOS application data (expenses, income, attendance, debts, goals, savings, and payouts) and restore clean settings. Your account, profile, and active sign-in session will remain preserved."
+        message="This will permanently delete all your OVELIS application data (expenses, income, attendance, debts, goals, savings, and payouts) and restore clean settings. Your account, profile, and active sign-in session will remain preserved."
         confirmLabel="Reset All App Data"
         isDestructive={true}
         tone="danger"
@@ -1089,7 +1089,7 @@ export const SettingsView: React.FC = () => {
       <ConfirmDialog
         isOpen={isSignOutModalOpen}
         title="Sign Out?"
-        message="Are you sure you want to sign out of XOS on this device?"
+        message="Are you sure you want to sign out of OVELIS on this device?"
         confirmLabel="Sign Out"
         isDestructive={false}
         onConfirm={() => {
@@ -1116,7 +1116,7 @@ export const SettingsView: React.FC = () => {
         onClose={() => setActiveInfoModal(null)}
         title={
           activeInfoModal === 'about'
-            ? 'About XOS'
+            ? 'About OVELIS'
             : activeInfoModal === 'privacy'
               ? 'Privacy Policy'
               : activeInfoModal === 'terms'
@@ -1138,7 +1138,7 @@ export const SettingsView: React.FC = () => {
           {activeInfoModal === 'about' && (
             <>
               <p>
-                <strong className="text-[#1d1d1f]">XOS</strong> is a private Personal Life Operating System designed to help you manage everyday finances, work records, salary calculations, savings reserves, and milestone goals in a unified workspace.
+                <strong className="text-[#1d1d1f]">OVELIS</strong> is a private Personal Life Operating System designed to help you manage everyday finances, work records, salary calculations, savings reserves, and milestone goals in a unified workspace.
               </p>
               <p>
                 Developed by Musthafa CZ. Built with React 19, TypeScript, Vite, and Supabase with Row-Level Security.
@@ -1161,7 +1161,7 @@ export const SettingsView: React.FC = () => {
             <>
               <h4 className="font-semibold text-[#1d1d1f]">1. Information We Process</h4>
               <p>
-                XOS operates entirely within your private user account secured by Supabase Authentication. We process only the financial records, attendance entries, goals, savings, and settings you explicitly enter.
+                OVELIS operates entirely within your private user account secured by Supabase Authentication. We process only the financial records, attendance entries, goals, savings, and settings you explicitly enter.
               </p>
               <h4 className="font-semibold text-[#1d1d1f]">2. Data Storage &amp; Security</h4>
               <p>
@@ -1182,11 +1182,11 @@ export const SettingsView: React.FC = () => {
             <>
               <h4 className="font-semibold text-[#1d1d1f]">1. Acceptance of Terms</h4>
               <p>
-                By accessing or using XOS, you agree to these terms for personal, non-commercial productivity use.
+                By accessing or using OVELIS, you agree to these terms for personal, non-commercial productivity use.
               </p>
               <h4 className="font-semibold text-[#1d1d1f]">2. Open-Source Software</h4>
               <p>
-                XOS is provided as open-source software under standard licensing. It is provided &ldquo;as is&rdquo; without warranty of any kind, express or implied.
+                OVELIS is provided as open-source software under standard licensing. It is provided &ldquo;as is&rdquo; without warranty of any kind, express or implied.
               </p>
               <h4 className="font-semibold text-[#1d1d1f]">3. User Responsibility</h4>
               <p>
@@ -1194,7 +1194,7 @@ export const SettingsView: React.FC = () => {
               </p>
               <h4 className="font-semibold text-[#1d1d1f]">4. Availability</h4>
               <p>
-                While XOS is designed for reliable daily performance, we do not guarantee uninterrupted uptime or permanent offline data retention beyond your browser and database storage state.
+                While OVELIS is designed for reliable daily performance, we do not guarantee uninterrupted uptime or permanent offline data retention beyond your browser and database storage state.
               </p>
             </>
           )}
@@ -1202,16 +1202,16 @@ export const SettingsView: React.FC = () => {
           {activeInfoModal === 'faq' && (
             <div className="space-y-4">
               <div>
-                <h5 className="font-semibold text-[#1d1d1f]">How does XOS protect my financial and personal data?</h5>
-                <p className="mt-1">XOS uses Supabase authentication and strict PostgreSQL Row-Level Security (RLS) policies. Your records are isolated to your account and never shared or exposed publicly.</p>
+                <h5 className="font-semibold text-[#1d1d1f]">How does OVELIS protect my financial and personal data?</h5>
+                <p className="mt-1">OVELIS uses Supabase authentication and strict PostgreSQL Row-Level Security (RLS) policies. Your records are isolated to your account and never shared or exposed publicly.</p>
               </div>
               <div>
-                <h5 className="font-semibold text-[#1d1d1f]">How does XOS calculate my earned salary?</h5>
+                <h5 className="font-semibold text-[#1d1d1f]">How does OVELIS calculate my earned salary?</h5>
                 <p className="mt-1">Set your Daily Salary in Finance Settings. Each Present Full Day earns 100%, Present Half Day earns 50%, and Absent or Holiday earns ₹0.</p>
               </div>
               <div>
-                <h5 className="font-semibold text-[#1d1d1f]">Can I export my data or install XOS as an app?</h5>
-                <p className="mt-1">Yes. You can export comprehensive PDF reports or JSON backups from Settings, and install XOS as a Progressive Web App (PWA) on your desktop or mobile device.</p>
+                <h5 className="font-semibold text-[#1d1d1f]">Can I export my data or install OVELIS as an app?</h5>
+                <p className="mt-1">Yes. You can export comprehensive PDF reports or JSON backups from Settings, and install OVELIS as a Progressive Web App (PWA) on your desktop or mobile device.</p>
               </div>
               <div>
                 <h5 className="font-semibold text-[#1d1d1f]">How do I reset my account data if needed?</h5>

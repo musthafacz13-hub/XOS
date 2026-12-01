@@ -101,7 +101,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
           </span>
           <div className="flex items-start gap-2">
             <CheckCircle className="w-3.5 h-3.5 text-[#1f7a4c] mt-0.5 shrink-0" />
-            <span>Open the message from Supabase / XOS in your inbox.</span>
+            <span>Open the message from Supabase / OVELIS in your inbox.</span>
           </div>
           <div className="flex items-start gap-2">
             <CheckCircle className="w-3.5 h-3.5 text-[#1f7a4c] mt-0.5 shrink-0" />

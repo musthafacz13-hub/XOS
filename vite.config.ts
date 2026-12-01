@@ -41,7 +41,7 @@ function buildStatic404Html(): string {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow" />
-    <title>Page Not Found (404) — XOS</title>
+    <title>Page Not Found (404) — OVELIS</title>
     <link rel="icon" href="/assets/branding/favicon.ico" sizes="any" />
     <link rel="apple-touch-icon" sizes="180x180" href="/assets/branding/apple-touch-icon.png" />
     <style>
@@ -57,8 +57,8 @@ function buildStatic404Html(): string {
     <main class="card">
       <div class="code">Error 404</div>
       <h1>Page not found</h1>
-      <p>The page you requested does not exist on XOS. Return to the main page to sign in or create a private workspace.</p>
-      <a class="btn" href="/">Back to XOS</a>
+      <p>The page you requested does not exist on OVELIS. Return to the main page to sign in or create a private workspace.</p>
+      <a class="btn" href="/">Back to OVELIS</a>
     </main>
   </body>
 </html>
@@ -78,7 +78,7 @@ export default defineConfig(() => {
         includeAssets: [
           'assets/branding/favicon.ico',
           'assets/branding/apple-touch-icon.png',
-          'assets/branding/xos-logo.png',
+          'assets/branding/ovelis-logo.png',
           'assets/branding/icon-192.png',
           'assets/branding/icon-512.png',
           'assets/branding/icon-512-maskable.png',

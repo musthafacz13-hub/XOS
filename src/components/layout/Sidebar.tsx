@@ -92,7 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const prefersReducedMotion = useReducedMotion();
 
   const userName = settings.profile.name.trim() || 'My Workspace';
-  const avatarLetter = (userName.charAt(0) || 'X').toUpperCase();
+  const avatarLetter = (userName.charAt(0) || 'O').toUpperCase();
 
   return (
     <aside
@@ -110,7 +110,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           {!collapsed && (
             <div className="flex flex-col min-w-0">
               <span className="font-semibold text-[15px] text-[#1d1d1f] tracking-[-0.02em] leading-none truncate">
-                XOS
+                OVELIS
               </span>
               <span className="text-[11px] text-[#86868b] font-normal mt-1 truncate">
                 Personal OS
@@ -298,7 +298,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       <ConfirmDialog
         isOpen={isSignOutDialogOpen}
         title="Sign Out of Workspace?"
-        message="Are you sure you want to sign out of your XOS workspace? Your active session will be securely terminated."
+        message="Are you sure you want to sign out of your OVELIS workspace? Your active session will be securely terminated."
         confirmLabel="Sign Out"
         isDestructive={false}
         onConfirm={() => {

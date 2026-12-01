@@ -96,7 +96,7 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
   return (
     <AuthLayout
       title="Set a new password"
-      subtitle="Choose a secure password with at least 8 characters for your XOS workspace."
+      subtitle="Choose a secure password with at least 8 characters for your OVELIS workspace."
     >
       {success ? (
         <div className="space-y-5 text-center py-2">

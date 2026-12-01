@@ -182,7 +182,7 @@ export const DashboardDateFilterControl: React.FC<DashboardDateFilterControlProp
 
   const historyNotice =
     defaultRange.valid
-      ? `Your XOS history starts on ${formatHumanDate(defaultRange.accountCreationDate)}.`
+      ? `Your OVELIS history starts on ${formatHumanDate(defaultRange.accountCreationDate)}.`
       : defaultRange.error;
 
   const isDateRangeUnavailable = !defaultRange.valid;

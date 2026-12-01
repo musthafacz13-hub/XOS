@@ -48,7 +48,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           className={`inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 text-[13px] font-medium text-[#1d1d1f] bg-white hover:bg-[#f5f5f7] border border-black/[0.12] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${className}`}
         >
           <Smartphone className="w-4 h-4 text-[#1d1d1f]" />
-          <span>{isInstallable ? 'Install XOS App' : 'Add to iPhone Home Screen'}</span>
+          <span>{isInstallable ? 'Install OVELIS App' : 'Add to iPhone Home Screen'}</span>
         </button>
       ) : (
         <button
@@ -76,10 +76,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1 text-left">
                 <h3 id="ios-install-title" className="text-base font-semibold text-[#1d1d1f]">
-                  Install XOS on iPhone
+                  Install OVELIS on iPhone
                 </h3>
                 <p className="text-xs text-[#6e6e73] leading-relaxed">
-                  Add XOS to your Home Screen for a full-screen standalone experience.
+                  Add OVELIS to your Home Screen for a full-screen standalone experience.
                 </p>
               </div>
               <button
@@ -119,7 +119,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 </div>
                 <div className="space-y-0.5 pt-0.5">
                   <span className="font-semibold block">3. Tap Add</span>
-                  <span className="text-[#6e6e73] block">Launch XOS directly from your iPhone Home Screen anytime.</span>
+                  <span className="text-[#6e6e73] block">Launch OVELIS directly from your iPhone Home Screen anytime.</span>
                 </div>
               </li>
             </ol>

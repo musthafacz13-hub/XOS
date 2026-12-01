@@ -19,7 +19,7 @@ const SIZE_CLASSES: Record<XOSLogoSize, { box: string; px: number }> = {
 export const XOSLogo: React.FC<XOSLogoProps> = ({
   size = 'md',
   className = '',
-  alt = 'XOS Logo',
+  alt = 'OVELIS Logo',
   priority = false
 }) => {
   const { box, px } = SIZE_CLASSES[size];
@@ -29,7 +29,7 @@ export const XOSLogo: React.FC<XOSLogoProps> = ({
       className={`bg-white border border-black/[0.08] flex items-center justify-center shrink-0 overflow-hidden shadow-xs ${box} ${className}`}
     >
       <img
-        src="/assets/branding/xos-logo.png"
+        src="/assets/branding/ovelis-logo.png"
         alt={alt}
         width={px}
         height={px}

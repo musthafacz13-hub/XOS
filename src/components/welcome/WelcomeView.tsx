@@ -58,9 +58,9 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
             href="/"
             className="inline-flex items-center gap-2.5 shrink-0 whitespace-nowrap rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
           >
-            <XOSLogo size="sm" alt="XOS logo" priority />
+            <XOSLogo size="sm" alt="OVELIS logo" priority />
             <span className="text-[17px] font-semibold tracking-[-0.02em] text-[#1d1d1f]">
-              XOS
+              OVELIS
             </span>
           </a>
 
@@ -137,7 +137,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
           className="scroll-mt-16 sm:scroll-mt-20 max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 pt-14 sm:pt-24 lg:pt-28 pb-16 sm:pb-24 text-center"
         >
           <p className="text-[13px] font-semibold tracking-[-0.01em] text-[#0071e3] mb-3.5">
-            XOS
+            OVELIS
           </p>
 
           <h1 className="text-[clamp(2.25rem,5vw,4rem)] font-semibold tracking-[-0.032em] text-[#1d1d1f] leading-[1.06] [text-wrap:balance] max-w-3xl mx-auto">
@@ -184,7 +184,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                 Designed around how you manage money and work.
               </h2>
               <p className="mt-3.5 text-base sm:text-[17px] text-[#6e6e73] leading-relaxed">
-                Four focused parts of XOS built for daily clarity without visual clutter.
+                Four focused parts of OVELIS built for daily clarity without visual clutter.
               </p>
             </div>
 
@@ -370,8 +370,8 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                 href="/"
                 className="inline-flex items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
               >
-                <XOSLogo size="xs" alt="XOS logo" />
-                <span className="text-sm font-semibold text-[#1d1d1f]">XOS</span>
+                <XOSLogo size="xs" alt="OVELIS logo" />
+                <span className="text-sm font-semibold text-[#1d1d1f]">OVELIS</span>
               </a>
               <p className="text-xs text-[#6e6e73] max-w-xs leading-relaxed">
                 Personal finance, attendance, and goal tracking in one focused workspace.
@@ -441,7 +441,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
           </div>
 
           <div className="mt-8 pt-6 border-t border-black/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#6e6e73]">
-            <span>© {new Date().getFullYear()} XOS. All rights reserved.</span>
+            <span>© {new Date().getFullYear()} OVELIS. All rights reserved.</span>
             <span>Personal Finance &amp; Work Workspace</span>
           </div>
         </div>
