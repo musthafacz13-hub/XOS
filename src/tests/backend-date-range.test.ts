@@ -344,12 +344,13 @@ async function runBackendDateRangeTests() {
     );
 
     // ==========================================
-    // 2. This Month range query
+    // 2. This Month range query (clamped to today to exclude future dates)
     // ==========================================
-    console.log('2. Testing This Month query bounds (1st to last day of month)...');
+    console.log('2. Testing This Month query bounds (1st to today, excluding unintended future dates)...');
     db1.expenses.push(
       { id: 'e_nov01', user_id: USER_A, title: 'Nov Start', amount: 100, category: 'Food', expense_date: '2026-11-01', payment_method: 'Cash', is_recurring: false },
       { id: 'e_oct31', user_id: USER_A, title: 'Oct End', amount: 900, category: 'Food', expense_date: '2026-10-31', payment_method: 'Cash', is_recurring: false },
+      { id: 'e_nov25_future', user_id: USER_A, title: 'Future Nov Entry', amount: 750, category: 'Food', expense_date: '2026-11-25', payment_method: 'Cash', is_recurring: false },
       { id: 'e_dec01', user_id: USER_A, title: 'Dec Start', amount: 800, category: 'Food', expense_date: '2026-12-01', payment_method: 'Cash', is_recurring: false }
     );
     logs1.length = 0;
@@ -358,15 +359,19 @@ async function runBackendDateRangeTests() {
       { preset: 'this_month' },
       { now: FIXED_NOW, utcOffsetMinutes: UTC_OFFSET_ZERO, forceRefresh: true }
     );
-    assert(monthResult.data!.startDate === '2026-11-01' && monthResult.data!.endDate === '2026-11-30', 'This Month bounds are 2026-11-01..2026-11-30');
+    assert(
+      monthResult.data!.startDate === '2026-11-01' && monthResult.data!.endDate === '2026-11-15',
+      'This Month bounds clamp to 2026-11-01..2026-11-15 (excluding future dates after today)'
+    );
     const monthExpIds = monthResult.data!.expenses.map(e => e.id);
     assert(
       monthExpIds.includes('e_nov01') &&
         monthExpIds.includes('e_yesterday') &&
         monthExpIds.includes('e_today') &&
         !monthExpIds.includes('e_oct31') &&
+        !monthExpIds.includes('e_nov25_future') &&
         !monthExpIds.includes('e_dec01'),
-      'This Month includes Nov 1..Nov 30 and excludes Oct 31 and Dec 1'
+      'This Month includes Nov 1..Nov 15 and excludes Oct 31, future Nov 25, and Dec 1'
     );
 
     // ==========================================
@@ -801,7 +806,214 @@ async function runBackendDateRangeTests() {
       'Client services never contain or reference service_role credentials'
     );
 
-    console.log('ALL 13 BACKEND DATE-RANGE & DATA INTEGRITY TESTS PASSED!');
+    // ==========================================
+    // 14. IST Timezone Boundary Precision (+330 mins across month rollover)
+    // ==========================================
+    console.log('14. Testing IST (+05:30) calendar boundaries for Today, This Month & Customize...');
+    // 2026-11-30T20:30:00Z = 2026-12-01 02:00:00 IST
+    const istMonthRollover = new Date('2026-11-30T20:30:00.000Z');
+    const istTodayBounds = resolveDashboardQueryBounds(
+      { preset: 'today' },
+      '2026-11-01T00:00:00.000Z',
+      istMonthRollover,
+      330
+    );
+    assert(
+      istTodayBounds.valid &&
+        istTodayBounds.startDate === '2026-12-01' &&
+        istTodayBounds.endDate === '2026-12-01',
+      'IST rollover resolves Today to 2026-12-01 even when UTC date is still 2026-11-30'
+    );
+
+    const istMonthBounds = resolveDashboardQueryBounds(
+      { preset: 'this_month' },
+      '2026-11-01T00:00:00.000Z',
+      istMonthRollover,
+      330
+    );
+    assert(
+      istMonthBounds.valid &&
+        istMonthBounds.startDate === '2026-12-01' &&
+        istMonthBounds.endDate === '2026-12-01',
+      'IST rollover resolves This Month to 2026-12-01..2026-12-01 cleanly'
+    );
+
+    // ==========================================
+    // 15. Pre-Mutation In-Flight Query Race Protection
+    // ==========================================
+    console.log('15. Testing pre-mutation in-flight query race cancellation & cache protection...');
+    const db15: MockDbState = {
+      expenses: [
+        {
+          id: 'e_race_1',
+          user_id: USER_A,
+          title: 'Pre-Mutation Item',
+          amount: 100,
+          category: 'Food',
+          expense_date: '2026-11-15',
+          payment_method: 'UPI',
+          is_recurring: false,
+          created_at: '2026-11-15T09:00:00Z'
+        }
+      ],
+      incomes: []
+    };
+    let releaseSlowPreMutationSelect!: () => void;
+    let blockNextPeriodSelect = true;
+    const slowPreMutationPromise = new Promise<void>(resolve => {
+      releaseSlowPreMutationSelect = resolve;
+    });
+    const logs15: QueryLog[] = [];
+    const raceMutationMock = createPeriodMockSupabase({
+      sessionUser: { id: USER_A, created_at: '2026-01-01T00:00:00.000Z' },
+      db: db15,
+      queryLogs: logs15,
+      beforeSelect: async ({ table }) => {
+        if (blockNextPeriodSelect && table === 'expenses') {
+          await slowPreMutationSelectGate();
+        }
+      }
+    });
+    async function slowPreMutationSelectGate() {
+      await slowPreMutationPromise;
+    }
+
+    configureRepositoryBackendForTests(raceMutationMock.client, true);
+    repository.clearUserData();
+    repository.setActiveUserId(USER_A);
+
+    const inFlightPreMutation = repository.fetchDashboardPeriodData(
+      { preset: 'today' },
+      { now: FIXED_NOW, utcOffsetMinutes: UTC_OFFSET_ZERO }
+    );
+    await new Promise(r => setTimeout(r, 15));
+
+    // Mutation commits BEFORE the slow pre-mutation SELECT settles
+    blockNextPeriodSelect = false;
+    await repository.addExpense({
+      title: 'Race-Safe Added Item',
+      amount: 350,
+      category: 'Shopping',
+      date: '2026-11-15',
+      paymentMethod: 'Credit Card',
+      isRecurring: false,
+      recurringFrequency: 'None'
+    });
+    const revAfterAdd = repository.getDashboardPeriodState().revision;
+
+    // Now allow the stale pre-mutation query to finish
+    releaseSlowPreMutationSelect();
+    const stalePreResult = await inFlightPreMutation;
+    assert(
+      stalePreResult.stale === true && stalePreResult.data === null,
+      'Pre-mutation in-flight period fetch settles as stale after mutation invalidation'
+    );
+    assert(
+      repository.getDashboardPeriodState().revision === revAfterAdd &&
+        !repository.getDashboardPeriodState().loading,
+      'Stale pre-mutation response did not overwrite revision or leave loading stuck true'
+    );
+
+    const freshAfterRace = await repository.fetchDashboardPeriodData(
+      { preset: 'today' },
+      { now: FIXED_NOW, utcOffsetMinutes: UTC_OFFSET_ZERO }
+    );
+    assert(
+      !freshAfterRace.stale &&
+        freshAfterRace.data!.expenses.length === 2 &&
+        freshAfterRace.data!.expenses.some(e => e.title === 'Race-Safe Added Item'),
+      'Subsequent Dashboard period fetch gets post-mutation rows rather than stale cache'
+    );
+
+    // ==========================================
+    // 16. All Mutation Paths & Post-Hydration Cache Invalidation
+    // ==========================================
+    console.log('16. Testing revision invalidation across Income, Payout, Debt Repayment, Debt Delete & fetchAllUserData...');
+    const addedIncome = await repository.addIncome({
+      title: 'Freelance Design',
+      amount: 4000,
+      source: 'Freelance',
+      date: '2026-11-15'
+    });
+    let prevRev = repository.getDashboardPeriodState().revision;
+
+    await repository.deleteIncome(addedIncome.id);
+    assert(repository.getDashboardPeriodState().revision > prevRev, 'deleteIncome invalidates dashboard period cache');
+    prevRev = repository.getDashboardPeriodState().revision;
+
+    const addedExp = await repository.addExpense({
+      title: 'Temp Expense',
+      amount: 99,
+      category: 'Other',
+      date: '2026-11-15',
+      paymentMethod: 'Cash',
+      isRecurring: false,
+      recurringFrequency: 'None'
+    });
+    assert(repository.getDashboardPeriodState().revision > prevRev, 'addExpense invalidates dashboard period cache');
+    prevRev = repository.getDashboardPeriodState().revision;
+
+    await repository.deleteExpense(addedExp.id);
+    assert(repository.getDashboardPeriodState().revision > prevRev, 'deleteExpense invalidates dashboard period cache');
+    prevRev = repository.getDashboardPeriodState().revision;
+
+    // Deleting a debt in Supabase mode even with empty in-memory repayments still invalidates FK-cascade cache
+    const debtDeleteMock = createPeriodMockSupabase({
+      sessionUser: { id: USER_A, created_at: '2026-01-01T00:00:00.000Z' },
+      db: db15,
+      queryLogs: []
+    });
+    const origFrom = debtDeleteMock.client.from.bind(debtDeleteMock.client);
+    (debtDeleteMock.client as any).from = (table: string) => {
+      if (table === 'debts') {
+        const orig = origFrom(table);
+        orig.delete = () => {
+          const b: any = {
+            eq: () => b,
+            select: () => Promise.resolve({ data: [{ id: 'debt_cascade_1' }], error: null })
+          };
+          return b;
+        };
+        return orig;
+      }
+      return origFrom(table);
+    };
+    configureRepositoryBackendForTests(debtDeleteMock.client, true);
+    await repository.deleteDebt('debt_cascade_1');
+    assert(
+      repository.getDashboardPeriodState().revision > prevRev,
+      'deleteDebt in Supabase mode invalidates dashboard period cache even on DB cascade'
+    );
+
+    await repository.fetchDashboardPeriodData(
+      { preset: 'today' },
+      { now: FIXED_NOW, utcOffsetMinutes: UTC_OFFSET_ZERO }
+    );
+    prevRev = repository.getDashboardPeriodState().revision;
+
+    await repository.fetchAllUserData(USER_A);
+    assert(
+      repository.getDashboardPeriodState().revision > prevRev,
+      'fetchAllUserData invalidates cached Dashboard period snapshot after hydrating fresh expenses/incomes'
+    );
+
+    // ==========================================
+    // 17. Migration SQL Hygiene & Safe Index Practices
+    // ==========================================
+    console.log('17. Checking migration files for safe SQL (no CONCURRENTLY inside DO/tx, RLS enabled)...');
+    const migrationsDir = path.join(rootDir, 'supabase/migrations');
+    const migrationFiles = fs.readdirSync(migrationsDir).filter(f => f.endsWith('.sql'));
+    for (const file of migrationFiles) {
+      const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+      if (/CONCURRENTLY/i.test(sql)) {
+        assert(
+          !/BEGIN\s*;[\s\S]*CONCURRENTLY/i.test(sql) && !/DO\s+\$\$[\s\S]*CONCURRENTLY/i.test(sql),
+          `${file} must not place CREATE INDEX CONCURRENTLY inside BEGIN/COMMIT or DO block`
+        );
+      }
+    }
+
+    console.log('ALL 17 BACKEND DATE-RANGE & DATA INTEGRITY TESTS PASSED!');
   } finally {
     repository.clearAllData();
     repository.clearUserData();

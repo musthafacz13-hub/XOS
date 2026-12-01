@@ -261,12 +261,18 @@ function deduplicateById<T extends { id: string }>(records: T[]): T[] {
 }
 
 function invalidateDashboardPeriodCache(bumpRevision: boolean = true): void {
+  dashboardFetchSeq += 1;
+  if (dashboardAbortController) {
+    dashboardAbortController.abort();
+    dashboardAbortController = null;
+  }
   dashboardPeriodCache.clear();
   apiOptimization.invalidateCache('dashboard:period:');
   inFlightDashboardFetch = null;
   if (bumpRevision) {
     dashboardPeriodState = {
       ...dashboardPeriodState,
+      loading: false,
       revision: dashboardPeriodState.revision + 1
     };
   }
@@ -1507,6 +1513,13 @@ export const repository = {
       console.warn('Partial errors during fetchAllUserData:', partialErrors.map(e => e.table));
     }
 
+    if (
+      (expensesRes.ok || incomesRes.ok) &&
+      (dashboardPeriodState.data !== null || dashboardPeriodCache.size > 0)
+    ) {
+      invalidateDashboardPeriodCache(true);
+    }
+
     notifyListeners();
     return { partialErrors, stale: false };
       } finally {
@@ -1692,6 +1705,7 @@ export const repository = {
 
     const isStale = () =>
       mySeq !== dashboardFetchSeq ||
+      currentRevision !== dashboardPeriodState.revision ||
       controller.signal.aborted ||
       (activeUserId !== null && activeUserId !== expectedUserId);
 
@@ -1774,7 +1788,19 @@ export const repository = {
         notifyListeners();
         return { data: periodData, stale: false };
       } catch (err) {
-        if (isStale() || classifyFetchError(err) === 'abort') {
+        const superseded =
+          mySeq !== dashboardFetchSeq ||
+          currentRevision !== dashboardPeriodState.revision ||
+          (activeUserId !== null && activeUserId !== expectedUserId);
+        if (superseded) {
+          return { data: null, stale: true };
+        }
+        if (controller.signal.aborted || classifyFetchError(err) === 'abort') {
+          dashboardPeriodState = {
+            ...dashboardPeriodState,
+            loading: false
+          };
+          notifyListeners();
           return { data: null, stale: true };
         }
         const safeMessage = sanitizeDatabaseErrorMessage(err, 'Unable to load dashboard period data.');
@@ -4047,6 +4073,8 @@ export const repository = {
       memoryState.expenses = memoryState.expenses.filter(
         e => !e.debtRepaymentId || !repaymentIds.has(e.debtRepaymentId)
       );
+    }
+    if (ctx.mode === 'supabase' || repaymentIds.size > 0) {
       invalidateDashboardPeriodCache(true);
     }
     notifyListeners();
@@ -4443,9 +4471,7 @@ export const repository = {
 
       linkedExpenses.forEach(e => legacyNoteLinkedExpenseIds.delete(e.id));
       memoryState.expenses = memoryState.expenses.filter(e => e.debtRepaymentId !== id);
-      if (linkedExpenses.length > 0) {
-        invalidateDashboardPeriodCache(true);
-      }
+      invalidateDashboardPeriodCache(true);
       notifyListeners();
       return;
     }

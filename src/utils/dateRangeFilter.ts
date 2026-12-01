@@ -257,20 +257,26 @@ export type DashboardQueryBoundsResult =
     };
 
 /**
- * Computes inclusive YYYY-MM-01 .. YYYY-MM-<lastDay> local calendar bounds for the active month.
+ * Computes inclusive YYYY-MM-01 .. today (or YYYY-MM-<lastDay> when
+ * clampToToday is false) local calendar bounds for the active month.
+ * Clamping to today prevents unintended future-dated entries from entering
+ * This Month Dashboard summaries.
  */
 export function getCurrentMonthDateBounds(
   now: Date = new Date(),
-  utcOffsetMinutes?: number
+  utcOffsetMinutes?: number,
+  options?: { clampToToday?: boolean }
 ): { startDate: string; endDate: string } {
   const today = getLocalTodayDateString(now, utcOffsetMinutes);
   const year = Number(today.slice(0, 4));
   const month = Number(today.slice(5, 7));
   const lastDay = new Date(year, month, 0).getDate();
   const ym = `${year}-${String(month).padStart(2, '0')}`;
+  const monthEnd = `${ym}-${String(lastDay).padStart(2, '0')}`;
+  const clampToToday = options?.clampToToday !== false;
   return {
     startDate: `${ym}-01`,
-    endDate: `${ym}-${String(lastDay).padStart(2, '0')}`
+    endDate: clampToToday && today < monthEnd ? today : monthEnd
   };
 }
 
