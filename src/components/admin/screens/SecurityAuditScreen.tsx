@@ -3,9 +3,11 @@ import { Check, Minus, ShieldCheck } from 'lucide-react';
 import { MetricCard, SectionCard, SegmentedControl } from '../../ui';
 import {
   ADMIN_ROLE_PERMISSIONS,
+  LiveAdminAuditLog,
   PLACEHOLDER_AUDIT_LOGS,
   PlaceholderAuditLog,
-  PreviewDataMode
+  PreviewDataMode,
+  VerifiedAdminSession
 } from '../adminTypes';
 import {
   AdminEmptyState,
@@ -17,6 +19,8 @@ import {
 interface SecurityAuditScreenProps {
   dataMode: PreviewDataMode;
   onChangeDataMode: (mode: PreviewDataMode) => void;
+  liveAuditLogs?: LiveAdminAuditLog[];
+  verifiedAdmin?: VerifiedAdminSession;
 }
 
 const LOG_CATEGORY_OPTIONS: Array<{
@@ -37,7 +41,9 @@ const OUTCOME_TONE: Record<PlaceholderAuditLog['outcome'], AdminTone> = {
 
 export const SecurityAuditScreen: React.FC<SecurityAuditScreenProps> = ({
   dataMode,
-  onChangeDataMode
+  onChangeDataMode,
+  liveAuditLogs = [],
+  verifiedAdmin
 }) => {
   const [category, setCategory] = useState<'all' | PlaceholderAuditLog['category']>('all');
 
@@ -78,10 +84,58 @@ export const SecurityAuditScreen: React.FC<SecurityAuditScreenProps> = ({
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <MetricCard label="Admin Actions (Sample)" value={2} sublabel="UI preview entries" />
-        <MetricCard label="PKCE Auth Events (Sample)" value={1} tone="positive" sublabel="Verified session pattern" />
-        <MetricCard label="Security Alerts (Sample)" value={2} sublabel="Flagged or blocked probes" />
+        <MetricCard
+          label="Verified Admin Session"
+          value={verifiedAdmin?.role === 'super_admin' ? 'Super Admin' : 'Admin'}
+          tone="positive"
+          sublabel={verifiedAdmin?.email || 'Server-verified'}
+        />
+        <MetricCard
+          label="Live Audit Records"
+          value={liveAuditLogs.length}
+          tone="accent"
+          sublabel="Supabase admin_audit_logs"
+        />
+        <MetricCard label="Security Alerts (Sample)" value={2} sublabel="UI preview stream" />
       </div>
+
+      {liveAuditLogs.length > 0 && (
+        <SectionCard
+          title="Live Supabase Admin Audit Stream"
+          subtitle="Verified administrative access & role events from public.admin_audit_logs"
+          padding="none"
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-black/[0.06] text-[11px] font-medium text-[#86868b] bg-[#fbfbfd]">
+                  <th className="py-2.5 px-4">Timestamp</th>
+                  <th className="py-2.5 px-4">Administrator</th>
+                  <th className="py-2.5 px-4">Action</th>
+                  <th className="py-2.5 px-4 text-right">Target</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-black/[0.06] text-xs">
+                {liveAuditLogs.map((entry) => (
+                  <tr key={entry.id} className="hover:bg-[#fbfbfd]">
+                    <td className="py-3 px-4 font-mono tabular-nums text-[#6e6e73] whitespace-nowrap">
+                      {new Date(entry.created_at).toLocaleString()}
+                    </td>
+                    <td className="py-3 px-4 font-medium text-[#1d1d1f]">
+                      {entry.actor_email || entry.actor_user_id || 'System'}
+                    </td>
+                    <td className="py-3 px-4 text-[#1d1d1f] font-mono">{entry.action}</td>
+                    <td className="py-3 px-4 text-right text-[#6e6e73]">
+                      {entry.target_type || 'admin'}
+                      {entry.target_id ? ` · ${entry.target_id}` : ''}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </SectionCard>
+      )}
 
       {/* Audit & Login Activity Table */}
       <SectionCard
@@ -154,8 +208,8 @@ export const SecurityAuditScreen: React.FC<SecurityAuditScreenProps> = ({
 
       {/* Permission Overview Matrix */}
       <SectionCard
-        title="Admin Permission Matrix (Phase 1 Schema Preview)"
-        subtitle="Planned role-based access boundaries; no fake admin auth is active in Phase 1"
+        title="Admin Permission Matrix"
+        subtitle="Server-verified RBAC enforced via Supabase admin_users & PostgreSQL RPC"
         padding="none"
       >
         <div className="overflow-x-auto">

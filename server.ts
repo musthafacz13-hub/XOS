@@ -10,6 +10,11 @@ import {
 
 import { getGeminiApiKey } from './api/_lib/gemini.js';
 import { getGroqApiKey } from './api/_lib/groq.js';
+import {
+  handleAdminAuditGetRequest,
+  handleAdminAuditPostRequest,
+  handleAdminSessionRequest
+} from './api/_lib/adminAuth.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
@@ -22,7 +27,8 @@ const KNOWN_SPA_PATHS = new Set([
   '/forgot-password',
   '/reset-password',
   '/verify-email',
-  '/auth/callback'
+  '/auth/callback',
+  '/admin'
 ]);
 
 async function startServer() {
@@ -74,6 +80,37 @@ async function startServer() {
     }
   });
 
+  // Server-side OVELIS Admin Authorization & Audit endpoints
+  app.get('/api/admin/session', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminSessionRequest(req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ authorized: false, code: 'server_error', error: 'Unable to verify administrator session.' });
+    }
+  });
+
+  app.get('/api/admin/audit', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminAuditGetRequest(req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to load admin audit logs.', code: 'server_error' });
+    }
+  });
+
+  app.post('/api/admin/audit', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminAuditPostRequest(req.body, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to record admin audit event.', code: 'server_error' });
+    }
+  });
+
   // Explicit 404 JSON for unknown /api/* routes
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.', code: 'not_found', category: 'server_error' });
@@ -106,7 +143,7 @@ async function startServer() {
 
     app.get('*', (req, res) => {
       const normalized = (req.path || '/').replace(/\/{2,}/g, '/').replace(/\/$/, '').toLowerCase() || '/';
-      if (KNOWN_SPA_PATHS.has(normalized) && fs.existsSync(indexPath)) {
+      if ((KNOWN_SPA_PATHS.has(normalized) || normalized.startsWith('/admin/')) && fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
         return;
       }

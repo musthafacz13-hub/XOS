@@ -9,15 +9,24 @@ import {
   SectionCard
 } from '../../ui';
 import { AdminPlaceholderNotice } from '../components/AdminPrimitives';
+import { VerifiedAdminSession } from '../adminTypes';
 
-export const AdminSettingsScreen: React.FC = () => {
+interface AdminSettingsScreenProps {
+  verifiedAdmin?: VerifiedAdminSession;
+}
+
+export const AdminSettingsScreen: React.FC<AdminSettingsScreenProps> = ({ verifiedAdmin }) => {
   const [platformName, setPlatformName] = useState('OVELIS');
   const [maintenanceBanner, setMaintenanceBanner] = useState(false);
   const [allowPublicSignups, setAllowPublicSignups] = useState(true);
   const [defaultCurrency, setDefaultCurrency] = useState('INR');
 
-  const [operatorName, setOperatorName] = useState('Workspace Operator');
-  const [operatorEmail, setOperatorEmail] = useState('musthafacz13@gmail.com');
+  const [operatorName, setOperatorName] = useState(
+    verifiedAdmin?.role === 'super_admin' ? 'OVELIS Super Admin' : 'OVELIS Administrator'
+  );
+  const [operatorEmail, setOperatorEmail] = useState(
+    verifiedAdmin?.email || 'muhammedmusthafalinkdin@gmail.com'
+  );
   const [operatorTimezone, setOperatorTimezone] = useState('Asia/Kolkata');
 
   const [notifyCriticalErrors, setNotifyCriticalErrors] = useState(true);
@@ -127,7 +136,7 @@ export const AdminSettingsScreen: React.FC = () => {
         {/* Admin Profile */}
         <SectionCard
           title="Admin Profile"
-          subtitle="Operator identity display (no separate admin auth system in Phase 1)"
+          subtitle="Verified Supabase administrator account and role binding"
           action={<User className="w-4 h-4 text-[#86868b]" aria-hidden="true" />}
           className="lg:col-span-6"
         >
@@ -147,14 +156,14 @@ export const AdminSettingsScreen: React.FC = () => {
 
             <div>
               <label htmlFor="adm-op-email" className={LABEL_CLASS}>
-                Operator Email
+                Verified Administrator Email
               </label>
               <input
                 id="adm-op-email"
                 type="email"
                 value={operatorEmail}
-                onChange={(e) => setOperatorEmail(e.target.value)}
-                className={INPUT_CLASS}
+                readOnly
+                className={`${INPUT_CLASS} bg-[#f5f5f7] text-[#6e6e73] cursor-not-allowed`}
               />
             </div>
 

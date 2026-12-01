@@ -85,8 +85,8 @@ const QuickActionModal = lazy(() =>
 const NotFoundView = lazy(() =>
   import('./components/common/NotFoundView').then(m => ({ default: m.NotFoundView }))
 );
-const AdminConsole = lazy(() =>
-  import('./components/admin/AdminConsole').then(m => ({ default: m.AdminConsole }))
+const AdminAuthGate = lazy(() =>
+  import('./components/admin/AdminAuthGate').then(m => ({ default: m.AdminAuthGate }))
 );
 
 export type AuthRoute = PublicOrAuthRoute;
@@ -224,6 +224,20 @@ function XOSApplication() {
     navigateAuthRoute('welcome');
   }, [navigateAuthRoute]);
 
+  const handleAuthCallbackSuccess = useCallback(() => {
+    clearAuthUrlParams();
+    let targetAdmin = false;
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage?.getItem('ovelis_post_auth_target') === 'admin') {
+        window.sessionStorage.removeItem('ovelis_post_auth_target');
+        targetAdmin = true;
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+    navigateAuthRoute(targetAdmin ? 'admin' : 'welcome');
+  }, [navigateAuthRoute]);
+
   const navigateLogin = useCallback(() => {
     navigateAuthRoute('login');
   }, [navigateAuthRoute]);
@@ -256,13 +270,13 @@ function XOSApplication() {
     applySeoConfig(getWorkspaceSeoConfig(navLabel));
   }, [loading, showingAuthScreen, authRoute, activeTab]);
 
-  // 0. Dedicated OVELIS Admin Console (/admin — Phase 1 Frontend UI Preview)
+  // 0. Dedicated OVELIS Admin Console (/admin — Server-Verified RBAC Gate)
   if (authRoute === 'admin') {
     return (
       <>
         <OfflineIndicator />
         <Suspense fallback={<AuthRouteFallback />}>
-          <AdminConsole onExitToApp={navigateWelcome} />
+          <AdminAuthGate onExitToApp={navigateWelcome} />
         </Suspense>
       </>
     );
@@ -347,7 +361,7 @@ function XOSApplication() {
           {authRoute === 'callback' && (
             <AuthCallbackView
               key="callback"
-              onSuccess={navigateWelcome}
+              onSuccess={handleAuthCallbackSuccess}
               onPasswordRecovery={navigateResetPassword}
               onNavigateLogin={navigateLogin}
             />

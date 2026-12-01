@@ -9,6 +9,7 @@ import {
   Cpu,
   LayoutDashboard,
   LifeBuoy,
+  LogOut,
   Megaphone,
   Menu,
   Settings,
@@ -19,13 +20,17 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { MOTION_EASINGS, MOTION_SPRINGS, dropdownVariants } from '../../utils/motion';
+import { useAuth } from '../../context/AuthContext';
+import { supabase } from '../../services/supabase';
 import { XOSLogo } from '../common/XOSLogo';
 import {
   ADMIN_NAV_ITEMS,
   AdminNotificationItem,
   AdminSectionId,
+  LiveAdminAuditLog,
   PLACEHOLDER_NOTIFICATIONS,
-  PreviewDataMode
+  PreviewDataMode,
+  VerifiedAdminSession
 } from './adminTypes';
 import { OverviewScreen } from './screens/OverviewScreen';
 import { UsersScreen } from './screens/UsersScreen';
@@ -38,6 +43,7 @@ import { SecurityAuditScreen } from './screens/SecurityAuditScreen';
 import { AdminSettingsScreen } from './screens/AdminSettingsScreen';
 
 interface AdminConsoleProps {
+  verifiedAdmin: VerifiedAdminSession;
   onExitToApp: () => void;
 }
 
@@ -82,13 +88,15 @@ function renderAdminNavIcon(id: AdminSectionId, className = 'w-[18px] h-[18px] s
   }
 }
 
-export const AdminConsole: React.FC<AdminConsoleProps> = ({ onExitToApp }) => {
+export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExitToApp }) => {
   const prefersReducedMotion = useReducedMotion();
+  const { session, signOut } = useAuth();
 
   const [activeSection, setActiveSection] = useState<AdminSectionId>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [dataMode, setDataMode] = useState<PreviewDataMode>('sample');
+  const [liveAuditLogs, setLiveAuditLogs] = useState<LiveAdminAuditLog[]>([]);
 
   const [notifications, setNotifications] = useState<AdminNotificationItem[]>(
     PLACEHOLDER_NOTIFICATIONS
@@ -103,6 +111,49 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onExitToApp }) => {
     ADMIN_NAV_ITEMS.find((item) => item.id === activeSection) || ADMIN_NAV_ITEMS[0];
 
   const unreadCount = notifications.filter((n) => !n.read).length;
+  const roleLabel = verifiedAdmin.role === 'super_admin' ? 'Super Admin' : 'Admin';
+
+  useEffect(() => {
+    let active = true;
+    const accessToken = session?.access_token;
+    if (!accessToken) return;
+
+    const loadAuditLogs = async () => {
+      try {
+        const res = await fetch('/api/admin/audit', {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json'
+          }
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const payload = (await res.json()) as { logs?: LiveAdminAuditLog[] };
+          if (active && Array.isArray(payload.logs)) {
+            setLiveAuditLogs(payload.logs);
+            return;
+          }
+        }
+      } catch {
+        // Fallback to RLS-protected direct select below
+      }
+
+      const { data } = await supabase
+        .from('admin_audit_logs')
+        .select('id, actor_user_id, actor_email, action, target_type, target_id, metadata, created_at')
+        .order('created_at', { ascending: false })
+        .limit(25);
+      if (active && Array.isArray(data)) {
+        setLiveAuditLogs(data as LiveAdminAuditLog[]);
+      }
+    };
+
+    void loadAuditLogs();
+    return () => {
+      active = false;
+    };
+  }, [session?.access_token]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -175,9 +226,16 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onExitToApp }) => {
       case 'support':
         return <SupportScreen dataMode={dataMode} onChangeDataMode={setDataMode} />;
       case 'security':
-        return <SecurityAuditScreen dataMode={dataMode} onChangeDataMode={setDataMode} />;
+        return (
+          <SecurityAuditScreen
+            dataMode={dataMode}
+            onChangeDataMode={setDataMode}
+            liveAuditLogs={liveAuditLogs}
+            verifiedAdmin={verifiedAdmin}
+          />
+        );
       case 'settings':
-        return <AdminSettingsScreen />;
+        return <AdminSettingsScreen verifiedAdmin={verifiedAdmin} />;
     }
   };
 
@@ -425,7 +483,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onExitToApp }) => {
                   {activeNavMeta.label}
                 </h1>
                 <span className="hidden lg:inline-block text-xs text-[#86868b] font-normal pl-2.5 border-l border-black/[0.08] whitespace-nowrap">
-                  OVELIS Admin · UI Preview
+                  OVELIS Admin · Verified Session
                 </span>
               </div>
               <p className="hidden sm:block text-xs text-[#6e6e73] truncate mt-0.5">
@@ -527,7 +585,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onExitToApp }) => {
                   <User className="w-3.5 h-3.5" aria-hidden="true" />
                 </span>
                 <span className="hidden sm:inline text-xs font-medium text-[#1d1d1f] whitespace-nowrap">
-                  Operator
+                  {roleLabel}
                 </span>
               </button>
 
@@ -538,14 +596,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onExitToApp }) => {
                     initial="initial"
                     animate="animate"
                     exit="exit"
-                    className="absolute right-0 mt-2 w-60 rounded-2xl bg-white border border-black/[0.08] shadow-xl overflow-hidden z-40"
+                    className="absolute right-0 mt-2 w-64 rounded-2xl bg-white border border-black/[0.08] shadow-xl overflow-hidden z-40"
                   >
                     <div className="px-4 py-3 border-b border-black/[0.06]">
                       <p className="text-xs font-semibold text-[#1d1d1f] truncate">
-                        Workspace Operator
+                        OVELIS {roleLabel}
                       </p>
                       <p className="text-[11px] text-[#6e6e73] truncate mt-0.5">
-                        Phase 1 Design Preview · /admin
+                        {verifiedAdmin.email}
                       </p>
                     </div>
                     <div className="p-1.5 space-y-0.5 text-xs">
@@ -572,6 +630,17 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onExitToApp }) => {
                         <span>Return to OVELIS</span>
                         <ArrowUpRight className="w-3.5 h-3.5" />
                       </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsProfileOpen(false);
+                          void signOut();
+                        }}
+                        className="w-full px-3 py-2 rounded-xl hover:bg-[#fef2f2] text-[#c92a2a] font-medium flex items-center justify-between cursor-pointer"
+                      >
+                        <span>Sign Out</span>
+                        <LogOut className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </motion.div>
                 )}

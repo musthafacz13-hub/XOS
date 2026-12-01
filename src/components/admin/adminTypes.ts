@@ -770,3 +770,26 @@ export const ADMIN_ROLE_PERMISSIONS = [
     readOnlyAnalyst: true
   }
 ];
+
+export type AdminVerificationSource = 'server_directory' | 'database_rpc' | 'auth_metadata';
+
+export interface VerifiedAdminSession {
+  userId: string;
+  email: string;
+  role: 'super_admin' | 'admin';
+  verificationSource: AdminVerificationSource;
+  verifiedAt: string;
+  lastSignInAt?: string | null;
+}
+
+export interface LiveAdminAuditLog {
+  id: string;
+  actor_user_id: string | null;
+  actor_email: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+

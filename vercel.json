@@ -4,6 +4,9 @@
   "functions": {
     "api/ai/*.ts": {
       "maxDuration": 60
+    },
+    "api/admin/*.ts": {
+      "maxDuration": 30
     }
   },
   "headers": [
