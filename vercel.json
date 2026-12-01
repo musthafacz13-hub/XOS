@@ -54,7 +54,7 @@
       ]
     },
     {
-      "source": "/(login|signup|magic-link|forgot-password|reset-password|verify-email)",
+      "source": "/(login|signup|magic-link|forgot-password|reset-password|verify-email|admin)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -116,6 +116,14 @@
     },
     {
       "source": "/auth/callback",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin/(.*)",
       "destination": "/index.html"
     }
   ]

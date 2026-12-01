@@ -85,6 +85,9 @@ const QuickActionModal = lazy(() =>
 const NotFoundView = lazy(() =>
   import('./components/common/NotFoundView').then(m => ({ default: m.NotFoundView }))
 );
+const AdminConsole = lazy(() =>
+  import('./components/admin/AdminConsole').then(m => ({ default: m.AdminConsole }))
+);
 
 export type AuthRoute = PublicOrAuthRoute;
 
@@ -198,7 +201,7 @@ function XOSApplication() {
   // Clean auth URL parameters/hashes once authenticated in workspace,
   // and ensure signing out resets stale callback/verify routes back to welcome.
   useEffect(() => {
-    if (isAuthenticated && !showingAuthScreen) {
+    if (isAuthenticated && !showingAuthScreen && authRoute !== 'admin') {
       clearAuthUrlParams();
       if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
         const currentPath = normalizePathname(window.location.pathname);
@@ -232,6 +235,10 @@ function XOSApplication() {
 
   // Route-accurate SEO title, description, canonical & robots indexability (never expose private user info)
   useEffect(() => {
+    if (authRoute === 'admin') {
+      applySeoConfig(getPublicOrAuthSeoConfig('admin'));
+      return;
+    }
     if (loading) {
       applySeoConfig(getPublicOrAuthSeoConfig(authRoute));
       return;
@@ -248,6 +255,18 @@ function XOSApplication() {
           : NAV_ITEMS.find(item => item.id === activeTab)?.label || 'Dashboard';
     applySeoConfig(getWorkspaceSeoConfig(navLabel));
   }, [loading, showingAuthScreen, authRoute, activeTab]);
+
+  // 0. Dedicated OVELIS Admin Console (/admin — Phase 1 Frontend UI Preview)
+  if (authRoute === 'admin') {
+    return (
+      <>
+        <OfflineIndicator />
+        <Suspense fallback={<AuthRouteFallback />}>
+          <AdminConsole onExitToApp={navigateWelcome} />
+        </Suspense>
+      </>
+    );
+  }
 
   // 1. Initial Session Loading & Error Recovery Splash Screen
   if (loading || initError) {
