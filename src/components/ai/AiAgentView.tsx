@@ -54,9 +54,14 @@ import { XosModuleKey } from '../../services/ai/xosKnowledge';
 import { repository } from '../../services/repository';
 import { isSupabaseConfigured } from '../../services/supabase';
 import { ChatHistoryPanel } from './ChatHistoryPanel';
+import { OvelisAiLogo } from './JarvisLogo';
 import { NewChatButton } from './NewChatButton';
 import { TransactionPreviewCard } from './TransactionPreviewCard';
 import { VoiceOrb } from './VoiceOrb';
+
+interface AiAgentViewProps {
+  onActivityChange?: (active: boolean) => void;
+}
 
 interface AgentMessage {
   id: string;
@@ -130,7 +135,7 @@ function mapDbMessageToAgentMessage(msg: AiChatMessage): AgentMessage {
   };
 }
 
-export const AiAgentView: React.FC = () => {
+export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) => {
   const { session, user } = useAuth();
   const accessToken = session?.access_token || null;
 
@@ -1301,6 +1306,23 @@ export const AiAgentView: React.FC = () => {
     return voice.voiceState;
   }, [errorNotice, voice.voiceState]);
 
+  const isAiActive =
+    isSubmitting ||
+    effectiveVoiceState === 'thinking' ||
+    effectiveVoiceState === 'speaking' ||
+    voice.playbackPhase === 'generating' ||
+    voice.playbackPhase === 'playing';
+
+  useEffect(() => {
+    onActivityChange?.(isAiActive);
+  }, [isAiActive, onActivityChange]);
+
+  useEffect(() => {
+    return () => {
+      onActivityChange?.(false);
+    };
+  }, [onActivityChange]);
+
   const statusText = useMemo(() => {
     if (voice.inputPhase === 'listening') return 'Starting mic…';
     if (voice.inputPhase === 'recording') {
@@ -1314,7 +1336,7 @@ export const AiAgentView: React.FC = () => {
     if (isSubmitting || voice.playbackPhase === 'generating') return 'Preparing audio…';
     if (voice.playbackPhase === 'playing') return voice.isMuted ? 'Muted' : 'Playing response';
     if (voice.playbackPhase === 'paused') return 'Audio paused';
-    if (voice.playbackPhase === 'blocked') return 'Tap Play to hear Jarvis';
+    if (voice.playbackPhase === 'blocked') return 'Tap Play to hear OVELIS AI';
     if (errorNotice) return 'Tap to try again';
     return 'Tap to speak';
   }, [
@@ -1383,7 +1405,7 @@ export const AiAgentView: React.FC = () => {
       />
 
       <div className="flex-1 min-w-0 max-w-2xl mx-auto flex flex-col min-h-[calc(100dvh-13.75rem)] sm:min-h-[calc(100dvh-15rem)] md:min-h-[calc(100dvh-10rem)]">
-        {/* Responsive Jarvis AI Utility Bar */}
+        {/* Responsive OVELIS AI Utility Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-black/[0.06] sm:flex-nowrap sm:gap-3">
           <div className="flex items-center gap-2 min-w-0 order-1 sm:flex-1">
             <button
@@ -1459,7 +1481,7 @@ export const AiAgentView: React.FC = () => {
                   ? 'border-black/[0.08] bg-white text-[#86868b] hover:text-[#1d1d1f] hover:bg-[#f5f5f7]'
                   : 'border-[#0071e3]/25 bg-[#e8f2ff] text-[#0071e3] hover:bg-[#dcebff]'
               }`}
-              aria-label={voice.isMuted ? 'Unmute Jarvis voice output' : 'Mute Jarvis voice output'}
+              aria-label={voice.isMuted ? 'Unmute OVELIS AI voice output' : 'Mute OVELIS AI voice output'}
               title={voice.isMuted ? 'Voice muted' : 'Voice enabled'}
             >
               {voice.isMuted ? (
@@ -1491,14 +1513,21 @@ export const AiAgentView: React.FC = () => {
             </div>
           </div>
         ) : messages.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center py-6 sm:py-10 gap-5 text-center">
+          <div className="flex-1 flex flex-col items-center justify-center py-4 sm:py-8 gap-4 sm:gap-5 text-center">
+            <div className="flex flex-col items-center gap-2">
+              <OvelisAiLogo size="lg" active={isAiActive} />
+              <h2 className="text-base sm:text-lg font-semibold tracking-[-0.015em] text-[#1d1d1f]">
+                OVELIS AI
+              </h2>
+            </div>
+
             <VoiceOrb
               state={effectiveVoiceState}
               audioLevel={voice.audioLevel}
-            onPress={voice.toggleMicrophone}
-            disabled={(isSubmitting || isTranscribing) && voice.voiceState === 'thinking'}
-            size="md"
-          />
+              onPress={voice.toggleMicrophone}
+              disabled={(isSubmitting || isTranscribing) && voice.voiceState === 'thinking'}
+              size="md"
+            />
 
           <div className="space-y-2 max-w-sm px-2">
             <p
@@ -1575,7 +1604,7 @@ export const AiAgentView: React.FC = () => {
         <>
           {/* Compact Voice Control Strip during active conversation */}
           <div className="sticky top-[calc(4rem+env(safe-area-inset-top,0px))] md:top-16 z-10 liquid-glass border-b border-black/[0.06] py-2 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <VoiceOrb
                 state={effectiveVoiceState}
                 audioLevel={voice.audioLevel}
@@ -1583,6 +1612,7 @@ export const AiAgentView: React.FC = () => {
                 disabled={(isSubmitting || isTranscribing) && voice.voiceState === 'thinking'}
                 size="sm"
               />
+              <OvelisAiLogo size="xs" active={isAiActive} />
               <span
                 className={`text-xs font-medium truncate tabular-nums ${
                   isRecordingOrListening || voice.playbackPhase === 'playing'
@@ -1693,6 +1723,12 @@ export const AiAgentView: React.FC = () => {
                     </div>
                   ) : (
                     <div className="max-w-[94%] space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <OvelisAiLogo size="xs" active={isPlayingThis || isGeneratingThis} />
+                        <span className="text-[11px] font-semibold tracking-tight text-[#6e6e73]">
+                          OVELIS AI
+                        </span>
+                      </div>
                       <p className="text-[15px] text-[#1d1d1f] leading-relaxed whitespace-pre-line break-words">
                         {msg.text}
                       </p>
@@ -1809,8 +1845,9 @@ export const AiAgentView: React.FC = () => {
             })}
 
             {isSubmitting && (
-              <div className="text-sm text-[#86868b] py-1">
-                Thinking…
+              <div className="flex items-center gap-2.5 py-1">
+                <OvelisAiLogo size="xs" active />
+                <span className="text-sm text-[#86868b]">Thinking…</span>
               </div>
             )}
             <div ref={transcriptEndRef} />
@@ -1977,9 +2014,9 @@ export const AiAgentView: React.FC = () => {
                 textareaRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
               });
             }}
-            placeholder="Message Jarvis AI…"
+            placeholder="Message OVELIS AI…"
             disabled={isSubmitting}
-            aria-label="Message Jarvis AI"
+            aria-label="Message OVELIS AI"
             className="flex-1 resize-none bg-transparent py-2.5 sm:py-2 text-base sm:text-sm text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none max-h-[120px] leading-snug disabled:opacity-60"
           />
 

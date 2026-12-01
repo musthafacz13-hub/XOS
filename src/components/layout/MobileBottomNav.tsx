@@ -83,7 +83,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
     iconName: XOSIconName;
   }> = [
     { tab: 'notes', label: 'Notes', subtitle: 'Purchase plans, shopping lists & reminders', iconName: 'notes' },
-    { tab: 'ai-agent', label: 'Jarvis AI', subtitle: 'Personal voice assistant in English & Malayalam', iconName: 'ai-agent' },
+    { tab: 'ai-agent', label: 'OVELIS AI', subtitle: 'Personal voice assistant in English & Malayalam', iconName: 'ai-agent' },
     { tab: 'salary', label: 'Salary Management', subtitle: 'Rules, overtime multiplier, allowances & payouts', iconName: 'salary' },
     { tab: 'savings', label: 'Goals & Reserves', subtitle: 'Connected goal funds, deposits & withdrawals', iconName: 'savings' },
     { tab: 'reports', label: 'Reports & Analytics', subtitle: 'Cash flow trends, categories & work breakdown', iconName: 'reports' },
@@ -222,7 +222,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
                     More Modules
                   </h3>
                   <p className="text-xs text-[#6e6e73] mt-0.5">
-                    Notes, Jarvis AI, payroll, analytics &amp; settings
+                    Notes, OVELIS AI, payroll, analytics &amp; settings
                   </p>
                 </div>
                 <button

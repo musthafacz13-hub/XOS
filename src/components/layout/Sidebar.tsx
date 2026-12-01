@@ -51,7 +51,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
   { id: 'salary', label: 'Salary Management', iconName: 'salary', category: 'finance' },
   { id: 'attendance', label: 'Work Attendance', iconName: 'attendance', category: 'work' },
   { id: 'reports', label: 'Reports & Analytics', iconName: 'reports', category: 'work' },
-  { id: 'ai-agent', label: 'Jarvis AI', iconName: 'ai-agent', category: 'assistant' },
+  { id: 'ai-agent', label: 'OVELIS AI', iconName: 'ai-agent', category: 'assistant' },
   { id: 'settings', label: 'Settings', iconName: 'settings', category: 'settings' }
 ];
 

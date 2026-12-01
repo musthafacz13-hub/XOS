@@ -53,7 +53,7 @@ export const MAX_RECORDING_DURATION_MS = 35000;
 export const MAX_RECORDED_BYTES = 2.2 * 1024 * 1024;
 
 export const PLAYBACK_ERROR_MESSAGES: Record<PlaybackFailureCategory, string> = {
-  autoplay_blocked: 'Tap Play to hear Jarvis’s response.',
+  autoplay_blocked: 'Tap Play to hear OVELIS AI’s response.',
   network_error: 'Audio couldn’t load. Check your connection and try again.',
   invalid_audio: 'The generated audio format couldn’t be played.',
   tts_failed: 'Voice generation failed. Your text response is still available.',

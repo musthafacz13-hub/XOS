@@ -411,53 +411,50 @@ export const XOSModuleIcon: React.FC<XOSIconProps> = React.memo(({
 
     case 'ai-agent':
       return (
-        <svg {...sharedSvgProps}>
-          <motion.path
-            d="M3.5 8.5V11.5"
+        <motion.svg
+          {...sharedSvgProps}
+          animate={
+            reduced
+              ? undefined
+              : {
+                  rotate: isHovered ? 6 : isActive ? 3 : 0,
+                  y: isHovered ? -0.9 : 0
+                }
+          }
+          style={{ originX: '10px', originY: '10px' }}
+          transition={{ duration: reduced ? 0 : 0.5, ease: MOTION_EASINGS.soft }}
+        >
+          <path
+            d="M5.7 4.2C3.3 6.8 3.3 12.6 6.2 15.6"
             stroke="currentColor"
             strokeWidth={STROKE_WIDTH}
             strokeLinecap="round"
-            animate={reduced ? undefined : { scaleY: engaged ? 1.3 : 1 }}
-            style={{ originX: '3.5px', originY: '10px' }}
-            transition={transition}
           />
-          <motion.path
-            d="M6.75 6V14"
+          <path
+            d="M14.3 5.2C16.7 7.8 16.7 13.4 13.8 16.1"
             stroke="currentColor"
             strokeWidth={STROKE_WIDTH}
             strokeLinecap="round"
-            animate={reduced ? undefined : { scaleY: engaged ? 0.82 : 1 }}
-            style={{ originX: '6.75px', originY: '10px' }}
-            transition={transition}
           />
           <motion.path
-            d="M10 3.75V16.25"
+            d="M5.6 12.7C7.6 9.1 9.8 7.8 11.7 9.1C13 9.9 14 8.8 15 6.4"
             stroke="currentColor"
             strokeWidth={STROKE_WIDTH}
             strokeLinecap="round"
-            animate={reduced ? undefined : { scaleY: engaged ? 1.08 : 1 }}
-            style={{ originX: '10px', originY: '10px' }}
-            transition={transition}
+            strokeLinejoin="round"
+            animate={reduced ? undefined : { y: engaged ? -0.45 : 0 }}
+            transition={{ duration: reduced ? 0 : 0.5, ease: MOTION_EASINGS.soft }}
           />
-          <motion.path
-            d="M13.25 6V14"
-            stroke="currentColor"
-            strokeWidth={STROKE_WIDTH}
-            strokeLinecap="round"
-            animate={reduced ? undefined : { scaleY: engaged ? 0.82 : 1 }}
-            style={{ originX: '13.25px', originY: '10px' }}
-            transition={transition}
+          <motion.circle
+            cx="10"
+            cy="4.4"
+            r="1.35"
+            fill="currentColor"
+            animate={reduced ? undefined : { y: engaged ? -0.75 : 0, scale: engaged ? 1.12 : 1 }}
+            style={{ originX: '10px', originY: '4.4px' }}
+            transition={{ duration: reduced ? 0 : 0.5, ease: MOTION_EASINGS.soft }}
           />
-          <motion.path
-            d="M16.5 8.5V11.5"
-            stroke="currentColor"
-            strokeWidth={STROKE_WIDTH}
-            strokeLinecap="round"
-            animate={reduced ? undefined : { scaleY: engaged ? 1.3 : 1 }}
-            style={{ originX: '16.5px', originY: '10px' }}
-            transition={transition}
-          />
-        </svg>
+        </motion.svg>
       );
 
     case 'settings':

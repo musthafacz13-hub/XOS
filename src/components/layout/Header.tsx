@@ -3,7 +3,7 @@ import { Plus } from 'lucide-react';
 import { DateRangeFilter, UserSettings } from '../../types';
 import { ActiveTab, NAV_ITEMS } from './Sidebar';
 import { XOSLogo } from '../common/XOSLogo';
-import { JarvisLogo } from '../ai/JarvisLogo';
+import { OvelisAiLogo } from '../ai/JarvisLogo';
 import { XOSModuleIcon } from '../icons/XOSIcons';
 import { DashboardDateFilterControl } from './DashboardDateFilterControl';
 
@@ -15,6 +15,7 @@ interface HeaderProps {
   setIsDateCustomizeOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onOpenQuickAction: () => void;
   settings: UserSettings;
+  isAiActive?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = React.memo(({
@@ -23,12 +24,13 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   setDateFilter,
   isDateCustomizeOpen,
   setIsDateCustomizeOpen,
-  onOpenQuickAction
+  onOpenQuickAction,
+  isAiActive = false
 }) => {
-  const isJarvisAi = activeTab === 'ai-agent';
+  const isOvelisAi = activeTab === 'ai-agent';
   const activeNavItem = NAV_ITEMS.find(item => item.id === activeTab);
-  const title = isJarvisAi
-    ? 'Jarvis AI'
+  const title = isOvelisAi
+    ? 'OVELIS AI'
     : activeTab === 'savings'
       ? 'Goals & Savings'
       : (activeNavItem ? activeNavItem.label : 'Dashboard');
@@ -45,8 +47,8 @@ export const Header: React.FC<HeaderProps> = React.memo(({
     <header className="pt-[env(safe-area-inset-top,0px)] min-h-[calc(4rem+env(safe-area-inset-top,0px))] border-b border-black/[0.06] liquid-glass px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-20">
       {/* Title & Section Identity */}
       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-        {isJarvisAi ? (
-          <JarvisLogo size="sm" />
+        {isOvelisAi ? (
+          <OvelisAiLogo size="sm" active={isAiActive} />
         ) : (
           <>
             <XOSLogo size="xs" className="md:hidden" />
@@ -62,15 +64,15 @@ export const Header: React.FC<HeaderProps> = React.memo(({
         <h1 className="text-[17px] sm:text-lg font-semibold text-[#1d1d1f] tracking-[-0.015em] truncate leading-none">
           {title}
         </h1>
-        {!isJarvisAi && (
+        {!isOvelisAi && (
           <span className="hidden lg:inline-block text-xs text-[#86868b] font-normal pl-2.5 border-l border-black/[0.08]">
             {todayStr}
           </span>
         )}
       </div>
 
-      {/* Date Filter & Quick Action (omitted on Jarvis AI header) */}
-      {!isJarvisAi && (
+      {/* Date Filter & Quick Action (omitted on OVELIS AI header) */}
+      {!isOvelisAi && (
         <div className="flex items-center gap-2.5 shrink-0">
           {showDateFilter && (
             <DashboardDateFilterControl

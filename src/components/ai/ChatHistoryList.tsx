@@ -71,7 +71,7 @@ export const ChatHistoryList: React.FC<ChatHistoryListProps> = ({
           <MessageSquare className="w-5 h-5 text-[#86868b] mx-auto" />
           <p className="text-xs font-medium text-[#6e6e73]">No conversations yet</p>
           <p className="text-[11px] text-[#86868b] leading-relaxed">
-            Ask Jarvis about your finances or speak a transaction to start your first saved chat.
+            Ask OVELIS AI about your finances or speak a transaction to start your first saved chat.
           </p>
         </div>
       ) : (

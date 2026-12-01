@@ -151,12 +151,16 @@ function XOSApplication() {
   const [collapsed, setCollapsed] = useState(false);
   const [dateFilter, setDateFilter] = useState<DateRangeFilter>({ preset: 'this_month' });
   const [isDateCustomizeOpen, setIsDateCustomizeOpen] = useState(false);
+  const [isAiActive, setIsAiActive] = useState(false);
 
   useEffect(() => {
     if (activeTab !== 'dashboard' && isDateCustomizeOpen) {
       setIsDateCustomizeOpen(false);
     }
-  }, [activeTab, isDateCustomizeOpen]);
+    if (activeTab !== 'ai-agent' && isAiActive) {
+      setIsAiActive(false);
+    }
+  }, [activeTab, isDateCustomizeOpen, isAiActive]);
 
   // Quick Action Modal State (lazy-mounted on first open)
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
@@ -238,7 +242,7 @@ function XOSApplication() {
     }
     const navLabel =
       activeTab === 'ai-agent'
-        ? 'Jarvis AI'
+        ? 'OVELIS AI'
         : activeTab === 'savings'
           ? 'Goals & Savings'
           : NAV_ITEMS.find(item => item.id === activeTab)?.label || 'Dashboard';
@@ -367,6 +371,7 @@ function XOSApplication() {
           setIsDateCustomizeOpen={setIsDateCustomizeOpen}
           onOpenQuickAction={handleOpenQuickAction}
           settings={data.settings}
+          isAiActive={isAiActive}
         />
 
         {/* Workspace Body Content with Instant-Mount GPU-Composited Transitions */}
@@ -396,7 +401,7 @@ function XOSApplication() {
               {activeTab === 'salary' && <SalaryView />}
               {activeTab === 'reports' && <ReportsView />}
               {activeTab === 'notes' && <NotesView />}
-              {activeTab === 'ai-agent' && <AiAgentView />}
+              {activeTab === 'ai-agent' && <AiAgentView onActivityChange={setIsAiActive} />}
               {activeTab === 'settings' && <SettingsView />}
             </motion.div>
           </Suspense>

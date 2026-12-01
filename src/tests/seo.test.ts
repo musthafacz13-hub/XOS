@@ -114,7 +114,7 @@ function runSeoTests() {
   assert(
     welcomeSrc.includes("href: '#overview'") &&
       welcomeSrc.includes("href: '#features'") &&
-      welcomeSrc.includes("href: '#jarvis'") &&
+      welcomeSrc.includes("href: '#ovelis-ai'") &&
       welcomeSrc.includes("href: '#privacy'") &&
       welcomeSrc.includes('https://github.com/musthafacz13-hub/XOS'),
     'WelcomeView exposes section anchors and GitHub repository link'
@@ -145,7 +145,7 @@ function runSeoTests() {
   assert(
     distIndex.includes('href="#overview"') &&
       distIndex.includes('href="#features"') &&
-      distIndex.includes('href="#jarvis"') &&
+      distIndex.includes('href="#ovelis-ai"') &&
       distIndex.includes('href="#privacy"') &&
       distIndex.includes('https://github.com/musthafacz13-hub/XOS'),
     'dist/index.html fallback exposes matching section anchors and GitHub repository link'

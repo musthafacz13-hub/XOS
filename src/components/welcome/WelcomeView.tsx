@@ -18,7 +18,7 @@ interface WelcomeViewProps {
 const SECTION_LINKS = [
   { href: '#overview', label: 'Overview' },
   { href: '#features', label: 'Features' },
-  { href: '#jarvis', label: 'Jarvis AI' },
+  { href: '#ovelis-ai', label: 'OVELIS AI' },
   { href: '#privacy', label: 'Privacy' }
 ] as const;
 
@@ -153,7 +153,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
             distance={8}
             className="mt-5 text-base sm:text-[19px] text-[#6e6e73] font-normal leading-relaxed max-w-2xl mx-auto"
           >
-            Track expenses, income, debt, work attendance, daily salary, goals, savings, personal notes, and Jarvis AI in one personal workspace.
+            Track expenses, income, debt, work attendance, daily salary, goals, savings, personal notes, and OVELIS AI in one personal workspace.
           </BlurText>
 
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3.5">
@@ -271,9 +271,9 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                 </div>
               </article>
 
-              {/* 4. Jarvis AI */}
+              {/* 4. OVELIS AI */}
               <article
-                id="jarvis"
+                id="ovelis-ai"
                 onMouseEnter={() => setHoveredModule('ai-agent')}
                 onMouseLeave={() => setHoveredModule(null)}
                 className="scroll-mt-16 sm:scroll-mt-20 md:col-span-7 rounded-3xl bg-[#1d1d1f] text-white p-7 sm:p-9 flex flex-col justify-between gap-7"
@@ -281,13 +281,13 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                 <div className="space-y-3 max-w-lg">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#2997ff]">
                     <XOSModuleIcon name="ai-agent" isActive isHovered={hoveredModule === 'ai-agent'} size={17} />
-                    <span>Jarvis AI</span>
+                    <span>OVELIS AI</span>
                   </div>
                   <h3 className="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-white leading-snug">
                     Voice-assisted insights with draft confirmation.
                   </h3>
                   <p className="text-sm text-white/75 leading-relaxed">
-                    Ask questions or dictate entries in English or Malayalam. Jarvis prepares a preview card first so nothing is saved until you confirm.
+                    Ask questions or dictate entries in English or Malayalam. OVELIS AI prepares a preview card first so nothing is saved until you confirm.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-5 border-t border-white/10">
@@ -330,7 +330,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
             <div className="space-y-2">
               <p className="text-sm font-semibold text-[#1d1d1f]">02. Confirmation before AI writes</p>
               <p className="text-sm text-[#6e6e73] leading-relaxed">
-                Jarvis AI renders an editable draft preview before saving any expense, income, or attendance entry.
+                OVELIS AI renders an editable draft preview before saving any expense, income, or attendance entry.
               </p>
             </div>
             <div className="space-y-2">
