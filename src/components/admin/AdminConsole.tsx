@@ -1,8 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   BarChart3,
-  Bell,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -12,6 +11,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  RefreshCw,
   Settings,
   ShieldCheck,
   User,
@@ -21,15 +21,12 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { MOTION_EASINGS, MOTION_SPRINGS, dropdownVariants } from '../../utils/motion';
 import { useAuth } from '../../context/AuthContext';
-import { supabase } from '../../services/supabase';
 import { XOSLogo } from '../common/XOSLogo';
 import {
   ADMIN_NAV_ITEMS,
-  AdminNotificationItem,
+  AdminDashboardPayload,
   AdminSectionId,
   LiveAdminAuditLog,
-  PLACEHOLDER_NOTIFICATIONS,
-  PreviewDataMode,
   VerifiedAdminSession
 } from './adminTypes';
 import { OverviewScreen } from './screens/OverviewScreen';
@@ -45,6 +42,7 @@ import { AdminSettingsScreen } from './screens/AdminSettingsScreen';
 interface AdminConsoleProps {
   verifiedAdmin: VerifiedAdminSession;
   onExitToApp: () => void;
+  onSignedOut: () => void;
 }
 
 const ADMIN_GROUPS: Array<{
@@ -88,86 +86,170 @@ function renderAdminNavIcon(id: AdminSectionId, className = 'w-[18px] h-[18px] s
   }
 }
 
-export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExitToApp }) => {
+export const AdminConsole: React.FC<AdminConsoleProps> = ({
+  verifiedAdmin,
+  onExitToApp,
+  onSignedOut
+}) => {
   const prefersReducedMotion = useReducedMotion();
   const { session, signOut } = useAuth();
 
   const [activeSection, setActiveSection] = useState<AdminSectionId>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [dataMode, setDataMode] = useState<PreviewDataMode>('sample');
-  const [liveAuditLogs, setLiveAuditLogs] = useState<LiveAdminAuditLog[]>([]);
-
-  const [notifications, setNotifications] = useState<AdminNotificationItem[]>(
-    PLACEHOLDER_NOTIFICATIONS
-  );
-  const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
-  const notifRef = useRef<HTMLDivElement | null>(null);
+  const [windowDays, setWindowDays] = useState<7 | 30 | 90>(30);
+  const [dashboardData, setDashboardData] = useState<AdminDashboardPayload | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+
+  const [liveAuditLogs, setLiveAuditLogs] = useState<LiveAdminAuditLog[]>([]);
+  const [auditLoading, setAuditLoading] = useState(true);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
   const profileRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
 
   const activeNavMeta =
     ADMIN_NAV_ITEMS.find((item) => item.id === activeSection) || ADMIN_NAV_ITEMS[0];
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
-  const roleLabel = verifiedAdmin.role === 'super_admin' ? 'Super Admin' : 'Admin';
-
   useEffect(() => {
-    let active = true;
-    const accessToken = session?.access_token;
-    if (!accessToken) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-    const loadAuditLogs = async () => {
+  const loadDashboard = useCallback(
+    async (daysToFetch: 7 | 30 | 90) => {
+      const token = session?.access_token;
+      if (!token) return;
+
+      setDashboardLoading(true);
+      setDashboardError(null);
+
       try {
-        const res = await fetch('/api/admin/audit', {
+        const res = await fetch(`/api/admin/dashboard?days=${daysToFetch}`, {
           method: 'GET',
           headers: {
-            Authorization: `Bearer ${accessToken}`,
+            Authorization: `Bearer ${token}`,
             Accept: 'application/json'
           }
         });
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const payload = (await res.json()) as { logs?: LiveAdminAuditLog[] };
-          if (active && Array.isArray(payload.logs)) {
-            setLiveAuditLogs(payload.logs);
-            return;
-          }
+
+        const payload = (await res.json().catch(() => ({}))) as Partial<AdminDashboardPayload> & {
+          error?: string;
+        };
+
+        if (!mountedRef.current) return;
+
+        if (!res.ok) {
+          setDashboardError(
+            payload.error || 'Unable to load live metrics from Supabase.'
+          );
+          return;
         }
+
+        setDashboardData(payload as AdminDashboardPayload);
       } catch {
-        // Fallback to RLS-protected direct select below
+        if (mountedRef.current) {
+          setDashboardError('Network error while connecting to admin metrics API.');
+        }
+      } finally {
+        if (mountedRef.current) {
+          setDashboardLoading(false);
+        }
+      }
+    },
+    [session?.access_token]
+  );
+
+  const loadAuditLogs = useCallback(async () => {
+    const token = session?.access_token;
+    if (!token) return;
+
+    setAuditLoading(true);
+    setAuditError(null);
+
+    try {
+      const res = await fetch('/api/admin/audit', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json'
+        }
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        logs?: LiveAdminAuditLog[];
+        schemaReady?: boolean;
+        error?: string;
+      };
+
+      if (!mountedRef.current) return;
+
+      if (!res.ok) {
+        setAuditError(payload.error || 'Unable to load audit logs.');
+        return;
       }
 
-      const { data } = await supabase
-        .from('admin_audit_logs')
-        .select('id, actor_user_id, actor_email, action, target_type, target_id, metadata, created_at')
-        .order('created_at', { ascending: false })
-        .limit(25);
-      if (active && Array.isArray(data)) {
-        setLiveAuditLogs(data as LiveAdminAuditLog[]);
+      setLiveAuditLogs(Array.isArray(payload.logs) ? payload.logs : []);
+      if (payload.schemaReady === false) {
+        setAuditError(
+          'Admin audit table is not ready yet. Apply migration 20261201_admin_role_rbac.sql.'
+        );
       }
-    };
-
-    void loadAuditLogs();
-    return () => {
-      active = false;
-    };
+    } catch {
+      if (mountedRef.current) {
+        setAuditError('Network error while loading admin audit logs.');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setAuditLoading(false);
+      }
+    }
   }, [session?.access_token]);
+
+  const recordAuditEvent = useCallback(
+    async (action: string, targetType = '', targetId = '', metadata: Record<string, unknown> = {}) => {
+      const token = session?.access_token;
+      if (!token) return;
+      try {
+        await fetch('/api/admin/audit', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ action, targetType, targetId, metadata })
+        });
+        void loadAuditLogs();
+      } catch {
+        // Non-blocking audit record
+      }
+    },
+    [loadAuditLogs, session?.access_token]
+  );
+
+  useEffect(() => {
+    void loadDashboard(windowDays);
+  }, [loadDashboard, windowDays]);
+
+  useEffect(() => {
+    void loadAuditLogs();
+  }, [loadAuditLogs]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMobileDrawerOpen(false);
-        setIsNotifOpen(false);
         setIsProfileOpen(false);
       }
     };
     const handleClickOutside = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (notifRef.current && !notifRef.current.contains(target)) {
-        setIsNotifOpen(false);
-      }
       if (profileRef.current && !profileRef.current.contains(target)) {
         setIsProfileOpen(false);
       }
@@ -193,7 +275,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
   const handleSelectSection = (next: AdminSectionId) => {
     setActiveSection(next);
     setMobileDrawerOpen(false);
-    setIsNotifOpen(false);
     setIsProfileOpen(false);
   };
 
@@ -203,39 +284,98 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
     onExitToApp();
   };
 
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setIsProfileOpen(false);
+    try {
+      await recordAuditEvent('admin_signed_out', 'session', verifiedAdmin.userId);
+      await signOut();
+      onSignedOut();
+    } finally {
+      if (mountedRef.current) {
+        setSigningOut(false);
+      }
+    }
+  };
+
+  const handleRefreshAll = () => {
+    void loadDashboard(windowDays);
+    void loadAuditLogs();
+  };
+
   const renderSection = () => {
     switch (activeSection) {
       case 'overview':
         return (
           <OverviewScreen
-            dataMode={dataMode}
-            onChangeDataMode={setDataMode}
+            data={dashboardData}
+            loading={dashboardLoading}
+            error={dashboardError}
+            windowDays={windowDays}
+            onChangeWindowDays={setWindowDays}
+            onRetry={() => void loadDashboard(windowDays)}
             onNavigateSection={handleSelectSection}
           />
         );
       case 'users':
-        return <UsersScreen dataMode={dataMode} onChangeDataMode={setDataMode} />;
+        return (
+          <UsersScreen
+            accessToken={session?.access_token || ''}
+            onAuditEvent={(action, targetType, targetId, metadata) =>
+              void recordAuditEvent(action, targetType, targetId, metadata)
+            }
+          />
+        );
       case 'analytics':
-        return <AnalyticsScreen dataMode={dataMode} onChangeDataMode={setDataMode} />;
+        return (
+          <AnalyticsScreen
+            data={dashboardData}
+            loading={dashboardLoading}
+            error={dashboardError}
+            windowDays={windowDays}
+            onChangeWindowDays={setWindowDays}
+            onRetry={() => void loadDashboard(windowDays)}
+            onAuditExport={(format) =>
+              void recordAuditEvent('admin_analytics_exported', 'report', format, {
+                window_days: windowDays
+              })
+            }
+          />
+        );
       case 'ai':
-        return <AiManagementScreen dataMode={dataMode} onChangeDataMode={setDataMode} />;
+        return (
+          <AiManagementScreen
+            data={dashboardData}
+            loading={dashboardLoading}
+            error={dashboardError}
+            onRetry={() => void loadDashboard(windowDays)}
+          />
+        );
       case 'plans':
-        return <PlansScreen dataMode={dataMode} onChangeDataMode={setDataMode} />;
+        return <PlansScreen data={dashboardData} loading={dashboardLoading} />;
       case 'announcements':
-        return <AnnouncementsScreen dataMode={dataMode} onChangeDataMode={setDataMode} />;
+        return <AnnouncementsScreen data={dashboardData} loading={dashboardLoading} />;
       case 'support':
-        return <SupportScreen dataMode={dataMode} onChangeDataMode={setDataMode} />;
+        return <SupportScreen data={dashboardData} loading={dashboardLoading} />;
       case 'security':
         return (
           <SecurityAuditScreen
-            dataMode={dataMode}
-            onChangeDataMode={setDataMode}
             liveAuditLogs={liveAuditLogs}
+            loading={auditLoading}
+            error={auditError}
+            onRefresh={() => void loadAuditLogs()}
             verifiedAdmin={verifiedAdmin}
           />
         );
       case 'settings':
-        return <AdminSettingsScreen verifiedAdmin={verifiedAdmin} />;
+        return (
+          <AdminSettingsScreen
+            verifiedAdmin={verifiedAdmin}
+            data={dashboardData}
+            onSignOut={() => void handleSignOut()}
+          />
+        );
     }
   };
 
@@ -248,7 +388,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
           sidebarCollapsed ? 'w-[76px]' : 'w-[252px]'
         }`}
       >
-        {/* Brand Header */}
         <div className="h-16 flex items-center justify-between px-4 border-b border-black/[0.06]">
           <div className="flex items-center gap-2.5 overflow-hidden">
             <XOSLogo size="md" alt="OVELIS logo" />
@@ -279,7 +418,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
           </button>
         </div>
 
-        {/* Navigation Groups */}
         <nav className="flex-1 py-4 px-2.5 space-y-5 overflow-y-auto">
           {ADMIN_GROUPS.map((group) => (
             <div key={group.title} className="space-y-1">
@@ -358,19 +496,30 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
           ))}
         </nav>
 
-        {/* Footer Return Link */}
-        <div className="p-2.5 border-t border-black/[0.06]">
+        <div className="p-2.5 border-t border-black/[0.06] space-y-1">
           <a
             href="/"
             onClick={handleExitClick}
             title="Return to OVELIS Workspace"
-            className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium text-[#6e6e73] hover:text-[#1d1d1f] hover:bg-black/[0.04] transition-colors ${
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[#6e6e73] hover:text-[#1d1d1f] hover:bg-black/[0.04] transition-colors ${
               sidebarCollapsed ? 'justify-center px-0' : ''
             }`}
           >
             {!sidebarCollapsed && <span className="truncate">Return to OVELIS</span>}
             <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
           </a>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            disabled={signingOut}
+            title="Sign Out"
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[#c92a2a] hover:bg-[#fef2f2] transition-colors cursor-pointer disabled:opacity-50 ${
+              sidebarCollapsed ? 'justify-center px-0' : ''
+            }`}
+          >
+            {!sidebarCollapsed && <span className="truncate">Sign Out</span>}
+            <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+          </button>
         </div>
       </aside>
 
@@ -448,7 +597,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
                 ))}
               </nav>
 
-              <div className="p-3 border-t border-black/[0.06]">
+              <div className="p-3 border-t border-black/[0.06] space-y-2">
                 <a
                   href="/"
                   onClick={handleExitClick}
@@ -457,6 +606,15 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
                   <span>Return to OVELIS</span>
                   <ArrowUpRight className="w-4 h-4 text-[#6e6e73]" />
                 </a>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  disabled={signingOut}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#fef2f2] text-[13px] font-medium text-[#c92a2a] flex items-center justify-between cursor-pointer"
+                >
+                  <span>Sign Out</span>
+                  <LogOut className="w-4 h-4" />
+                </button>
               </div>
             </motion.aside>
           </motion.div>
@@ -465,7 +623,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Navigation Bar */}
         <header className="pt-[env(safe-area-inset-top,0px)] min-h-[calc(4rem+env(safe-area-inset-top,0px))] border-b border-black/[0.06] liquid-glass px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -483,7 +640,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
                   {activeNavMeta.label}
                 </h1>
                 <span className="hidden lg:inline-block text-xs text-[#86868b] font-normal pl-2.5 border-l border-black/[0.08] whitespace-nowrap">
-                  OVELIS Admin · Verified Session
+                  OVELIS Admin · Live Supabase
                 </span>
               </div>
               <p className="hidden sm:block text-xs text-[#6e6e73] truncate mt-0.5">
@@ -493,99 +650,30 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Notifications Popover */}
-            <div ref={notifRef} className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsNotifOpen((o) => !o);
-                  setIsProfileOpen(false);
-                }}
-                aria-expanded={isNotifOpen}
-                aria-label="Admin notifications"
-                className="relative min-h-[42px] min-w-[42px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-xl border border-black/[0.08] bg-white hover:bg-[#f5f5f7] text-[#1d1d1f] transition-colors cursor-pointer"
-              >
-                <Bell className="w-4 h-4" />
-                {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#0071e3] text-white text-[10px] font-mono tabular-nums font-semibold flex items-center justify-center">
-                    {unreadCount}
-                  </span>
-                )}
-              </button>
+            <button
+              type="button"
+              onClick={handleRefreshAll}
+              disabled={dashboardLoading}
+              aria-label="Refresh live dashboard data"
+              title="Refresh live data"
+              className="min-h-[42px] min-w-[42px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-xl border border-black/[0.08] bg-white hover:bg-[#f5f5f7] text-[#1d1d1f] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${dashboardLoading ? 'animate-spin text-[#0071e3]' : ''}`} />
+            </button>
 
-              <AnimatePresence>
-                {isNotifOpen && (
-                  <motion.div
-                    variants={dropdownVariants}
-                    initial="initial"
-                    animate="animate"
-                    exit="exit"
-                    className="absolute right-0 mt-2 w-[310px] max-w-[calc(100vw-2rem)] rounded-2xl bg-white border border-black/[0.08] shadow-xl overflow-hidden z-40"
-                  >
-                    <div className="px-4 py-3 border-b border-black/[0.06] flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[#1d1d1f]">
-                        Notifications (Preview)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-                        }
-                        className="text-[11px] font-medium text-[#0071e3] hover:text-[#0077ed] cursor-pointer"
-                      >
-                        Mark all read
-                      </button>
-                    </div>
-                    <div className="divide-y divide-black/[0.06] max-h-72 overflow-y-auto">
-                      {notifications.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            setNotifications((prev) =>
-                              prev.map((n) => (n.id === item.id ? { ...n, read: true } : n))
-                            );
-                            handleSelectSection(item.targetSection);
-                          }}
-                          className={`w-full text-left px-4 py-3 space-y-1 transition-colors cursor-pointer hover:bg-[#f5f5f7] ${
-                            item.read ? 'bg-white' : 'bg-[#e8f2ff]/35'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[#1d1d1f] truncate">
-                              {item.title}
-                            </span>
-                            <span className="text-[10px] font-mono text-[#86868b] shrink-0">
-                              {item.read ? 'Read' : 'New'}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-[#6e6e73] leading-snug">{item.detail}</p>
-                          <p className="text-[10px] font-mono text-[#86868b]">{item.timestamp}</p>
-                        </button>
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {/* Admin Profile Dropdown */}
             <div ref={profileRef} className="relative">
               <button
                 type="button"
-                onClick={() => {
-                  setIsProfileOpen((o) => !o);
-                  setIsNotifOpen(false);
-                }}
+                onClick={() => setIsProfileOpen((o) => !o)}
                 aria-expanded={isProfileOpen}
-                aria-label="Operator profile menu"
+                aria-label="Administrator profile menu"
                 className="min-h-[42px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl border border-black/[0.08] bg-white hover:bg-[#f5f5f7] flex items-center gap-2 transition-colors cursor-pointer"
               >
                 <span className="w-6 h-6 rounded-full bg-[#1d1d1f] text-white text-[11px] font-semibold flex items-center justify-center shrink-0">
                   <User className="w-3.5 h-3.5" aria-hidden="true" />
                 </span>
                 <span className="hidden sm:inline text-xs font-medium text-[#1d1d1f] whitespace-nowrap">
-                  {roleLabel}
+                  Super Admin
                 </span>
               </button>
 
@@ -600,7 +688,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
                   >
                     <div className="px-4 py-3 border-b border-black/[0.06]">
                       <p className="text-xs font-semibold text-[#1d1d1f] truncate">
-                        OVELIS {roleLabel}
+                        OVELIS Administrator
                       </p>
                       <p className="text-[11px] text-[#6e6e73] truncate mt-0.5">
                         {verifiedAdmin.email}
@@ -612,7 +700,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
                         onClick={() => handleSelectSection('settings')}
                         className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f5f5f7] text-[#1d1d1f] font-medium cursor-pointer"
                       >
-                        Platform &amp; Profile Settings
+                        Admin Session &amp; Connection
                       </button>
                       <button
                         type="button"
@@ -632,13 +720,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
                       </a>
                       <button
                         type="button"
-                        onClick={() => {
-                          setIsProfileOpen(false);
-                          void signOut();
-                        }}
-                        className="w-full px-3 py-2 rounded-xl hover:bg-[#fef2f2] text-[#c92a2a] font-medium flex items-center justify-between cursor-pointer"
+                        onClick={() => void handleSignOut()}
+                        disabled={signingOut}
+                        className="w-full px-3 py-2 rounded-xl hover:bg-[#fef2f2] text-[#c92a2a] font-medium flex items-center justify-between cursor-pointer disabled:opacity-50"
                       >
-                        <span>Sign Out</span>
+                        <span>{signingOut ? 'Signing Out...' : 'Sign Out'}</span>
                         <LogOut className="w-3.5 h-3.5" />
                       </button>
                     </div>
@@ -649,7 +735,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ verifiedAdmin, onExi
           </div>
         </header>
 
-        {/* Main Screen Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           <AnimatePresence mode="wait">
             <motion.div

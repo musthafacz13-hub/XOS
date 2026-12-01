@@ -1,12 +1,15 @@
 import { DEFAULT_AUTH_TIMEOUT_MS, extractBearerToken } from './aiHandler.js';
 
-export type AdminRole = 'super_admin' | 'admin';
+export const OFFICIAL_ADMIN_EMAIL = 'muhammedmusthafalinkdin@gmail.com';
+
+export type AdminRole = 'super_admin';
 
 export interface VerifiedAdminIdentity {
   userId: string;
   email: string;
   role: AdminRole;
-  verificationSource: 'server_directory' | 'database_rpc' | 'auth_metadata';
+  appMetadataRole: string;
+  verificationSource: 'server_directory' | 'database_rpc';
   verifiedAt: string;
   lastSignInAt?: string | null;
 }
@@ -31,11 +34,8 @@ interface SupabaseAuthUserResponse {
   confirmed_at?: string | null;
   last_sign_in_at?: string | null;
   banned_until?: string | null;
-  app_metadata?: {
-    role?: unknown;
-    is_admin?: unknown;
-    provider?: unknown;
-  };
+  deleted_at?: string | null;
+  app_metadata?: Record<string, unknown>;
 }
 
 interface AdminUserRow {
@@ -50,16 +50,19 @@ interface AdminStatusRpcResult {
   role?: string | null;
   email?: string | null;
   user_id?: string | null;
+  app_metadata_role?: string | null;
   verified_at?: string | null;
 }
 
-interface SupabaseServerCredentials {
+export interface SupabaseServerCredentials {
   url: string;
   anonKey: string;
   serviceRoleKey?: string;
 }
 
-function getSupabaseAdminServerConfig(deps: AdminAuthDeps = {}): SupabaseServerCredentials | null {
+export function getSupabaseAdminServerConfig(
+  deps: AdminAuthDeps = {}
+): SupabaseServerCredentials | null {
   const url = (
     deps.supabaseUrl ??
     process.env.SUPABASE_URL ??
@@ -78,8 +81,19 @@ function getSupabaseAdminServerConfig(deps: AdminAuthDeps = {}): SupabaseServerC
     ''
   ).trim();
 
-  if (!url || !anonKey) return null;
-  if (url.includes('your-project-ref') || anonKey.includes('your-anon-public-key')) {
+  const effectiveServiceKey =
+    serviceRoleKey && !serviceRoleKey.includes('your-service-role-key')
+      ? serviceRoleKey
+      : undefined;
+
+  // Allow server verification when SUPABASE_URL + (ANON_KEY or SERVICE_ROLE_KEY) are present
+  const effectiveAnonKey =
+    anonKey && !anonKey.includes('your-anon-public-key')
+      ? anonKey
+      : effectiveServiceKey || '';
+
+  if (!url || !effectiveAnonKey) return null;
+  if (url.includes('your-project-ref')) {
     return null;
   }
 
@@ -93,22 +107,16 @@ function getSupabaseAdminServerConfig(deps: AdminAuthDeps = {}): SupabaseServerC
     }
     return {
       url: parsed.origin,
-      anonKey,
-      serviceRoleKey:
-        serviceRoleKey && !serviceRoleKey.includes('your-service-role-key')
-          ? serviceRoleKey
-          : undefined
+      anonKey: effectiveAnonKey,
+      serviceRoleKey: effectiveServiceKey
     };
   } catch {
     return null;
   }
 }
 
-function normalizeAdminRole(value: unknown): AdminRole | null {
-  if (value === 'super_admin' || value === 'admin') {
-    return value;
-  }
-  return null;
+function normalizeTrustedSuperAdminRole(value: unknown): AdminRole | null {
+  return value === 'super_admin' ? 'super_admin' : null;
 }
 
 function isUserCurrentlyBanned(bannedUntil?: string | null): boolean {
@@ -117,7 +125,12 @@ function isUserCurrentlyBanned(bannedUntil?: string | null): boolean {
   return Number.isFinite(ts) && ts > Date.now();
 }
 
-async function fetchWithTimeout(
+function isValidBearerTokenShape(token: string): boolean {
+  if (!token || token.length > 8192) return false;
+  return !/[\s\r\n\0]/.test(token);
+}
+
+export async function fetchWithTimeout(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
@@ -160,12 +173,12 @@ export async function verifyAdminRequest(
   }
 
   const token = extractBearerToken(authHeader);
-  if (!token) {
+  if (!token || !isValidBearerTokenShape(token)) {
     return {
       authorized: false,
       status: 401,
       code: 'unauthorized',
-      error: 'Sign in with your OVELIS Administrator account to access the admin console.'
+      error: 'Authentication required to access the OVELIS Admin Console.'
     };
   }
 
@@ -219,7 +232,7 @@ export async function verifyAdminRequest(
     };
   }
 
-  if (!isConfirmed || isUserCurrentlyBanned(authUser.banned_until)) {
+  if (authUser.deleted_at || !isConfirmed || isUserCurrentlyBanned(authUser.banned_until)) {
     return {
       authorized: false,
       status: 403,
@@ -228,9 +241,22 @@ export async function verifyAdminRequest(
     };
   }
 
-  // 1. Primary server check via SUPABASE_SERVICE_ROLE_KEY (when configured on server)
+  // Strictly require BOTH the designated owner email AND trusted app_metadata.role === 'super_admin'
+  // (never trust user_metadata or client-only checks).
+  const appRole = normalizeTrustedSuperAdminRole(authUser.app_metadata?.role);
+  if (userEmail !== OFFICIAL_ADMIN_EMAIL || appRole !== 'super_admin') {
+    return {
+      authorized: false,
+      status: 403,
+      code: 'forbidden',
+      error:
+        'Access denied. Only an authorized OVELIS owner administrator with trusted super_admin role can access /admin.'
+    };
+  }
+
   let schemaMissing = false;
 
+  // 1. Primary server-side directory check via SUPABASE_SERVICE_ROLE_KEY (when configured)
   if (cfg.serviceRoleKey) {
     try {
       const restUrl = `${cfg.url}/rest/v1/admin_users?user_id=eq.${encodeURIComponent(userId)}&select=user_id,email,role,is_active&limit=1`;
@@ -251,9 +277,13 @@ export async function verifyAdminRequest(
       if (roleResp.ok) {
         const rows = (await roleResp.json()) as AdminUserRow[];
         const row = Array.isArray(rows) ? rows[0] : undefined;
-        const normalizedRole = normalizeAdminRole(row?.role);
         const rowEmail = typeof row?.email === 'string' ? row.email.trim().toLowerCase() : '';
-        if (row && row.is_active === true && normalizedRole && rowEmail === userEmail) {
+        if (
+          row &&
+          row.is_active === true &&
+          row.role === 'super_admin' &&
+          rowEmail === OFFICIAL_ADMIN_EMAIL
+        ) {
           return {
             authorized: true,
             status: 200,
@@ -263,7 +293,8 @@ export async function verifyAdminRequest(
             admin: {
               userId,
               email: userEmail,
-              role: normalizedRole,
+              role: 'super_admin',
+              appMetadataRole: 'super_admin',
               verificationSource: 'server_directory',
               verifiedAt: new Date().toISOString(),
               lastSignInAt: authUser.last_sign_in_at ?? null
@@ -275,7 +306,7 @@ export async function verifyAdminRequest(
           authorized: false,
           status: 403,
           code: 'forbidden',
-          error: 'This account does not have OVELIS Administrator privileges.'
+          error: 'This account is not active as super_admin in the server admin directory.'
         };
       }
 
@@ -288,11 +319,11 @@ export async function verifyAdminRequest(
         }
       }
     } catch {
-      // Fall through to RPC check
+      // Fall through to PostgreSQL RPC verification
     }
   }
 
-  // 2. Authoritative PostgreSQL SECURITY DEFINER RPC using the verified user JWT
+  // 2. Authoritative PostgreSQL SECURITY DEFINER RPC using the verified user JWT (checks auth.uid())
   try {
     const rpcResp = await fetchWithTimeout(
       fetchImpl,
@@ -312,9 +343,16 @@ export async function verifyAdminRequest(
 
     if (rpcResp.ok) {
       const payload = (await rpcResp.json()) as AdminStatusRpcResult;
-      const role = normalizeAdminRole(payload?.role);
-      const rpcEmail = typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : userEmail;
-      if (payload?.is_admin === true && role && rpcEmail === userEmail) {
+      const rpcEmail =
+        typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : '';
+      const rpcUserId = typeof payload?.user_id === 'string' ? payload.user_id.trim() : '';
+      if (
+        payload?.is_admin === true &&
+        payload?.role === 'super_admin' &&
+        payload?.app_metadata_role === 'super_admin' &&
+        rpcEmail === OFFICIAL_ADMIN_EMAIL &&
+        rpcUserId === userId
+      ) {
         return {
           authorized: true,
           status: 200,
@@ -324,7 +362,8 @@ export async function verifyAdminRequest(
           admin: {
             userId,
             email: userEmail,
-            role,
+            role: 'super_admin',
+            appMetadataRole: 'super_admin',
             verificationSource: 'database_rpc',
             verifiedAt: payload.verified_at || new Date().toISOString(),
             lastSignInAt: authUser.last_sign_in_at ?? null
@@ -336,12 +375,15 @@ export async function verifyAdminRequest(
         authorized: false,
         status: 403,
         code: 'forbidden',
-        error: 'This account does not have OVELIS Administrator privileges.'
+        error: 'This account does not have active OVELIS super_admin privileges.'
       };
     }
 
     const rpcErrText = await rpcResp.text().catch(() => '');
-    if (rpcResp.status === 404 || /PGRST202|42883|42P01|could not find the function/i.test(rpcErrText)) {
+    if (
+      rpcResp.status === 404 ||
+      /PGRST202|42883|42P01|could not find the function/i.test(rpcErrText)
+    ) {
       schemaMissing = true;
     } else if (rpcResp.status === 401 || rpcResp.status === 403) {
       return {
@@ -363,33 +405,13 @@ export async function verifyAdminRequest(
     }
   }
 
-  // 3. Fallback ONLY when RBAC SQL schema is not yet initialized and Supabase server-only app_metadata carries role
   if (schemaMissing) {
-    const appRole = normalizeAdminRole(authUser.app_metadata?.role);
-    if (authUser.app_metadata?.is_admin === true && appRole) {
-      return {
-        authorized: true,
-        status: 200,
-        code: 'authorized',
-        token,
-        config: cfg,
-        admin: {
-          userId,
-          email: userEmail,
-          role: appRole,
-          verificationSource: 'auth_metadata',
-          verifiedAt: new Date().toISOString(),
-          lastSignInAt: authUser.last_sign_in_at ?? null
-        }
-      };
-    }
-
     return {
       authorized: false,
       status: 503,
       code: 'admin_schema_missing',
       error:
-        'Supabase admin RBAC migration (20261201_admin_role_rbac.sql) has not been applied to this project yet.'
+        'Supabase admin RBAC migration (20261201_admin_role_rbac.sql) must be applied to enable server-side admin verification.'
     };
   }
 
@@ -397,8 +419,194 @@ export async function verifyAdminRequest(
     authorized: false,
     status: 403,
     code: 'forbidden',
-    error: 'This account does not have OVELIS Administrator privileges.'
+    error: 'This account does not have OVELIS super_admin privileges.'
   };
+}
+
+/**
+ * Server-only helper using Supabase Auth Admin API (service_role) to synchronize
+ * trusted `app_metadata.role = 'super_admin'` and `public.admin_users` for the
+ * designated owner admin without overwriting existing user_metadata or creating duplicates.
+ */
+export async function syncOwnerAdminViaAuthAdminApi(
+  deps: AdminAuthDeps = {}
+): Promise<AdminHandlerResponse> {
+  const cfg = getSupabaseAdminServerConfig(deps);
+  if (!cfg || !cfg.serviceRoleKey) {
+    return {
+      status: 503,
+      body: {
+        synced: false,
+        code: 'service_role_unconfigured',
+        error: 'SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server.'
+      }
+    };
+  }
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const timeoutMs = deps.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
+  const serviceHeaders = {
+    apikey: cfg.serviceRoleKey,
+    Authorization: `Bearer ${cfg.serviceRoleKey}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json'
+  };
+
+  try {
+    let matchedUser: SupabaseAuthUserResponse | null = null;
+    for (let page = 1; page <= 10; page += 1) {
+      const listResp = await fetchWithTimeout(
+        fetchImpl,
+        `${cfg.url}/auth/v1/admin/users?page=${page}&per_page=200`,
+        { method: 'GET', headers: serviceHeaders },
+        timeoutMs
+      );
+      if (!listResp.ok) {
+        return {
+          status: 502,
+          body: {
+            synced: false,
+            code: 'auth_admin_api_error',
+            error: 'Failed to query Supabase Auth Admin API.'
+          }
+        };
+      }
+
+      const payload = (await listResp.json()) as
+        | { users?: SupabaseAuthUserResponse[] }
+        | SupabaseAuthUserResponse[];
+      const users = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.users)
+          ? payload.users
+          : [];
+
+      const found = users.find(
+        (u) =>
+          typeof u?.email === 'string' &&
+          u.email.trim().toLowerCase() === OFFICIAL_ADMIN_EMAIL &&
+          !u.deleted_at
+      );
+      if (found) {
+        matchedUser = found;
+        break;
+      }
+      if (users.length < 200) break;
+    }
+
+    if (!matchedUser?.id) {
+      return {
+        status: 404,
+        body: {
+          synced: false,
+          code: 'owner_user_not_found',
+          error: `Owner user ${OFFICIAL_ADMIN_EMAIL} has not signed up in Supabase Auth yet.`
+        }
+      };
+    }
+
+    const nextAppMetadata = {
+      ...(matchedUser.app_metadata && typeof matchedUser.app_metadata === 'object'
+        ? matchedUser.app_metadata
+        : {}),
+      role: 'super_admin'
+    };
+
+    const updateResp = await fetchWithTimeout(
+      fetchImpl,
+      `${cfg.url}/auth/v1/admin/users/${encodeURIComponent(matchedUser.id)}`,
+      {
+        method: 'PUT',
+        headers: serviceHeaders,
+        body: JSON.stringify({ app_metadata: nextAppMetadata })
+      },
+      timeoutMs
+    );
+
+    if (!updateResp.ok) {
+      return {
+        status: 502,
+        body: {
+          synced: false,
+          code: 'auth_admin_update_failed',
+          error: 'Failed to update trusted app_metadata via Supabase Auth Admin API.'
+        }
+      };
+    }
+
+    const upsertResp = await fetchWithTimeout(
+      fetchImpl,
+      `${cfg.url}/rest/v1/admin_users?on_conflict=user_id`,
+      {
+        method: 'POST',
+        headers: {
+          ...serviceHeaders,
+          Prefer: 'resolution=merge-duplicates,return=minimal'
+        },
+        body: JSON.stringify({
+          user_id: matchedUser.id,
+          email: OFFICIAL_ADMIN_EMAIL,
+          role: 'super_admin',
+          is_active: true,
+          assigned_by: 'auth_admin_api'
+        })
+      },
+      timeoutMs
+    );
+
+    if (!upsertResp.ok) {
+      return {
+        status: 502,
+        body: {
+          synced: false,
+          code: 'admin_directory_upsert_failed',
+          error: 'Auth metadata updated, but public.admin_users could not be updated.'
+        }
+      };
+    }
+
+    await fetchWithTimeout(
+      fetchImpl,
+      `${cfg.url}/rest/v1/admin_audit_logs`,
+      {
+        method: 'POST',
+        headers: {
+          ...serviceHeaders,
+          Prefer: 'return=minimal'
+        },
+        body: JSON.stringify({
+          actor_user_id: matchedUser.id,
+          actor_email: OFFICIAL_ADMIN_EMAIL,
+          action: 'owner_super_admin_synced',
+          target_type: 'auth_user',
+          target_id: matchedUser.id,
+          metadata: { role: 'super_admin', source: 'auth_admin_api' }
+        })
+      },
+      timeoutMs
+    ).catch(() => undefined);
+
+    return {
+      status: 200,
+      body: {
+        synced: true,
+        userId: matchedUser.id,
+        email: OFFICIAL_ADMIN_EMAIL,
+        role: 'super_admin',
+        sessionRefreshRequired: true
+      }
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      status: isAbort ? 504 : 503,
+      body: {
+        synced: false,
+        code: isAbort ? 'auth_timeout' : 'auth_unavailable',
+        error: 'Unable to complete Auth Admin API synchronization.'
+      }
+    };
+  }
 }
 
 export async function handleAdminSessionRequest(
@@ -451,7 +659,7 @@ export async function handleAdminAuditGetRequest(
   try {
     const resp = await fetchWithTimeout(
       fetchImpl,
-      `${url}/rest/v1/admin_audit_logs?select=id,actor_user_id,actor_email,action,target_type,target_id,metadata,created_at&order=created_at.desc&limit=25`,
+      `${url}/rest/v1/admin_audit_logs?select=id,actor_user_id,actor_email,action,target_type,target_id,metadata,created_at&order=created_at.desc&limit=50`,
       {
         method: 'GET',
         headers: {
@@ -531,9 +739,45 @@ export async function handleAdminAuditPostRequest(
 
   const fetchImpl = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
-  const { url, anonKey } = verification.config;
+  const { url, anonKey, serviceRoleKey } = verification.config;
 
   try {
+    if (serviceRoleKey) {
+      const insertResp = await fetchWithTimeout(
+        fetchImpl,
+        `${url}/rest/v1/admin_audit_logs`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation'
+          },
+          body: JSON.stringify({
+            actor_user_id: verification.admin.userId,
+            actor_email: verification.admin.email,
+            action: rawAction,
+            target_type: targetType,
+            target_id: targetId,
+            metadata
+          })
+        },
+        timeoutMs
+      );
+
+      if (insertResp.ok) {
+        const inserted = (await insertResp.json().catch(() => [])) as Array<{ id?: string }>;
+        return {
+          status: 201,
+          body: {
+            recorded: true,
+            logId: inserted?.[0]?.id ?? null
+          }
+        };
+      }
+    }
+
     const resp = await fetchWithTimeout(
       fetchImpl,
       `${url}/rest/v1/rpc/log_admin_event`,

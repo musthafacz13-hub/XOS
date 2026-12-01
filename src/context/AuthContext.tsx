@@ -30,6 +30,7 @@ export interface AuthContextType {
   requestPasswordReset: (email: string) => Promise<{ error: string | null }>;
   updatePassword: (newPassword: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
+  refreshSession: () => Promise<Session | null>;
   markPasswordRecovery: () => void;
   clearPasswordRecoveryFlag: () => void;
   retryInitialization: () => Promise<void>;
@@ -523,6 +524,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const refreshSession = useCallback(async (): Promise<Session | null> => {
+    if (!isSupabaseConfigured) return null;
+    try {
+      const { data, error } = await supabase.auth.refreshSession();
+      if (error || !data?.session || !data?.user) {
+        return null;
+      }
+      if (mountedRef.current) {
+        setSession(data.session);
+        setUser(data.user);
+      }
+      return data.session;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const markPasswordRecovery = useCallback(() => {
     setIsPasswordRecovery(true);
   }, []);
@@ -555,6 +573,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     requestPasswordReset,
     updatePassword,
     signOut,
+    refreshSession,
     markPasswordRecovery,
     clearPasswordRecoveryFlag,
     retryInitialization,
@@ -573,6 +592,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     requestPasswordReset,
     updatePassword,
     signOut,
+    refreshSession,
     markPasswordRecovery,
     clearPasswordRecoveryFlag,
     retryInitialization,

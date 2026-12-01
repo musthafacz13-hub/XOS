@@ -1,285 +1,310 @@
-import React, { useState } from 'react';
-import { BarChart3, Check, Download } from 'lucide-react';
+import React from 'react';
+import { BarChart3, Download } from 'lucide-react';
 import {
-  Area,
-  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis
 } from 'recharts';
+import { AdminDashboardPayload } from '../adminTypes';
 import {
-  ACCENT_BUTTON_CLASS,
-  MetricCard,
-  SELECT_CLASS,
-  SectionCard,
-  SegmentedControl
-} from '../../ui';
-import { PLACEHOLDER_ANALYTICS_CADENCE, PreviewDataMode } from '../adminTypes';
-import { AdminEmptyState, AdminPlaceholderNotice } from '../components/AdminPrimitives';
+  AdminEmptyState,
+  AdminErrorState,
+  AdminLoadingState
+} from '../components/AdminPrimitives';
 
 interface AnalyticsScreenProps {
-  dataMode: PreviewDataMode;
-  onChangeDataMode: (mode: PreviewDataMode) => void;
+  data: AdminDashboardPayload | null;
+  loading: boolean;
+  error: string | null;
+  windowDays: 7 | 30 | 90;
+  onChangeWindowDays: (days: 7 | 30 | 90) => void;
+  onRetry: () => void;
+  onAuditExport: (format: 'json' | 'csv') => void;
 }
 
-const CADENCE_OPTIONS = [
-  { id: 'daily' as const, label: 'Daily' },
-  { id: 'weekly' as const, label: 'Weekly' },
-  { id: 'monthly' as const, label: 'Monthly' }
-];
-
-const AI_LANGUAGE_SPLIT = [
-  { label: 'Malayalam (ml-IN)', share: 48, requests: '6,365 (Sample)' },
-  { label: 'English (en-IN)', share: 37, requests: '4,906 (Sample)' },
-  { label: 'Auto / Mixed Manglish', share: 15, requests: '1,989 (Sample)' }
-];
+function downloadTextFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
 
 export const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({
-  dataMode,
-  onChangeDataMode
+  data,
+  loading,
+  error,
+  windowDays,
+  onChangeWindowDays,
+  onRetry,
+  onAuditExport
 }) => {
-  const [cadence, setCadence] = useState<'daily' | 'weekly' | 'monthly'>('daily');
-  const [exportFormat, setExportFormat] = useState<'csv' | 'json'>('csv');
-  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  if (loading && !data) {
+    return <AdminLoadingState label="Loading live analytics series from Supabase..." />;
+  }
 
-  const series = PLACEHOLDER_ANALYTICS_CADENCE[cadence];
+  if (error && !data) {
+    return <AdminErrorState message={error} onRetry={onRetry} />;
+  }
 
-  const handleDownloadSampleExport = () => {
-    const filename = `ovelis-admin-analytics-sample-${cadence}.${exportFormat}`;
-    const payload =
-      exportFormat === 'json'
-        ? JSON.stringify(
-            {
-              notice: 'Phase 1 UI Placeholder Dataset — Not production telemetry',
-              cadence,
-              series
-            },
-            null,
-            2
-          )
-        : [
-            'period,active_users_sample,ai_requests_sample,ledger_entries_sample',
-            ...series.map((row) => `${row.label},${row.active},${row.ai},${row.entries}`)
-          ].join('\n');
-
-    const blob = new Blob([payload], {
-      type: exportFormat === 'json' ? 'application/json' : 'text/csv;charset=utf-8'
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.click();
-    URL.revokeObjectURL(url);
-    setExportFeedback(`Downloaded sample ${exportFormat.toUpperCase()} preview (${filename}).`);
-  };
-
-  if (dataMode === 'empty') {
+  if (!data) {
     return (
-      <div className="space-y-5">
-        <AdminPlaceholderNotice
-          sectionLabel="Analytics & Reports"
-          isEmpty
-          onShowEmpty={() => onChangeDataMode('empty')}
-          onShowSample={() => onChangeDataMode('sample')}
-        />
-        <AdminEmptyState
-          icon={<BarChart3 className="w-5 h-5" />}
-          title="No analytics reports generated"
-          description="Growth cohorts and cadence aggregations will render once Phase 2 server analytics pipelines are enabled."
-          actionLabel="Load sample analytics preview"
-          onAction={() => onChangeDataMode('sample')}
-        />
-      </div>
+      <AdminEmptyState
+        icon={<BarChart3 className="w-5 h-5" />}
+        title="No analytics data available"
+        description="Unable to load live Supabase analytics."
+        actionLabel="Retry"
+        onAction={onRetry}
+      />
     );
   }
 
+  const handleExportCsv = () => {
+    const header = 'date,registrations,active_users,expenses,incomes,ai_messages';
+    const rows = data.dailySeries.map(
+      (p) => `${p.date},${p.registrations},${p.activeUsers},${p.expenses},${p.incomes},${p.aiMessages}`
+    );
+    downloadTextFile(
+      `ovelis-admin-analytics-${windowDays}d.csv`,
+      [header, ...rows].join('\n'),
+      'text/csv;charset=utf-8'
+    );
+    onAuditExport('csv');
+  };
+
+  const handleExportJson = () => {
+    downloadTextFile(
+      `ovelis-admin-analytics-${windowDays}d.json`,
+      JSON.stringify(
+        {
+          exportedAt: new Date().toISOString(),
+          windowDays: data.windowDays,
+          users: data.users,
+          activity: data.activity,
+          dailySeries: data.dailySeries
+        },
+        null,
+        2
+      ),
+      'application/json'
+    );
+    onAuditExport('json');
+  };
+
   return (
-    <div className="space-y-5">
-      <AdminPlaceholderNotice
-        sectionLabel="Analytics & Reports"
-        isEmpty={false}
-        onShowEmpty={() => onChangeDataMode('empty')}
-        onShowSample={() => onChangeDataMode('sample')}
-      />
+    <div className="space-y-6">
+      {/* Controls & Real Exports */}
+      <div className="rounded-2xl border border-black/[0.08] bg-white p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-[#6e6e73]">Window:</span>
+          <div className="inline-flex rounded-xl bg-[#f5f5f7] p-1 border border-black/[0.06]">
+            {([7, 30, 90] as const).map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() => onChangeWindowDays(days)}
+                className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                  windowDays === days
+                    ? 'bg-white text-[#1d1d1f] shadow-2xs'
+                    : 'text-[#6e6e73] hover:text-[#1d1d1f]'
+                }`}
+              >
+                Last {days} days
+              </button>
+            ))}
+          </div>
+        </div>
 
-      {/* Controls Row */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <SegmentedControl
-          options={CADENCE_OPTIONS}
-          value={cadence}
-          onChange={setCadence}
-          ariaLabel="Analytics cadence"
-        />
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={exportFormat}
-            onChange={(e) => setExportFormat(e.target.value as 'csv' | 'json')}
-            aria-label="Export format"
-            className={`${SELECT_CLASS} w-auto min-w-[110px]`}
-          >
-            <option value="csv">CSV File</option>
-            <option value="json">JSON File</option>
-          </select>
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={handleDownloadSampleExport}
-            className={ACCENT_BUTTON_CLASS}
+            onClick={handleExportCsv}
+            className="min-h-[38px] px-3.5 rounded-xl border border-black/[0.08] bg-white hover:bg-[#f5f5f7] text-xs font-medium text-[#1d1d1f] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Download className="w-4 h-4" />
-            <span>Export Sample Data</span>
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="min-h-[38px] px-3.5 rounded-xl bg-[#0071e3] hover:bg-[#0077ed] text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export JSON</span>
           </button>
         </div>
       </div>
 
-      {exportFeedback && (
-        <div className="rounded-xl border border-[#1f7a4c]/20 bg-[#eaf6ef] px-3.5 py-2.5 flex items-center gap-2 text-xs text-[#1f7a4c] font-medium">
-          <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>{exportFeedback}</span>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <MetricCard
-          label="Peak Active Window (Sample)"
-          value={series[series.length - 1]?.active ?? 0}
-          sublabel={`Selected cadence · ${cadence}`}
-        />
-        <MetricCard
-          label="AI Volume in Window (Sample)"
-          value={series.reduce((sum, item) => sum + item.ai, 0).toLocaleString()}
-          tone="accent"
-          sublabel="Combined text + voice turns"
-        />
-        <MetricCard
-          label="Ledger Entries Logged (Sample)"
-          value={series.reduce((sum, item) => sum + item.entries, 0).toLocaleString()}
-          sublabel="Expenses, income & attendance"
-        />
-      </div>
-
-      {/* Growth & Cadence Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <SectionCard
-          title="User Growth & Active Cohort"
-          subtitle={`Placeholder ${cadence} active workspace trend`}
-          className="lg:col-span-6"
-        >
+      {/* Charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="rounded-2xl border border-black/[0.08] bg-white p-5 space-y-3">
+          <div>
+            <h2 className="text-[15px] font-semibold text-[#1d1d1f]">
+              User Registrations &amp; Sign-Ins ({windowDays}d)
+            </h2>
+            <p className="text-xs text-[#6e6e73]">
+              Daily new account sign-ups vs active user sign-ins from auth.users.
+            </p>
+          </div>
           <div className="h-[260px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={series} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="adminAnalyticsActive" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#1d1d1f" stopOpacity={0.14} />
-                    <stop offset="95%" stopColor="#1d1d1f" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke="rgba(0,0,0,0.06)" vertical={false} />
+              <LineChart data={data.dailySeries}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,0,0,0.06)" vertical={false} />
                 <XAxis
-                  dataKey="label"
+                  dataKey="date"
+                  tickFormatter={(v) => String(v).slice(5)}
                   tick={{ fontSize: 11, fill: '#86868b' }}
                   axisLine={false}
                   tickLine={false}
+                  minTickGap={16}
                 />
                 <YAxis
+                  allowDecimals={false}
                   tick={{ fontSize: 11, fill: '#86868b' }}
                   axisLine={false}
                   tickLine={false}
+                  width={32}
                 />
                 <Tooltip
                   contentStyle={{
-                    borderRadius: 12,
-                    border: '1px solid rgba(0,0,0,0.08)',
-                    fontSize: 12
+                    backgroundColor: '#ffffff',
+                    borderColor: 'rgba(0,0,0,0.08)',
+                    borderRadius: '12px',
+                    fontSize: '12px'
                   }}
                 />
-                <Area
+                <Line
                   type="monotone"
-                  dataKey="active"
-                  name="Active Workspaces (Sample)"
-                  stroke="#1d1d1f"
+                  dataKey="activeUsers"
+                  name="Active Users"
+                  stroke="#0071e3"
                   strokeWidth={2}
-                  fill="url(#adminAnalyticsActive)"
+                  dot={false}
                 />
-              </AreaChart>
+                <Line
+                  type="monotone"
+                  dataKey="registrations"
+                  name="New Registrations"
+                  stroke="#1f7a4c"
+                  strokeWidth={2}
+                  dot={false}
+                />
+              </LineChart>
             </ResponsiveContainer>
           </div>
-        </SectionCard>
+        </section>
 
-        <SectionCard
-          title="AI Usage vs Ledger Activity"
-          subtitle={`Placeholder ${cadence} AI turns compared with manual records`}
-          className="lg:col-span-6"
-        >
+        <section className="rounded-2xl border border-black/[0.08] bg-white p-5 space-y-3">
+          <div>
+            <h2 className="text-[15px] font-semibold text-[#1d1d1f]">
+              Financial &amp; OVELIS AI Volume ({windowDays}d)
+            </h2>
+            <p className="text-xs text-[#6e6e73]">
+              Daily created records across expenses, incomes, and ai_messages.
+            </p>
+          </div>
           <div className="h-[260px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={series} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                <CartesianGrid stroke="rgba(0,0,0,0.06)" vertical={false} />
+              <BarChart data={data.dailySeries}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,0,0,0.06)" vertical={false} />
                 <XAxis
-                  dataKey="label"
+                  dataKey="date"
+                  tickFormatter={(v) => String(v).slice(5)}
                   tick={{ fontSize: 11, fill: '#86868b' }}
                   axisLine={false}
                   tickLine={false}
+                  minTickGap={16}
                 />
                 <YAxis
+                  allowDecimals={false}
                   tick={{ fontSize: 11, fill: '#86868b' }}
                   axisLine={false}
                   tickLine={false}
+                  width={32}
                 />
                 <Tooltip
                   contentStyle={{
-                    borderRadius: 12,
-                    border: '1px solid rgba(0,0,0,0.08)',
-                    fontSize: 12
+                    backgroundColor: '#ffffff',
+                    borderColor: 'rgba(0,0,0,0.08)',
+                    borderRadius: '12px',
+                    fontSize: '12px'
                   }}
                 />
-                <Bar
-                  dataKey="entries"
-                  name="Ledger Records (Sample)"
-                  fill="#1d1d1f"
-                  radius={[6, 6, 0, 0]}
-                />
-                <Bar
-                  dataKey="ai"
-                  name="OVELIS AI Turns (Sample)"
-                  fill="#0071e3"
-                  radius={[6, 6, 0, 0]}
-                />
+                <Bar dataKey="expenses" name="Expenses" fill="#1d1d1f" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="incomes" name="Incomes" fill="#1f7a4c" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="aiMessages" name="AI Messages" fill="#0071e3" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </SectionCard>
+        </section>
       </div>
 
-      {/* Language Breakdown */}
-      <SectionCard
-        title="OVELIS AI Language Distribution"
-        subtitle="Sample distribution across supported voice and chat locales"
-      >
-        <div className="space-y-4">
-          {AI_LANGUAGE_SPLIT.map((item) => (
-            <div key={item.label} className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-[#1d1d1f]">{item.label}</span>
-                <span className="font-mono tabular-nums text-[#6e6e73]">
-                  {item.requests} · {item.share}%
-                </span>
-              </div>
-              <div className="h-2 rounded-full bg-[#f5f5f7] overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#0071e3]"
-                  style={{ width: `${item.share}%` }}
-                />
-              </div>
+      {/* Breakdown Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <section className="rounded-2xl border border-black/[0.08] bg-white p-5 space-y-3">
+          <h3 className="text-[15px] font-semibold text-[#1d1d1f]">Auth Providers</h3>
+          {data.users.providers.length === 0 ? (
+            <p className="text-xs text-[#6e6e73]">No registered users yet.</p>
+          ) : (
+            <div className="divide-y divide-black/[0.06] text-xs">
+              {data.users.providers.map((p) => (
+                <div key={p.provider} className="py-2.5 flex items-center justify-between">
+                  <span className="capitalize font-medium text-[#1d1d1f]">{p.provider}</span>
+                  <span className="font-mono tabular-nums text-[#6e6e73]">
+                    {p.count.toLocaleString()} users
+                  </span>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      </SectionCard>
+          )}
+        </section>
+
+        <section className="rounded-2xl border border-black/[0.08] bg-white p-5 space-y-3">
+          <h3 className="text-[15px] font-semibold text-[#1d1d1f]">Workspace Table Totals</h3>
+          <div className="divide-y divide-black/[0.06] text-xs">
+            <div className="py-2 flex items-center justify-between">
+              <span className="text-[#6e6e73]">Goals</span>
+              <span className="font-mono tabular-nums text-[#1d1d1f]">
+                {data.activity.goalsCount.toLocaleString()}
+              </span>
+            </div>
+            <div className="py-2 flex items-center justify-between">
+              <span className="text-[#6e6e73]">Savings Goals</span>
+              <span className="font-mono tabular-nums text-[#1d1d1f]">
+                {data.activity.savingsGoalsCount.toLocaleString()}
+              </span>
+            </div>
+            <div className="py-2 flex items-center justify-between">
+              <span className="text-[#6e6e73]">Debt Records</span>
+              <span className="font-mono tabular-nums text-[#1d1d1f]">
+                {data.activity.debtsCount.toLocaleString()}
+              </span>
+            </div>
+            <div className="py-2 flex items-center justify-between">
+              <span className="text-[#6e6e73]">Attendance Records</span>
+              <span className="font-mono tabular-nums text-[#1d1d1f]">
+                {data.activity.attendanceCount.toLocaleString()}
+              </span>
+            </div>
+            <div className="py-2 flex items-center justify-between">
+              <span className="text-[#6e6e73]">Notes</span>
+              <span className="font-mono tabular-nums text-[#1d1d1f]">
+                {data.activity.notesCount.toLocaleString()}
+              </span>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   );
 };

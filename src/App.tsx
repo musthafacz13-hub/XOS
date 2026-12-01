@@ -202,6 +202,24 @@ function XOSApplication() {
   // and ensure signing out resets stale callback/verify routes back to welcome.
   useEffect(() => {
     if (isAuthenticated && !showingAuthScreen && authRoute !== 'admin') {
+      let targetAdmin = false;
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window.sessionStorage?.getItem('ovelis_post_auth_target') === 'admin'
+        ) {
+          window.sessionStorage.removeItem('ovelis_post_auth_target');
+          targetAdmin = true;
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+
+      if (targetAdmin) {
+        navigateAuthRoute('admin');
+        return;
+      }
+
       clearAuthUrlParams();
       if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
         const currentPath = normalizePathname(window.location.pathname);
@@ -217,7 +235,7 @@ function XOSApplication() {
         setAuthRoute('welcome');
       }
     }
-  }, [isAuthenticated, showingAuthScreen, authRoute]);
+  }, [isAuthenticated, showingAuthScreen, authRoute, navigateAuthRoute]);
 
   const navigateWelcome = useCallback(() => {
     clearAuthUrlParams();
@@ -276,7 +294,11 @@ function XOSApplication() {
       <>
         <OfflineIndicator />
         <Suspense fallback={<AuthRouteFallback />}>
-          <AdminAuthGate onExitToApp={navigateWelcome} />
+          <AdminAuthGate
+            onExitToApp={navigateWelcome}
+            onRedirectToLogin={navigateLogin}
+            onRedirectNonAdmin={navigateWelcome}
+          />
         </Suspense>
       </>
     );
@@ -314,7 +336,7 @@ function XOSApplication() {
             <LoginView
               key="login"
               onNavigate={navigateAuthRoute}
-              onSuccess={navigateWelcome}
+              onSuccess={handleAuthCallbackSuccess}
             />
           )}
 

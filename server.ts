@@ -15,6 +15,10 @@ import {
   handleAdminAuditPostRequest,
   handleAdminSessionRequest
 } from './api/_lib/adminAuth.js';
+import {
+  handleAdminDashboardRequest,
+  handleAdminUsersRequest
+} from './api/_lib/adminData.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
@@ -108,6 +112,33 @@ async function startServer() {
       res.status(result.status).json(result.body);
     } catch {
       res.status(500).json({ error: 'Unable to record admin audit event.', code: 'server_error' });
+    }
+  });
+
+  app.get('/api/admin/dashboard', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminDashboardRequest(req.query.days, req.headers.authorization);
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to load admin dashboard metrics.', code: 'server_error' });
+    }
+  });
+
+  app.get('/api/admin/users', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    try {
+      const result = await handleAdminUsersRequest(
+        {
+          search: req.query.search,
+          page: req.query.page,
+          pageSize: req.query.pageSize
+        },
+        req.headers.authorization
+      );
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Unable to load OVELIS user directory.', code: 'server_error' });
     }
   });
 
