@@ -4,9 +4,6 @@
   "functions": {
     "api/ai/*.ts": {
       "maxDuration": 60
-    },
-    "api/admin/*.ts": {
-      "maxDuration": 30
     }
   },
   "headers": [
@@ -57,20 +54,7 @@
       ]
     },
     {
-      "source": "/(login|signup|magic-link|forgot-password|reset-password|verify-email|admin)",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate, private"
-        },
-        {
-          "key": "X-Robots-Tag",
-          "value": "noindex, nofollow"
-        }
-      ]
-    },
-    {
-      "source": "/api/admin/(.*)",
+      "source": "/(login|signup|magic-link|forgot-password|reset-password|verify-email)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -132,14 +116,6 @@
     },
     {
       "source": "/auth/callback",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/admin",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/admin/(.*)",
       "destination": "/index.html"
     }
   ]

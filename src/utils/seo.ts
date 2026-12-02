@@ -13,7 +13,6 @@ export type PublicOrAuthRoute =
   | 'reset-password'
   | 'verify-email'
   | 'callback'
-  | 'admin'
   | 'not-found';
 
 export interface RouteSeoConfig {
@@ -37,8 +36,7 @@ const ROUTE_TO_PATH: Record<Exclude<PublicOrAuthRoute, 'not-found'>, string> = {
   'forgot-password': '/forgot-password',
   'reset-password': '/reset-password',
   'verify-email': '/verify-email',
-  callback: '/auth/callback',
-  admin: '/admin'
+  callback: '/auth/callback'
 };
 
 export function normalizePathname(pathname: string): string {
@@ -83,7 +81,6 @@ export function resolveAuthRouteFromLocation(loc: {
   if (hash === '#forgot-password' || normalizedPath === '/forgot-password') return 'forgot-password';
   if (normalizedPath === '/reset-password') return 'reset-password';
   if (normalizedPath === '/verify-email') return 'verify-email';
-  if (normalizedPath === '/admin' || normalizedPath.startsWith('/admin/')) return 'admin';
   if (normalizedPath === '/') return 'welcome';
 
   return 'not-found';
@@ -144,13 +141,6 @@ export function getPublicOrAuthSeoConfig(route: PublicOrAuthRoute): RouteSeoConf
       return {
         title: 'Signing In — OVELIS',
         description: 'Completing authentication for your OVELIS session.',
-        robots: 'noindex, nofollow',
-        canonicalPath: null
-      };
-    case 'admin':
-      return {
-        title: 'Admin Console — OVELIS',
-        description: 'OVELIS platform administration workspace.',
         robots: 'noindex, nofollow',
         canonicalPath: null
       };

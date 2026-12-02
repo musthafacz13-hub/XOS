@@ -82,9 +82,6 @@ const QuickActionModal = lazy(() =>
 const NotFoundView = lazy(() =>
   import('./components/common/NotFoundView').then(m => ({ default: m.NotFoundView }))
 );
-const AdminAuthGate = lazy(() =>
-  import('./components/admin/AdminAuthGate').then(m => ({ default: m.AdminAuthGate }))
-);
 
 export type AuthRoute = PublicOrAuthRoute;
 
@@ -198,25 +195,7 @@ function XOSApplication() {
   // Clean auth URL parameters/hashes once authenticated in workspace,
   // and ensure signing out resets stale callback/verify routes back to welcome.
   useEffect(() => {
-    if (isAuthenticated && !showingAuthScreen && authRoute !== 'admin') {
-      let targetAdmin = false;
-      try {
-        if (
-          typeof window !== 'undefined' &&
-          window.sessionStorage?.getItem('ovelis_post_auth_target') === 'admin'
-        ) {
-          window.sessionStorage.removeItem('ovelis_post_auth_target');
-          targetAdmin = true;
-        }
-      } catch {
-        // Ignore storage restrictions
-      }
-
-      if (targetAdmin) {
-        navigateAuthRoute('admin');
-        return;
-      }
-
+    if (isAuthenticated && !showingAuthScreen) {
       clearAuthUrlParams();
       if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
         const currentPath = normalizePathname(window.location.pathname);
@@ -232,7 +211,7 @@ function XOSApplication() {
         setAuthRoute('welcome');
       }
     }
-  }, [isAuthenticated, showingAuthScreen, authRoute, navigateAuthRoute]);
+  }, [isAuthenticated, showingAuthScreen, authRoute]);
 
   const navigateWelcome = useCallback(() => {
     clearAuthUrlParams();
@@ -241,16 +220,7 @@ function XOSApplication() {
 
   const handleAuthCallbackSuccess = useCallback(() => {
     clearAuthUrlParams();
-    let targetAdmin = false;
-    try {
-      if (typeof window !== 'undefined' && window.sessionStorage?.getItem('ovelis_post_auth_target') === 'admin') {
-        window.sessionStorage.removeItem('ovelis_post_auth_target');
-        targetAdmin = true;
-      }
-    } catch {
-      // Ignore storage restrictions
-    }
-    navigateAuthRoute(targetAdmin ? 'admin' : 'welcome');
+    navigateAuthRoute('welcome');
   }, [navigateAuthRoute]);
 
   const navigateLogin = useCallback(() => {
@@ -264,10 +234,6 @@ function XOSApplication() {
 
   // Route-accurate SEO title, description, canonical & robots indexability (never expose private user info)
   useEffect(() => {
-    if (authRoute === 'admin') {
-      applySeoConfig(getPublicOrAuthSeoConfig('admin'));
-      return;
-    }
     if (loading) {
       applySeoConfig(getPublicOrAuthSeoConfig(authRoute));
       return;
@@ -284,22 +250,6 @@ function XOSApplication() {
           : NAV_ITEMS.find(item => item.id === activeTab)?.label || 'Dashboard';
     applySeoConfig(getWorkspaceSeoConfig(navLabel));
   }, [loading, showingAuthScreen, authRoute, activeTab]);
-
-  // 0. Dedicated OVELIS Admin Console (/admin — Server-Verified RBAC Gate)
-  if (authRoute === 'admin') {
-    return (
-      <>
-        <OfflineIndicator />
-        <Suspense fallback={<AuthRouteFallback />}>
-          <AdminAuthGate
-            onExitToApp={navigateWelcome}
-            onRedirectToLogin={navigateLogin}
-            onRedirectNonAdmin={navigateWelcome}
-          />
-        </Suspense>
-      </>
-    );
-  }
 
   // 1. Initial Session Loading & Error Recovery Splash Screen
   if (loading || initError) {

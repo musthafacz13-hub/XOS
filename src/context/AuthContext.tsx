@@ -366,7 +366,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const { data: sessionData } = await supabase.auth.getSession();
       if (sessionData?.session?.user) {
         return {
-          error: 'You already have an active signed-in session. No email link is needed—return to your workspace or /admin.'
+          error: 'You already have an active signed-in session. No email link is needed—return to your workspace.'
         };
       }
     } catch {

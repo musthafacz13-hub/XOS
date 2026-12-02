@@ -54,8 +54,12 @@ function runSeoTests() {
     'PKCE /auth/callback resolves to callback'
   );
   assert(
-    resolveAuthRouteFromLocation({ pathname: '/admin', search: '', hash: '' }) === 'admin',
-    '/admin resolves to admin'
+    resolveAuthRouteFromLocation({ pathname: '/admin', search: '', hash: '' }) === 'not-found',
+    '/admin resolves to 404 not-found after admin removal'
+  );
+  assert(
+    resolveAuthRouteFromLocation({ pathname: '/admin/users', search: '', hash: '' }) === 'not-found',
+    '/admin/users resolves to 404 not-found after admin removal'
   );
   assert(
     resolveAuthRouteFromLocation({ pathname: '/does-not-exist', search: '', hash: '' }) === 'not-found',
@@ -88,7 +92,6 @@ function runSeoTests() {
     'reset-password',
     'verify-email',
     'callback',
-    'admin',
     'not-found'
   ] as const;
 
