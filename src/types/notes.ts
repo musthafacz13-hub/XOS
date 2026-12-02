@@ -109,7 +109,7 @@ export function mapPlannerCategoryToExpenseCategory(
   const allowed =
     userExpenseCategories.length > 0
       ? userExpenseCategories
-      : ['Food & Dining', 'Housing', 'Utilities', 'Transport', 'Entertainment', 'Shopping', 'Health & Fitness', 'Education', 'Subscriptions', 'Other'];
+      : ['Food & Dining', 'Housing', 'Utilities', 'Transport', 'Entertainment', 'Shopping', 'Health & Fitness', 'Education', 'Subscriptions', 'Debt', 'Other'];
 
   const findAllowed = (candidates: string[]): string | null => {
     for (const candidate of candidates) {

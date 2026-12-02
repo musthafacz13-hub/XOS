@@ -34,6 +34,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
     'Health & Fitness',
     'Education',
     'Subscriptions',
+    'Debt',
     'Other'
   ],
   customIncomeSources: [

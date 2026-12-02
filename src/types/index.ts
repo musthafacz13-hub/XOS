@@ -113,6 +113,7 @@ export type ExpenseCategory =
   | 'Health & Fitness' 
   | 'Education' 
   | 'Subscriptions'
+  | 'Debt'
   | 'Other'
   | string;
 

@@ -791,6 +791,13 @@ const EXPENSE_CATEGORY_SYNONYMS: Array<{ patterns: RegExp[]; canonicalTargets: s
     canonicalTargets: ['Subscriptions']
   },
   {
+    patterns: [
+      /\b(debt|loan|borrowing|emi|credit payment|repay|repayment)\b/i,
+      /(കടം|ലോൺ)/
+    ],
+    canonicalTargets: ['Debt']
+  },
+  {
     patterns: [/\b(other|miscellaneous|misc)\b/i, /(മറ്റുള്ളവ)/],
     canonicalTargets: ['Other']
   }
