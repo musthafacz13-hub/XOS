@@ -334,12 +334,10 @@ function buildDefaultEntryCatalog(): EntryCatalog {
       'Shopping',
       'Health & Fitness',
       'Education',
-      'Debt & Bills',
       'Subscriptions',
       'Other'
     ],
     incomeSources: ['Salary', 'Freelance', 'Business', 'Gifts', 'Investments', 'Other'],
-    activeDebts: [],
     activeSavingsGoals: []
   };
 }
@@ -358,7 +356,6 @@ function buildVoiceEntrySystemInstructions(catalog: EntryCatalog): string {
     currency: catalog.currency,
     expenseCategories: catalog.expenseCategories,
     incomeSources: catalog.incomeSources,
-    activeDebts: catalog.activeDebts.slice(0, 20),
     activeSavingsGoals: catalog.activeSavingsGoals.slice(0, 20)
   });
 
@@ -373,24 +370,20 @@ ALLOWED ACTIONS (respond with ONE valid JSON object and NO extra prose outside J
 {"action":"read_only_query","reply":"<concise natural answer grounded in context>"}
 
 2) If the user asks to delete, edit, update, or reset existing records:
-{"action":"unsupported_mutation","reply":"<politely explain voice assistant only prepares new entries and guide them to edit/delete in the relevant XOS module>"}
+{"action":"unsupported_mutation","reply":"<politely explain voice assistant only prepares new entries and guide them to edit/delete in the relevant OVELIS module>"}
 
 3) If the user wants to record a NEW transaction, pick the exact matching intent and return:
 {"action":"transaction_proposal","confidence":0.95,"reply":"<short confirmation question in user's language>","transaction":{...}}
 Supported transaction shapes:
 - create_expense: {"intent":"create_expense","amount":150,"category":"<must be from expenseCategories>","title":"<short description>","date":"YYYY-MM-DD","paymentMethod":"Cash|Credit Card|Debit Card|Bank Transfer|Digital Wallet","notes":"optional"}
 - create_income: {"intent":"create_income","amount":5000,"source":"<must be from incomeSources>","title":"<short description>","date":"YYYY-MM-DD","notes":"optional"}
-- create_debt_receivable ("Money to Receive" - user gave/lent money): {"intent":"create_debt_receivable","direction":"receive","personName":"<name>","amount":1000,"date":"YYYY-MM-DD","dueDate":"optional YYYY-MM-DD","description":"optional"}
-- create_debt_payable ("Money to Pay" - user borrowed/owes money): {"intent":"create_debt_payable","direction":"pay","personName":"<name>","amount":2000,"date":"YYYY-MM-DD","dueDate":"optional YYYY-MM-DD","description":"optional"}
-- record_debt_repayment (repaying/collecting existing debt ONLY): {"intent":"record_debt_repayment","debtId":"<matching id from activeDebts if known>","personName":"<name>","direction":"pay|receive","amount":500,"date":"YYYY-MM-DD","paymentMethod":"Bank Transfer|Cash|Digital Wallet|Credit Card|Debit Card","notes":"optional"}
 - create_savings_transaction: {"intent":"create_savings_transaction","savingsGoalId":"<matching id from activeSavingsGoals if known>","savingsGoalName":"<goal name>","transactionType":"deposit|withdrawal","amount":1000,"date":"YYYY-MM-DD","note":"optional"}
 
-4) If amount is vague ("some money", "കുറച്ചു പണം"), <= 0, date is invalid, category/source/savings goal is unclear, multiple matching debts exist, or confidence < 0.7:
-{"action":"clarification_needed","reason":"ambiguous_amount|invalid_amount|invalid_date|unclear_category|unclear_source|unclear_person|multiple_debts|debt_not_found|unclear_savings_goal|low_confidence|missing_details","reply":"<concise clarification question in user's language>","transaction":{}}
+4) If amount is vague ("some money", "കുറച്ചു പണം"), <= 0, date is invalid, category/source/savings goal is unclear, or confidence < 0.7:
+{"action":"clarification_needed","reason":"ambiguous_amount|invalid_amount|invalid_date|unclear_category|unclear_source|unclear_savings_goal|low_confidence|missing_details","reply":"<concise clarification question in user's language>","transaction":{}}
 
 MALAYALAM / MANGLISH / ENGLISH RULES:
 - Dates: "ഇന്ന്"/"innu"/"today" -> ${catalog.todayIst}; "ഇന്നലെ"/"innale"/"yesterday" -> 1 day before ${catalog.todayIst}.
-- Debt direction MUST NEVER be swapped: "കടം കൊടുത്തു"/"കിട്ടാനുണ്ട്"/"lent"/"owes me" => create_debt_receivable; "കടം വാങ്ങി"/"കൊടുക്കാനുണ്ട്"/"തരാനുണ്ട്"/"borrowed"/"I owe" => create_debt_payable; "തിരിച്ചു കൊടുത്തു"/"തിരിച്ചു തന്നു"/"repaid"/"paid back" => record_debt_repayment.
 - NEVER invent categories or savingsGoalIds not in CATALOG.`;
 }
 
@@ -413,9 +406,7 @@ const COMPACTION_ARRAY_KEYS = [
   'recentTransactions',
   'recentEntries',
   'recentRecords',
-  'recentRepayments',
   'recentPayouts',
-  'debts',
   'items',
   'activeReserves',
   'byCategory',
@@ -1085,7 +1076,7 @@ ${geminiContextResult.json}`;
           }
         } else if (structured.action === 'clarification_needed') {
           actionType = 'clarification_needed';
-          // Check if candidate triggers deterministic disambiguation options (e.g., multiple matching debts or savings goals)
+          // Check if candidate triggers deterministic disambiguation options (e.g., multiple matching savings goals)
           if (structured.candidate && structured.candidate.intent) {
             const disambigAttempt = validateAndNormalizeProposal({
               candidate: structured.candidate,
@@ -1321,7 +1312,7 @@ export async function handleTranscribeRequest(
 
   const langHint =
     preferredLanguage === 'ml-IN'
-      ? 'The speaker is likely speaking Malayalam or Manglish (preserve Malayalam words in Malayalam script or Manglish, and keep English finance words like expense, income, debt, savings, salary as spoken; never translate into English or unrelated languages).'
+      ? 'The speaker is likely speaking Malayalam or Manglish (preserve Malayalam words in Malayalam script or Manglish, and keep English finance words like expense, income, savings, salary as spoken; never translate into English or unrelated languages).'
       : preferredLanguage === 'en-IN'
         ? 'The speaker is likely speaking Indian English (or Malayalam-English finance terms). Transcribe strictly in English/Malayalam; never output unrelated languages like Spanish or French.'
         : 'The speaker is speaking Malayalam, Manglish, or Indian English. Preserve spoken Malayalam/Manglish/English accurately; never output unrelated languages like Spanish or French.';

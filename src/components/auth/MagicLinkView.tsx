@@ -16,7 +16,7 @@ interface MagicLinkViewProps {
 }
 
 export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
-  const { loginWithMagicLink, isConfigured } = useAuth();
+  const { user, loginWithMagicLink, isConfigured } = useAuth();
 
   const [email, setEmail] = useState('');
   const [sentEmail, setSentEmail] = useState('');
@@ -46,7 +46,7 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
 
   const handleSendLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmittingRef.current || loading || cooldownSeconds > 0) return;
+    if (isSubmittingRef.current || loading || cooldownSeconds > 0 || user) return;
 
     setErrorMessage(null);
 
@@ -86,7 +86,27 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
       onBack={() => onNavigate('login')}
       backLabel="Back to Password Login"
     >
-      {sentSuccess ? (
+      {user ? (
+        <div className="space-y-4 text-center py-2">
+          <div className="w-12 h-12 rounded-2xl bg-[#f0fdf4] text-[#1f7a4c] flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h3 className="font-semibold text-base text-[#1d1d1f]">Already Signed In</h3>
+            <p className="text-xs text-[#6e6e73] leading-relaxed">
+              Your session is already active ({user.email || 'authenticated account'}). No new Magic Link is needed.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('welcome')}
+            className={`${ACCENT_BUTTON_CLASS} w-full min-h-[44px] text-sm font-semibold`}
+          >
+            <span>Continue to OVELIS</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      ) : sentSuccess ? (
         <div className="space-y-5 text-center py-2">
           <div className="w-12 h-12 rounded-2xl bg-[#f0fdf4] text-[#1f7a4c] flex items-center justify-center mx-auto">
             <CheckCircle2 className="w-6 h-6" />
@@ -200,20 +220,19 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
 
           {/* Free Plan Magic Link Notice */}
           <div className="text-[11px] text-[#6e6e73] leading-relaxed space-y-1 px-3.5 py-2.5 bg-[#f5f5f7] rounded-xl text-left">
-            <span className="font-semibold text-[#1d1d1f] block">Free Plan Notice</span>
-            <p>On the free plan, you can request up to 2 magic links per hour. This limit helps prevent abuse and maintain reliable service.</p>
-            <p>Please wait until your hourly limit resets before requesting another magic link.</p>
+            <span className="font-semibold text-[#1d1d1f] block">Free Plan Email Limit</span>
+            <p>Email sign-in is limited to 2 links per hour. Password and Google Sign-In never use this email quota and work immediately.</p>
           </div>
 
           <div className="pt-3 text-center text-xs text-[#6e6e73] border-t border-black/[0.06]">
-            <span>Prefer to use a password? </span>
+            <span>Prefer immediate access? </span>
             <button
               type="button"
               disabled={loading}
               onClick={() => onNavigate('login')}
               className="font-semibold text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer disabled:opacity-50"
             >
-              Sign In with Password
+              Sign In with Password or Google
             </button>
           </div>
         </form>

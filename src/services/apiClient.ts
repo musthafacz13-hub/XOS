@@ -24,6 +24,186 @@ class ApiOptimizationService {
   // Cooldown tracker for rate-limited endpoints (email, OTP, password recovery)
   private cooldowns = new Map<string, number>();
 
+  // Rolling 1-hour OTP/email dispatch history keyed by non-PII email hash
+  private otpDispatchMemory = new Map<string, { timestamps: number[]; serverBlockedUntil: number }>();
+
+  private static readonly OTP_STORAGE_KEY = 'ovelis:otp_rl:v1';
+  private static readonly OTP_WINDOW_MS = 60 * 60 * 1000; // 1 hour
+  private static readonly OTP_COOLDOWN_MS = 60 * 1000; // 60 seconds
+  private static readonly OTP_HOURLY_MAX = 2; // Supabase Free Plan 2 emails/hour limit
+
+  private hashOtpIdentifier(email: string): string {
+    const normalized = email.trim().toLowerCase();
+    let hash = 2166136261;
+    for (let i = 0; i < normalized.length; i++) {
+      hash ^= normalized.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return `h_${(hash >>> 0).toString(36)}`;
+  }
+
+  private readOtpStore(): Record<string, { timestamps: number[]; serverBlockedUntil: number }> {
+    const result: Record<string, { timestamps: number[]; serverBlockedUntil: number }> = {};
+    for (const [k, v] of this.otpDispatchMemory.entries()) {
+      result[k] = { timestamps: [...v.timestamps], serverBlockedUntil: v.serverBlockedUntil };
+    }
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return result;
+    }
+    try {
+      const raw = window.localStorage.getItem(ApiOptimizationService.OTP_STORAGE_KEY);
+      if (!raw) return result;
+      const parsed = JSON.parse(raw) as Record<string, { timestamps?: unknown; serverBlockedUntil?: unknown }>;
+      if (!parsed || typeof parsed !== 'object') return result;
+      for (const [k, entry] of Object.entries(parsed)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const timestamps = Array.isArray(entry.timestamps)
+          ? entry.timestamps.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+          : [];
+        const serverBlockedUntil =
+          typeof entry.serverBlockedUntil === 'number' && Number.isFinite(entry.serverBlockedUntil)
+            ? entry.serverBlockedUntil
+            : 0;
+        const existing = result[k];
+        if (existing) {
+          const merged = Array.from(new Set([...existing.timestamps, ...timestamps])).sort((a, b) => a - b);
+          result[k] = {
+            timestamps: merged,
+            serverBlockedUntil: Math.max(existing.serverBlockedUntil, serverBlockedUntil)
+          };
+        } else {
+          result[k] = { timestamps, serverBlockedUntil };
+        }
+      }
+    } catch {
+      // Ignore storage access errors in restricted/SSR contexts
+    }
+    return result;
+  }
+
+  private writeOtpStore(store: Record<string, { timestamps: number[]; serverBlockedUntil: number }>): void {
+    const now = Date.now();
+    const pruned: Record<string, { timestamps: number[]; serverBlockedUntil: number }> = {};
+    this.otpDispatchMemory.clear();
+
+    for (const [k, entry] of Object.entries(store)) {
+      const recent = entry.timestamps.filter((ts) => now - ts < ApiOptimizationService.OTP_WINDOW_MS);
+      const blocked = entry.serverBlockedUntil > now ? entry.serverBlockedUntil : 0;
+      if (recent.length > 0 || blocked > 0) {
+        pruned[k] = { timestamps: recent, serverBlockedUntil: blocked };
+        this.otpDispatchMemory.set(k, pruned[k]);
+      }
+    }
+
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return;
+    }
+    try {
+      if (Object.keys(pruned).length === 0) {
+        window.localStorage.removeItem(ApiOptimizationService.OTP_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(ApiOptimizationService.OTP_STORAGE_KEY, JSON.stringify(pruned));
+      }
+    } catch {
+      // Ignore storage quota / privacy mode failures
+    }
+  }
+
+  /**
+   * Checks both the 60s cooldown and the 2-email/hour Supabase Free Plan rolling cap
+   * using a non-PII FNV-1a hashed identifier and numeric timestamps only.
+   */
+  checkOtpRateLimit(
+    email: string,
+    action: 'magiclink' | 'resend',
+    now: number = Date.now()
+  ): {
+    allowed: boolean;
+    reason?: 'cooldown' | 'hourly_limit';
+    remainingMs: number;
+    remainingHourlyQuota: number;
+  } {
+    const cooldownRes = this.checkCooldown(
+      `auth:${action}:${email.trim().toLowerCase()}`,
+      ApiOptimizationService.OTP_COOLDOWN_MS,
+      now
+    );
+    const idHash = this.hashOtpIdentifier(email);
+    const store = this.readOtpStore();
+    const entry = store[idHash] || { timestamps: [], serverBlockedUntil: 0 };
+    const recent = entry.timestamps
+      .filter((ts) => now - ts < ApiOptimizationService.OTP_WINDOW_MS)
+      .sort((a, b) => a - b);
+
+    if (entry.serverBlockedUntil > now) {
+      return {
+        allowed: false,
+        reason: 'hourly_limit',
+        remainingMs: entry.serverBlockedUntil - now,
+        remainingHourlyQuota: 0
+      };
+    }
+
+    if (recent.length >= ApiOptimizationService.OTP_HOURLY_MAX) {
+      const oldestInWindow = recent[0];
+      const remainingMs = Math.max(1000, ApiOptimizationService.OTP_WINDOW_MS - (now - oldestInWindow));
+      return {
+        allowed: false,
+        reason: 'hourly_limit',
+        remainingMs,
+        remainingHourlyQuota: 0
+      };
+    }
+
+    if (!cooldownRes.allowed) {
+      return {
+        allowed: false,
+        reason: 'cooldown',
+        remainingMs: cooldownRes.remainingMs,
+        remainingHourlyQuota: Math.max(0, ApiOptimizationService.OTP_HOURLY_MAX - recent.length)
+      };
+    }
+
+    const latestTs = recent[recent.length - 1];
+    if (latestTs && now - latestTs < ApiOptimizationService.OTP_COOLDOWN_MS) {
+      return {
+        allowed: false,
+        reason: 'cooldown',
+        remainingMs: ApiOptimizationService.OTP_COOLDOWN_MS - (now - latestTs),
+        remainingHourlyQuota: Math.max(0, ApiOptimizationService.OTP_HOURLY_MAX - recent.length)
+      };
+    }
+
+    return {
+      allowed: true,
+      remainingMs: 0,
+      remainingHourlyQuota: Math.max(0, ApiOptimizationService.OTP_HOURLY_MAX - recent.length)
+    };
+  }
+
+  recordOtpRequest(email: string, action: 'magiclink' | 'resend', now: number = Date.now()): void {
+    this.cooldowns.set(`auth:${action}:${email.trim().toLowerCase()}`, now);
+    const idHash = this.hashOtpIdentifier(email);
+    const store = this.readOtpStore();
+    const existing = store[idHash] || { timestamps: [], serverBlockedUntil: 0 };
+    const recent = existing.timestamps.filter((ts) => now - ts < ApiOptimizationService.OTP_WINDOW_MS);
+    recent.push(now);
+    store[idHash] = { timestamps: recent, serverBlockedUntil: existing.serverBlockedUntil };
+    this.writeOtpStore(store);
+  }
+
+  recordOtpRateLimitHit(email: string, action: 'magiclink' | 'resend', blockMs: number = 15 * 60 * 1000, now: number = Date.now()): void {
+    this.cooldowns.set(`auth:${action}:${email.trim().toLowerCase()}`, now);
+    const idHash = this.hashOtpIdentifier(email);
+    const store = this.readOtpStore();
+    const existing = store[idHash] || { timestamps: [], serverBlockedUntil: 0 };
+    store[idHash] = {
+      timestamps: existing.timestamps.filter((ts) => now - ts < ApiOptimizationService.OTP_WINDOW_MS),
+      serverBlockedUntil: Math.max(existing.serverBlockedUntil, now + blockMs)
+    };
+    this.writeOtpStore(store);
+  }
+
   /**
    * Request Coalescing:
    * If an identical asynchronous operation is already running, return its existing promise
@@ -91,8 +271,11 @@ class ApiOptimizationService {
    * Prevents firing requests if a cooldown period is active.
    * Returns remaining cooldown in milliseconds (0 if allowed).
    */
-  checkCooldown(actionKey: string, cooldownDurationMs: number = 60000): { allowed: boolean; remainingMs: number } {
-    const now = Date.now();
+  checkCooldown(
+    actionKey: string,
+    cooldownDurationMs: number = 60000,
+    now: number = Date.now()
+  ): { allowed: boolean; remainingMs: number } {
     const lastExecuted = this.cooldowns.get(actionKey);
 
     if (lastExecuted && now - lastExecuted < cooldownDurationMs) {

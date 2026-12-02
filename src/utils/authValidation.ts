@@ -191,8 +191,19 @@ export function sanitizeAuthErrorMessage(err: unknown): string {
   if (lower.includes('identity_already_exists') || lower.includes('manual_linking')) {
     return 'Unable to complete Google sign-in with this account automatically. Please sign in with your existing method or link Google in account settings.';
   }
-  if (lower.includes('rate limit') || lower.includes('over_email_send_rate_limit') || lower.includes('over_request_rate_limit')) {
-    return 'Too many attempts. Please wait a moment before trying again.';
+  const status = typeof (err as { status?: unknown })?.status === 'number'
+    ? Number((err as { status: number }).status)
+    : 0;
+  if (
+    status === 429 ||
+    lower.includes('over_email_send_rate_limit') ||
+    lower.includes('email rate limit') ||
+    lower.includes('429')
+  ) {
+    return 'Email sending limit reached (2 emails/hour on the current plan). Please wait before requesting another email, or sign in with your Password or Google.';
+  }
+  if (lower.includes('rate limit') || lower.includes('over_request_rate_limit')) {
+    return 'Too many attempts. Please wait a moment before trying again, or sign in with your Password or Google.';
   }
 
   if (!msg || INTERNAL_ERROR_LEAK_PATTERN.test(msg) || msg.length > 220) {

@@ -319,11 +319,11 @@ const MIME_TO_EXT: Record<string, string> = {
 
 const WHISPER_PROMPTS: Record<'auto' | 'ml-IN' | 'en-IN', string> = {
   'ml-IN':
-    'Kerala Malayalam and Manglish personal finance question about expense, income, debt, savings, salary, attendance, goals, ചെലവ്, വരവ്, കടം, ശമ്പളം, പൈസ.',
+    'Kerala Malayalam and Manglish personal finance question about expense, income, savings, salary, attendance, goals, notes, ചെലവ്, വരവ്, ശമ്പളം, പൈസ.',
   'en-IN':
-    'Indian English personal finance question about expenses, income, debt, savings, salary, attendance, and financial goals.',
+    'Indian English personal finance question about expenses, income, savings, salary, attendance, notes, and financial goals.',
   auto:
-    'Malayalam, Manglish, or Indian English personal finance question: expense, income, debt, savings, salary, attendance, ചെലവ്, വരവ്, കടം, ശമ്പളം.'
+    'Malayalam, Manglish, or Indian English personal finance question: expense, income, savings, salary, attendance, notes, ചെലവ്, വരവ്, ശമ്പളം.'
 };
 
 const ALLOWED_AUTO_WHISPER_LANGUAGES = new Set([

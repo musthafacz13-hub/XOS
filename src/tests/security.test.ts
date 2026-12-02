@@ -85,10 +85,10 @@ function runSecurityTests() {
   );
   assert(
     sanitizeDatabaseErrorMessage(
-      { message: 'New amount (10) cannot be less than total repayments already recorded (50).' },
+      { message: 'Goal target amount cannot be negative.' },
       'Fallback'
-    ).includes('cannot be less than total repayments'),
-    'Preserves debt validation domain error'
+    ).includes('Goal target amount cannot be negative'),
+    'Preserves validation domain error'
   );
   assert(
     sanitizeDatabaseErrorMessage(

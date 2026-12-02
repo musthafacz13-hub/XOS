@@ -13,8 +13,6 @@ import {
   calculateAttendanceStats,
   calculateFinancialTotals,
   calculateMonthlySalarySummary,
-  calculateDebtSummary,
-  calculateSeparateDebtTotals,
   isSalaryConfigured,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
@@ -146,16 +144,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         currentMonthStr
       ),
     [data.attendance, data.salaryPayouts, data.settings.salaryConfig, currentMonthStr]
-  );
-
-  const debtSummary = useMemo(
-    () => calculateDebtSummary(data.debts, data.debtRepayments),
-    [data.debts, data.debtRepayments]
-  );
-
-  const { totalToPay } = useMemo(
-    () => calculateSeparateDebtTotals(data.debts, data.debtRepayments),
-    [data.debts, data.debtRepayments]
   );
 
   const activeGoalItems = useMemo(
@@ -362,12 +350,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <div className="p-5 flex flex-col justify-between gap-1.5">
-              <span className="text-xs font-medium text-[#6e6e73]">Money Owed to Me</span>
+              <span className="text-xs font-medium text-[#6e6e73]">Savings Reserves</span>
               <div className="text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#0071e3]">
-                {formatCurrency(debtSummary.outstandingReceivable, data.settings.currency)}
+                {formatCurrency(globalTotals.currentSavingsBalance, data.settings.currency)}
               </div>
               <span className="text-xs text-[#86868b] font-mono tabular-nums">
-                To pay: {formatCurrency(totalToPay, data.settings.currency)}
+                {activeSavingsGoals.length} active {activeSavingsGoals.length === 1 ? 'fund' : 'funds'} · {activeGoalItems.length} {activeGoalItems.length === 1 ? 'goal' : 'goals'}
               </span>
             </div>
           </div>

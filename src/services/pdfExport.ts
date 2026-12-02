@@ -4,8 +4,6 @@ import {
   UserSettings,
   Income,
   Expense,
-  Debt,
-  DebtRepayment,
   AttendanceRecord,
   SalaryPayout,
   SavingsGoal,
@@ -16,9 +14,6 @@ import {
 } from '../types';
 import { formatCurrency, formatDate, getTodayString } from '../utils/formatters';
 import {
-  calculateDebtOutstanding,
-  calculateDebtSummary,
-  calculateSeparateDebtTotals,
   calculatePeriodSalarySummary,
   isSalaryConfigured,
   resolveAttendanceDayType,
@@ -31,7 +26,6 @@ export interface PDFExportOptions {
   startDate?: string;
   endDate?: string;
   includeFinancial?: boolean;
-  includeDebt?: boolean;
   includeAttendance?: boolean;
   includeSalary?: boolean;
   includeSavings?: boolean;
@@ -42,8 +36,6 @@ export interface PDFExportData {
   settings: UserSettings;
   incomes: Income[];
   expenses: Expense[];
-  debts: Debt[];
-  debtRepayments: DebtRepayment[];
   attendance: AttendanceRecord[];
   salaryPayouts: SalaryPayout[];
   savingsGoals: SavingsGoal[];
@@ -111,7 +103,6 @@ export async function generateXOSReportPDF(
     startDate,
     endDate,
     includeFinancial = true,
-    includeDebt = true,
     includeAttendance = true,
     includeSalary = true,
     includeSavings = true,
@@ -147,9 +138,6 @@ export async function generateXOSReportPDF(
   const filteredAttendance = filterByDate
     ? data.attendance.filter(a => isDateInRange(a.date, startDate, endDate))
     : data.attendance;
-  const filteredDebts = filterByDate
-    ? data.debts.filter(d => isDateInRange(d.lent_date, startDate, endDate))
-    : data.debts;
   const filteredPayouts = filterByDate
     ? data.salaryPayouts.filter(p => isDateInRange(p.paidAt, startDate, endDate))
     : data.salaryPayouts;
@@ -158,12 +146,6 @@ export async function generateXOSReportPDF(
   const totalIncome = filteredIncomes.reduce((acc, i) => acc + (Number(i.amount) || 0), 0);
   const totalExpenses = filteredExpenses.reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
   const netCashFlow = totalIncome - totalExpenses;
-
-  const debtSummary = calculateDebtSummary(filteredDebts, data.debtRepayments);
-  const debtDirectionTotals = calculateSeparateDebtTotals(filteredDebts, data.debtRepayments);
-  const outstandingReceivable = debtSummary.outstandingReceivable;
-  const totalToPay = debtDirectionTotals.totalToPay;
-  const totalRepaid = debtSummary.totalRepaid;
 
   const resolvedGoals = resolveGoalsWithSavings(data.goals, data.savingsGoals);
   const archivedSavingsIds = new Set(
@@ -367,14 +349,9 @@ export async function generateXOSReportPDF(
       { label: 'NET CASH FLOW', value: `${netSign}${formatPdfCurrency(netCashFlow, currencyCode)}` }
     ],
     [
-      { label: 'MONEY LENT (RECEIVABLE)', value: formatPdfCurrency(outstandingReceivable, currencyCode) },
-      { label: 'MONEY TO PAY', value: formatPdfCurrency(totalToPay, currencyCode) },
-      { label: 'DEBT RECOVERED', value: formatPdfCurrency(totalRepaid, currencyCode) }
-    ],
-    [
       { label: 'TOTAL SAVINGS SAVED', value: formatPdfCurrency(totalSavings, currencyCode) },
       { label: 'ACTIVE GOALS', value: `${resolvedGoals.length} active` },
-      { label: 'NET POSITION', value: formatPdfCurrency(netCashFlow + totalSavings + outstandingReceivable - totalToPay, currencyCode) }
+      { label: 'NET POSITION', value: formatPdfCurrency(netCashFlow + totalSavings, currencyCode) }
     ]
   ];
 
@@ -506,64 +483,7 @@ export async function generateXOSReportPDF(
   }
 
   // ==========================================
-  // SECTION 3: DEBT MANAGEMENT LEDGER
-  // ==========================================
-  if (includeDebt) {
-    renderedAnySection = true;
-    drawSectionHeader('Debt Management Ledger', `${filteredDebts.length} records`);
-
-    const debtRows: any[][] = filteredDebts.length > 0
-      ? filteredDebts.map(d => {
-          const remaining = calculateDebtOutstanding(d, data.debtRepayments);
-          const repaid = Math.max(0, (Number(d.original_amount) || 0) - remaining);
-          const statusLabel = d.status === 'paid'
-            ? 'Paid'
-            : d.status === 'partially_paid'
-            ? 'Partially Paid'
-            : 'Outstanding';
-
-          const directionLabel = d.direction === 'pay' ? '[To Pay]' : 'To Receive';
-          const descText = d.description || d.notes || '-';
-
-          return [
-            sanitizePdfText(formatDate(d.lent_date, dateFormat)),
-            sanitizePdfText(d.person_name),
-            directionLabel,
-            sanitizePdfText(descText),
-            formatPdfCurrency(d.original_amount, currencyCode),
-            formatPdfCurrency(repaid, currencyCode),
-            formatPdfCurrency(remaining, currencyCode),
-            d.due_date ? sanitizePdfText(formatDate(d.due_date, dateFormat)) : 'None',
-            statusLabel
-          ];
-        })
-      : [[{
-          content: 'No debt records logged.',
-          colSpan: 9,
-          styles: { textColor: COLOR_SECONDARY, fontStyle: 'italic' }
-        }]];
-
-    renderStatementTable({
-      head: ['Date', 'Person', 'Type', 'Description', 'Original', 'Repaid', 'Balance', 'Due Date', 'Status'],
-      body: debtRows,
-      fontSize: 7.2,
-      cellPaddingX: 1.4,
-      columnStyles: {
-        0: { cellWidth: 18, halign: 'left' },
-        1: { cellWidth: 22, halign: 'left' },
-        2: { cellWidth: 18, halign: 'left' },
-        3: { cellWidth: 24, halign: 'left' },
-        4: { cellWidth: 20, halign: 'right' },
-        5: { cellWidth: 18, halign: 'right' },
-        6: { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
-        7: { cellWidth: 18, halign: 'left' },
-        8: { cellWidth: 20, halign: 'left' }
-      }
-    });
-  }
-
-  // ==========================================
-  // SECTION 4: WORK ATTENDANCE
+  // SECTION 3: WORK ATTENDANCE
   // ==========================================
   if (includeAttendance) {
     renderedAnySection = true;

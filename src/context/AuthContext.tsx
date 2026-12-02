@@ -360,12 +360,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
     }
+
+    // Active-session guard: NEVER send OTP/Magic Link emails if the user already has a valid session
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.user) {
+        return {
+          error: 'You already have an active signed-in session. No email link is needed—return to your workspace or /admin.'
+        };
+      }
+    } catch {
+      // Fall through if session check fails transiently
+    }
+
     const cleanEmail = normalizeAuthEmail(email);
-    
-    // Client-side rate-limit protection: prevent firing requests within 60s cooldown
-    const { allowed, remainingMs } = apiOptimization.checkCooldown(`auth:magiclink:${cleanEmail}`, 60000);
-    if (!allowed) {
-      const waitSec = Math.ceil(remainingMs / 1000);
+
+    // Client-side rate-limit protection: 60s cooldown + 2 emails/hour rolling cap
+    const rateCheck = apiOptimization.checkOtpRateLimit(cleanEmail, 'magiclink');
+    if (!rateCheck.allowed) {
+      if (rateCheck.reason === 'hourly_limit') {
+        const waitMin = Math.max(1, Math.ceil(rateCheck.remainingMs / 60000));
+        return {
+          error: `Email link limit reached (max 2 per hour). Please wait ~${waitMin} minute${waitMin > 1 ? 's' : ''} or sign in with your Password or Google.`
+        };
+      }
+      const waitSec = Math.ceil(rateCheck.remainingMs / 1000);
       return { error: `Too many requests. Please wait ${waitSec} second${waitSec > 1 ? 's' : ''} before requesting another magic link.` };
     }
 
@@ -382,6 +401,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (error) {
           const lower = error.message.toLowerCase();
+          const status = typeof (error as { status?: unknown }).status === 'number'
+            ? Number((error as { status: number }).status)
+            : 0;
+          if (
+            status === 429 ||
+            lower.includes('over_email_send_rate_limit') ||
+            lower.includes('rate limit')
+          ) {
+            apiOptimization.recordOtpRateLimitHit(cleanEmail, 'magiclink');
+            return { error: sanitizeAuthErrorMessage(error) };
+          }
           if (
             lower.includes('signups not allowed') ||
             lower.includes('signups are disabled') ||
@@ -390,14 +420,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             lower.includes('not found') ||
             lower.includes('signup requires')
           ) {
-            apiOptimization.recordAction(`auth:magiclink:${cleanEmail}`);
+            apiOptimization.recordOtpRequest(cleanEmail, 'magiclink');
             return { error: null }; // Anti-enumeration: return success for unknown emails
           }
           return { error: sanitizeAuthErrorMessage(error) };
         }
 
-        // Record cooldown timestamp only upon successful dispatch
-        apiOptimization.recordAction(`auth:magiclink:${cleanEmail}`);
+        // Record dispatch timestamp only upon successful dispatch
+        apiOptimization.recordOtpRequest(cleanEmail, 'magiclink');
         return { error: null };
       } catch (err) {
         return { error: sanitizeAuthErrorMessage(err) || 'Failed to send magic link.' };
@@ -411,10 +441,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).'
       };
     }
+
+    // Active-session guard: NEVER resend verification OTP if a session is already authenticated
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.user) {
+        return {
+          error: 'Your account is already signed in. No verification email is needed.'
+        };
+      }
+    } catch {
+      // Fall through if session check fails transiently
+    }
+
     const cleanEmail = normalizeAuthEmail(email);
-    const { allowed, remainingMs } = apiOptimization.checkCooldown(`auth:resend:${cleanEmail}`, 60000);
-    if (!allowed) {
-      const waitSec = Math.ceil(remainingMs / 1000);
+    const rateCheck = apiOptimization.checkOtpRateLimit(cleanEmail, 'resend');
+    if (!rateCheck.allowed) {
+      if (rateCheck.reason === 'hourly_limit') {
+        const waitMin = Math.max(1, Math.ceil(rateCheck.remainingMs / 60000));
+        return {
+          error: `Email link limit reached (max 2 per hour). Please wait ~${waitMin} minute${waitMin > 1 ? 's' : ''} or sign in with your Password or Google.`
+        };
+      }
+      const waitSec = Math.ceil(rateCheck.remainingMs / 1000);
       return { error: `Too many requests. Please wait ${waitSec} second${waitSec > 1 ? 's' : ''} before resending.` };
     }
 
@@ -430,13 +479,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         if (error) {
           const lower = error.message.toLowerCase();
+          const status = typeof (error as { status?: unknown }).status === 'number'
+            ? Number((error as { status: number }).status)
+            : 0;
+          if (
+            status === 429 ||
+            lower.includes('over_email_send_rate_limit') ||
+            lower.includes('rate limit')
+          ) {
+            apiOptimization.recordOtpRateLimitHit(cleanEmail, 'resend');
+            return { error: sanitizeAuthErrorMessage(error) };
+          }
           if (lower.includes('user not found') || lower.includes('already confirmed') || lower.includes('email_confirmed')) {
-            apiOptimization.recordAction(`auth:resend:${cleanEmail}`);
+            apiOptimization.recordOtpRequest(cleanEmail, 'resend');
             return { error: null };
           }
           return { error: sanitizeAuthErrorMessage(error) };
         }
-        apiOptimization.recordAction(`auth:resend:${cleanEmail}`);
+        apiOptimization.recordOtpRequest(cleanEmail, 'resend');
         return { error: null };
       } catch (err) {
         return { error: sanitizeAuthErrorMessage(err) || 'Failed to resend verification email.' };

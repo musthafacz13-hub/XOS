@@ -447,7 +447,7 @@ async function runChatHistoryTests() {
 
   const sanitizedMeta = sanitizeMessageMetadata({
     langHint: 'ml',
-    modules: ['expenses', 'debts'],
+    modules: ['expenses', 'savings'],
     actionType: 'read_only_query',
     accessToken: 'secret-jwt',
     apiKey: 'secret-key'

@@ -20,13 +20,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { configureNotesClientForTests, notesService } from '../services/notesService';
 import {
+  calculateNotesPlannerSummary,
   filterAndSortNotes,
   formatNoteBudget,
+  formatNotePlannedPeriod,
   parseOptionalEstimatedAmount,
   parseOptionalTargetDate,
   validateNoteInput
 } from '../utils/noteValidation';
-import { NOTE_TYPE_OPTIONS, Note } from '../types/notes';
+import {
+  mapPlannerCategoryToExpenseCategory,
+  NOTE_CATEGORY_OPTIONS,
+  NOTE_TYPE_OPTIONS,
+  Note
+} from '../types/notes';
+import { configureRepositoryBackendForTests, repository } from '../services/repository';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -52,14 +60,22 @@ interface SimNoteRow {
   title: string;
   content: string;
   note_type: string;
+  category: string | null;
   estimated_amount: number | null;
   target_date: string | null;
+  planned_year: number | null;
+  planned_month: number | null;
+  status: string;
+  linked_expense_id: string | null;
+  converted_at: string | null;
+  migrated_from_debt_id: string | null;
   additional_details: string | null;
   created_at: string;
   updated_at: string;
 }
 
 const VALID_TYPES = new Set(['general', 'purchase_plan', 'personal_plan', 'shopping_list', 'reminder', 'other']);
+const VALID_STATUSES = new Set(['pending', 'completed', 'archived']);
 
 /**
  * Stateful PostgreSQL + RLS simulator matching supabase/migrations/20261125_notes_module.sql
@@ -126,30 +142,52 @@ function createNotesRlsSupabaseSimulator() {
           return { data: null, error: { message: 'new row violates row-level security policy for table "notes"' } };
         }
         const title = String(p.title ?? '').trim();
-        const content = String(p.content ?? '');
+        const content = typeof p.content === 'string' ? p.content : '';
         const noteType = String(p.note_type ?? 'general');
+        const status = String(p.status ?? 'pending');
         if (!title || title.length > 200) {
           return { data: null, error: { message: 'check constraint violation on title' } };
         }
-        if (!content.trim() || content.length > 20000) {
+        if (content.length > 20000) {
           return { data: null, error: { message: 'check constraint violation on content' } };
         }
         if (!VALID_TYPES.has(noteType)) {
           return { data: null, error: { message: 'check constraint violation on note_type' } };
+        }
+        if (!VALID_STATUSES.has(status)) {
+          return { data: null, error: { message: 'check constraint violation on status' } };
         }
         const est = p.estimated_amount === undefined ? null : (p.estimated_amount as number | null);
         if (est !== null && (typeof est !== 'number' || !Number.isFinite(est) || est < 0)) {
           return { data: null, error: { message: 'check constraint violation on estimated_amount' } };
         }
         const now = nextIso();
+        const targetDate = p.target_date ? String(p.target_date) : null;
+        const refDate = targetDate || now.slice(0, 10);
+        const plannedYear =
+          p.planned_year !== undefined && p.planned_year !== null
+            ? Number(p.planned_year)
+            : Number(refDate.slice(0, 4));
+        const plannedMonth =
+          p.planned_month !== undefined && p.planned_month !== null
+            ? Number(p.planned_month)
+            : Number(refDate.slice(5, 7));
+
         const row: SimNoteRow = {
           id: nextId(),
           user_id: activeUserId,
           title,
           content,
           note_type: noteType,
+          category: p.category ? String(p.category) : null,
           estimated_amount: est,
-          target_date: p.target_date ? String(p.target_date) : null,
+          target_date: targetDate,
+          planned_year: plannedYear,
+          planned_month: plannedMonth,
+          status,
+          linked_expense_id: p.linked_expense_id ? String(p.linked_expense_id) : null,
+          converted_at: p.converted_at ? String(p.converted_at) : null,
+          migrated_from_debt_id: p.migrated_from_debt_id ? String(p.migrated_from_debt_id) : null,
           additional_details: p.additional_details ? String(p.additional_details) : null,
           created_at: now,
           updated_at: now
@@ -173,14 +211,22 @@ function createNotesRlsSupabaseSimulator() {
             row.title = t;
           }
           if ('content' in p) {
-            const c = String(p.content ?? '');
-            if (!c.trim() || c.length > 20000) return { data: null, error: { message: 'check constraint violation on content' } };
+            const c = typeof p.content === 'string' ? p.content : '';
+            if (c.length > 20000) return { data: null, error: { message: 'check constraint violation on content' } };
             row.content = c;
           }
           if ('note_type' in p) {
             const nt = String(p.note_type ?? '');
             if (!VALID_TYPES.has(nt)) return { data: null, error: { message: 'check constraint violation on note_type' } };
             row.note_type = nt;
+          }
+          if ('status' in p) {
+            const st = String(p.status ?? '');
+            if (!VALID_STATUSES.has(st)) return { data: null, error: { message: 'check constraint violation on status' } };
+            row.status = st;
+          }
+          if ('category' in p) {
+            row.category = p.category ? String(p.category) : null;
           }
           if ('estimated_amount' in p) {
             const est = p.estimated_amount as number | null;
@@ -191,6 +237,18 @@ function createNotesRlsSupabaseSimulator() {
           }
           if ('target_date' in p) {
             row.target_date = p.target_date ? String(p.target_date) : null;
+          }
+          if ('planned_year' in p) {
+            row.planned_year = p.planned_year === null || p.planned_year === undefined ? null : Number(p.planned_year);
+          }
+          if ('planned_month' in p) {
+            row.planned_month = p.planned_month === null || p.planned_month === undefined ? null : Number(p.planned_month);
+          }
+          if ('linked_expense_id' in p) {
+            row.linked_expense_id = p.linked_expense_id ? String(p.linked_expense_id) : null;
+          }
+          if ('converted_at' in p) {
+            row.converted_at = p.converted_at ? String(p.converted_at) : null;
           }
           if ('additional_details' in p) {
             row.additional_details = p.additional_details ? String(p.additional_details) : null;
@@ -224,7 +282,7 @@ function createNotesRlsSupabaseSimulator() {
     }
 
     interface SimQueryBuilder {
-      select: () => SimQueryBuilder;
+      select: (cols?: string) => SimQueryBuilder;
       insert: (row: Record<string, unknown>) => SimQueryBuilder;
       update: (row: Record<string, unknown>) => SimQueryBuilder;
       delete: () => SimQueryBuilder;
@@ -333,7 +391,32 @@ async function runNotesTests() {
   assert(blankDate.ok && blankDate.value === null, 'Blank target date parses to NULL');
 
   assert(!validateNoteInput({ title: '   ', content: 'Hello' }).ok, 'Rejects blank title');
-  assert(!validateNoteInput({ title: 'Title', content: '   ' }).ok, 'Rejects blank content');
+  const titleOnlyValidation = validateNoteInput({
+    title: 'Quick Electricity Plan',
+    content: '   ',
+    category: 'Electricity Bill',
+    targetDateInput: '2026-12-18'
+  });
+  assert(
+    titleOnlyValidation.ok &&
+      titleOnlyValidation.payload.content === '' &&
+      titleOnlyValidation.payload.category === 'Electricity Bill' &&
+      titleOnlyValidation.payload.plannedYear === 2026 &&
+      titleOnlyValidation.payload.plannedMonth === 12,
+    'Allows optional blank content and auto-populates plannedYear/plannedMonth from targetDate'
+  );
+  const manualPeriodValidation = validateNoteInput({
+    title: 'Manual Override Period',
+    targetDateInput: '2026-12-18',
+    plannedYearInput: 2027,
+    plannedMonthInput: 2
+  });
+  assert(
+    manualPeriodValidation.ok &&
+      manualPeriodValidation.payload.plannedYear === 2027 &&
+      manualPeriodValidation.payload.plannedMonth === 2,
+    'Preserves explicit manual plannedYear/plannedMonth override over targetDate'
+  );
   assert(
     !validateNoteInput({ title: 'Test', content: 'Body', estimatedAmountInput: '-250' }).ok,
     'Rejects negative estimated budget in full note validation'
@@ -541,9 +624,208 @@ async function runNotesTests() {
   }
 
   // =========================================================================
-  // TEST 12: Migration SQL, Navigation Wiring & Mobile Responsiveness Checks
+  // TEST 12: Planner Periods, Status Updates, Explicit Conversion & Summary
   // =========================================================================
-  console.log('Test 12: SQL migration RLS, zero localStorage, navigation & mobile checks...');
+  console.log('Test 12: Planner categories, period filters, status transitions & explicit conversion...');
+
+  assert(NOTE_CATEGORY_OPTIONS.length === 12, 'Provides 12 personal financial planner categories');
+  assert(
+    mapPlannerCategoryToExpenseCategory('Electricity Bill', ['Utilities', 'Shopping', 'Other']) === 'Utilities' &&
+      mapPlannerCategoryToExpenseCategory('Rent', ['Housing', 'Other']) === 'Housing',
+    'Maps planner note categories cleanly to Expense categories'
+  );
+
+  const sim2 = createNotesRlsSupabaseSimulator();
+  configureNotesClientForTests(sim2.client as never, true);
+  sim2.setActiveUser('user-planner');
+
+  try {
+    const noteThisMonth = await notesService.createNote({
+      title: 'Electricity Bill',
+      category: 'Electricity Bill',
+      estimatedAmountInput: '1850',
+      targetDateInput: '2026-12-10',
+      plannedYearInput: 2026,
+      plannedMonthInput: 12,
+      status: 'pending'
+    });
+    assert(noteThisMonth.content === '', 'Creates title-only planner note without requiring content');
+    assert(formatNotePlannedPeriod(noteThisMonth) === 'Dec 2026', 'Formats planned period string cleanly');
+
+    const noteNextMonth = await notesService.createNote({
+      title: 'Upcoming Rent',
+      category: 'Rent',
+      estimatedAmountInput: '15000',
+      plannedYearInput: 2027,
+      plannedMonthInput: 1,
+      status: 'pending'
+    });
+    const notePastMonth = await notesService.createNote({
+      title: 'Past Internet Bill',
+      category: 'Internet Bill',
+      estimatedAmountInput: '999',
+      plannedYearInput: 2026,
+      plannedMonthInput: 10,
+      status: 'completed'
+    });
+    const noteArchived = await notesService.createNote({
+      title: 'Archived Idea',
+      category: 'Shopping',
+      estimatedAmountInput: '5000',
+      plannedYearInput: 2027,
+      plannedMonthInput: 3,
+      status: 'archived'
+    });
+
+    const allPlannerNotes = await notesService.listNotes();
+    const refDec2026 = new Date('2026-12-02T06:00:00Z');
+    assert(
+      filterAndSortNotes(allPlannerNotes, { periodScope: 'this_month', referenceDate: refDec2026 }).length === 1 &&
+        filterAndSortNotes(allPlannerNotes, { periodScope: 'next_month', referenceDate: refDec2026 }).length === 1 &&
+        filterAndSortNotes(allPlannerNotes, { periodScope: 'this_year', referenceDate: refDec2026 }).length === 2 &&
+        filterAndSortNotes(allPlannerNotes, { periodScope: 'past_months', referenceDate: refDec2026 }).length === 1 &&
+        filterAndSortNotes(allPlannerNotes, { periodScope: 'future_months', referenceDate: refDec2026 }).length === 2 &&
+        filterAndSortNotes(allPlannerNotes, { selectedYear: 2027, selectedMonth: 1, referenceDate: refDec2026 })[0].id === noteNextMonth.id &&
+        filterAndSortNotes(allPlannerNotes, {
+          periodScope: 'custom_dates',
+          customStartDate: '2026-12-01',
+          customEndDate: '2026-12-31',
+          referenceDate: refDec2026
+        }).length === 1,
+      'Supports All, This Month, Next Month, This Year, Past Months, Future Months, Month/Year & Custom Date filters'
+    );
+
+    const summary = calculateNotesPlannerSummary(allPlannerNotes);
+    assert(
+      summary.totalCount === 4 &&
+        summary.pendingCount === 2 &&
+        summary.completedCount === 1 &&
+        summary.archivedCount === 1 &&
+        summary.plannedTotal === 17849 &&
+        summary.pendingTotal === 16850,
+      'calculateNotesPlannerSummary excludes archived from plannedTotal and sums pending items accurately'
+    );
+
+    const statusUpdated = await notesService.updateNoteStatus(noteThisMonth.id, 'completed', noteThisMonth.updatedAt);
+    assert(statusUpdated.status === 'completed', 'updateNoteStatus persists status transition');
+
+    // Explicit Note -> Expense conversion via repository.addExpense({ ..., sourceNoteId }) + markNoteConvertedToExpense
+    const expenseRows: Array<Record<string, unknown>> = [];
+    const expMockClient = {
+      auth: {
+        async getSession() {
+          return { data: { session: { user: { id: 'user-planner', email: 'planner@test.local' } } }, error: null };
+        }
+      },
+      from(table: string) {
+        let op: 'select' | 'insert' | 'update' | 'delete' = 'select';
+        let payload: Record<string, unknown> = {};
+        const filters: Array<{ col: string; val: unknown }> = [];
+        const b: Record<string, unknown> = {
+          select: () => b,
+          insert: (p: Record<string, unknown>) => { op = 'insert'; payload = p; return b; },
+          update: (p: Record<string, unknown>) => { op = 'update'; payload = p; return b; },
+          delete: () => { op = 'delete'; return b; },
+          eq: (c: string, v: unknown) => { filters.push({ col: c, val: v }); return b; },
+          order: () => b,
+          single: async () => {
+            if (table === 'expenses' && op === 'insert') {
+              if (expenseRows.some(r => r.source_note_id === payload.source_note_id)) {
+                return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "idx_expenses_source_note_unique"' } };
+              }
+              const row = { id: 'exp-converted-1', ...payload, created_at: '2026-12-10T10:00:00Z' };
+              expenseRows.push(row);
+              return { data: row, error: null };
+            }
+            if (table === 'expenses' && op === 'update') {
+              const id = filters.find(f => f.col === 'id')?.val;
+              const idx = expenseRows.findIndex(r => r.id === id);
+              if (idx === -1) return { data: null, error: { message: 'Not found' } };
+              expenseRows[idx] = { ...expenseRows[idx], ...payload };
+              return { data: expenseRows[idx], error: null };
+            }
+            return { data: null, error: null };
+          },
+          then: (res: (v: { data: unknown; error: unknown }) => unknown) => {
+            if (table === 'expenses' && op === 'delete') {
+              const id = filters.find(f => f.col === 'id')?.val;
+              const idx = expenseRows.findIndex(r => r.id === id);
+              if (idx !== -1) {
+                const [removed] = expenseRows.splice(idx, 1);
+                return Promise.resolve({ data: [{ id: removed.id }], error: null }).then(res);
+              }
+            }
+            return Promise.resolve({ data: [], error: null }).then(res);
+          }
+        };
+        return b;
+      }
+    };
+
+    repository.clearUserData();
+    repository.setActiveUserId('user-planner');
+    configureRepositoryBackendForTests(expMockClient as never, true);
+
+    const savedExpense = await repository.addExpense({
+      title: noteThisMonth.title,
+      amount: 1890,
+      category: 'Utilities',
+      date: '2026-12-10',
+      paymentMethod: 'Bank Transfer',
+      sourceNoteId: noteThisMonth.id
+    });
+    assert(savedExpense.sourceNoteId === noteThisMonth.id, 'Converted expense carries sourceNoteId');
+
+    const linkedNote = await notesService.markNoteConvertedToExpense(
+      noteThisMonth.id,
+      savedExpense.id,
+      'completed',
+      statusUpdated.updatedAt
+    );
+    assert(
+      linkedNote.linkedExpenseId === savedExpense.id &&
+        Boolean(linkedNote.convertedAt) &&
+        linkedNote.status === 'completed',
+      'markNoteConvertedToExpense links saved expense ID and marks note completed'
+    );
+
+    // Duplicate conversion attempt rejected by partial unique constraint
+    let duplicateBlocked = false;
+    try {
+      await repository.addExpense({
+        title: noteThisMonth.title,
+        amount: 1890,
+        category: 'Utilities',
+        date: '2026-12-10',
+        paymentMethod: 'Bank Transfer',
+        sourceNoteId: noteThisMonth.id
+      });
+    } catch {
+      duplicateBlocked = true;
+    }
+    assert(duplicateBlocked && expenseRows.length === 1, 'Duplicate Note -> Expense conversion blocked cleanly');
+
+    // Converted expense remains editable & deletable
+    await repository.updateExpense(savedExpense.id, { amount: 1925 });
+    assert(
+      repository.getExpenses().find(e => e.id === savedExpense.id)?.amount === 1925,
+      'Converted expense remains freely editable'
+    );
+    await repository.deleteExpense(savedExpense.id);
+    assert(expenseRows.length === 0, 'Converted expense remains freely deletable');
+
+    // Keep test variables explicitly validated
+    assert(Boolean(notePastMonth.id) && Boolean(noteArchived.id), 'Planner test fixtures valid');
+  } finally {
+    configureNotesClientForTests(null, null);
+    configureRepositoryBackendForTests(null, null);
+    repository.clearUserData();
+  }
+
+  // =========================================================================
+  // TEST 13: SQL Migrations, Navigation Wiring & Mobile Responsiveness Checks
+  // =========================================================================
+  console.log('Test 13: SQL migrations, explicit conversion modal, zero storage & mobile checks...');
 
   const migrationSql = fs.readFileSync(path.join(rootDir, 'supabase/migrations/20261125_notes_module.sql'), 'utf8');
   for (const requiredSql of [
@@ -565,7 +847,39 @@ async function runNotesTests() {
   }
   assert(!/SECURITY DEFINER/i.test(migrationSql), 'Notes trigger avoids unnecessary SECURITY DEFINER');
 
-  const notesFiles = [
+  const upgradeSql = fs.readFileSync(
+    path.join(rootDir, 'supabase/migrations/20261202_remove_debt_upgrade_notes_planner.sql'),
+    'utf8'
+  );
+  for (const requiredUpgradeSql of [
+    'ADD COLUMN IF NOT EXISTS category TEXT NULL',
+    'ADD COLUMN IF NOT EXISTS planned_year INTEGER NULL',
+    'ADD COLUMN IF NOT EXISTS planned_month INTEGER NULL',
+    "ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'",
+    'ADD COLUMN IF NOT EXISTS linked_expense_id UUID NULL',
+    'ADD COLUMN IF NOT EXISTS converted_at TIMESTAMPTZ NULL',
+    'ADD COLUMN IF NOT EXISTS migrated_from_debt_id UUID NULL',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_source_note_unique',
+    'INSERT INTO public.notes',
+    'ALTER TABLE public.expenses DROP COLUMN IF EXISTS debt_repayment_id;',
+    'DROP TABLE IF EXISTS public.debt_repayments;',
+    'DROP TABLE IF EXISTS public.debts;'
+  ]) {
+    assert(upgradeSql.includes(requiredUpgradeSql), `Upgrade migration SQL includes ${requiredUpgradeSql}`);
+  }
+  const detachPos = upgradeSql.indexOf('ALTER TABLE public.expenses DROP COLUMN IF EXISTS debt_repayment_id;');
+  const dropRepayPos = upgradeSql.indexOf('DROP TABLE IF EXISTS public.debt_repayments;');
+  const dropDebtsPos = upgradeSql.indexOf('DROP TABLE IF EXISTS public.debts;');
+  assert(
+    detachPos > 0 && dropRepayPos > detachPos && dropDebtsPos > dropRepayPos,
+    'Upgrade migration safely detaches expenses.debt_repayment_id BEFORE dropping debt_repayments and debts'
+  );
+  assert(
+    !/INSERT\s+INTO\s+public\.(expenses|incomes)/i.test(upgradeSql),
+    'Upgrade migration never auto-creates expenses or incomes from migrated debts'
+  );
+
+  const nonLedgerNotesFiles = [
     'src/types/notes.ts',
     'src/utils/noteValidation.ts',
     'src/services/notesService.ts',
@@ -577,7 +891,7 @@ async function runNotesTests() {
     'src/components/notes/NotesView.tsx'
   ];
 
-  for (const rel of notesFiles) {
+  for (const rel of nonLedgerNotesFiles) {
     const src = fs.readFileSync(path.join(rootDir, rel), 'utf8');
     assert(!/\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b/.test(src), `Zero browser storage in ${rel}`);
     assert(!/service_role|SUPABASE_SERVICE_ROLE/i.test(src), `Zero service_role in ${rel}`);
@@ -587,6 +901,21 @@ async function runNotesTests() {
       `Notes file ${rel} never creates automatic financial transactions`
     );
   }
+
+  const convertModalSrc = fs.readFileSync(path.join(rootDir, 'src/components/notes/NoteToExpenseModal.tsx'), 'utf8');
+  assert(
+    !/\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b/.test(convertModalSrc) &&
+      !/service_role|SUPABASE_SERVICE_ROLE/i.test(convertModalSrc) &&
+      !convertModalSrc.includes('dangerouslySetInnerHTML') &&
+      convertModalSrc.includes('repository.addExpense') &&
+      convertModalSrc.includes('sourceNoteId: note.id') &&
+      convertModalSrc.includes('markNoteConvertedToExpense') &&
+      convertModalSrc.includes('alreadyConvertedExpense') &&
+      convertModalSrc.includes('Keep Note as Completed') &&
+      convertModalSrc.includes('Archive Note') &&
+      convertModalSrc.includes('Delete Note'),
+    'NoteToExpenseModal safely performs explicit conversion with duplicate blocking and Keep/Archive/Delete choice'
+  );
 
   // Verify navigation wiring & mobile responsiveness
   const sidebarSrc = fs.readFileSync(path.join(rootDir, 'src/components/layout/Sidebar.tsx'), 'utf8');
@@ -601,11 +930,11 @@ async function runNotesTests() {
   );
 
   const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
-  assert(appSrc.includes("activeTab === 'notes'") && appSrc.includes('<NotesView />'), 'App.tsx routes to NotesView');
+  assert(appSrc.includes("activeTab === 'notes'") && appSrc.includes('<NotesView'), 'App.tsx routes to NotesView');
 
   const notesViewSrc = fs.readFileSync(path.join(rootDir, 'src/components/notes/NotesView.tsx'), 'utf8');
   assert(
-    notesViewSrc.includes('All Notes') && notesViewSrc.includes('mobileReaderOpen') && notesViewSrc.includes('text-base md:text-sm'),
+    notesViewSrc.includes('Financial Planner') && notesViewSrc.includes('mobileReaderOpen') && notesViewSrc.includes('text-base md:text-sm'),
     'NotesView provides responsive mobile reader drill-down and non-zooming mobile inputs'
   );
 
@@ -619,7 +948,7 @@ async function runNotesTests() {
 
   assert(NOTE_TYPE_OPTIONS.length === 6, 'Supports all 6 required NoteType options');
 
-  console.log('ALL XOS NOTES MODULE TESTS PASSED SUCCESSFULLY!');
+  console.log('ALL OVELIS NOTES & FINANCIAL PLANNER TESTS PASSED SUCCESSFULLY!');
 }
 
 runNotesTests().catch((err) => {

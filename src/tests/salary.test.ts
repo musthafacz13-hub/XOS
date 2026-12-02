@@ -8,7 +8,7 @@
  * 5. Legacy / pre-migration attendance record compatibility (missing dayType, Leave status)
  * 6. Dashboard, Salary Management & Report calculation consistency + unconfigured state
  * 7. Future attendance date blocking & IST boundary matrix
- * 8. Savings, Debt, and In-Memory repository integrity guards
+ * 8. Savings, Converted-Note Expenses, and In-Memory repository integrity guards
  */
 
 import {
@@ -19,8 +19,6 @@ import {
   calculatePeriodSalarySummary,
   calculateEstimatedSalary,
   calculateFinancialTotals,
-  calculateDebtSummary,
-  calculateSeparateDebtTotals,
   calculateMonthlyExpenseTotal,
   isSalaryConfigured,
   resolveAttendanceDayType,
@@ -289,9 +287,9 @@ async function runTests() {
   console.log('✓ Test 5 passed.');
 
   // ==========================================
-  // TEST 6: Savings, Debt, & In-Memory Isolation Guards
+  // TEST 6: Savings, Converted-Note Expenses, & In-Memory Isolation Guards
   // ==========================================
-  console.log('Test 6: Savings, Debt, & In-Memory repository integrity guards...');
+  console.log('Test 6: Savings, Converted-Note Expenses, & In-Memory repository integrity guards...');
   repository.clearAllData();
 
   const status = repository.getBackendStatus();
@@ -316,46 +314,30 @@ async function runTests() {
   }
   assert(overWithdrawalBlocked, 'Repository blocks savings withdrawal exceeding balance');
 
-  const recDebt1 = await repository.addDebt({
-    person_name: 'Sam',
-    original_amount: 1200,
-    lent_date: '2026-06-01',
-    direction: 'receive'
-  });
-  const payDebt1 = await repository.addDebt({
-    person_name: 'Vikram',
-    original_amount: 1500,
-    lent_date: '2026-06-03',
-    direction: 'pay'
-  });
-  let overRepayBlocked = false;
-  try {
-    await repository.addDebtRepayment({
-      debt_id: recDebt1.id,
-      amount: 1500,
-      repayment_date: '2026-06-04'
-    });
-  } catch {
-    overRepayBlocked = true;
-  }
-  assert(overRepayBlocked, 'Repository blocks repayment exceeding remaining debt balance');
-
-  await repository.addDebtRepayment({
-    debt_id: payDebt1.id,
+  const convertedExp = await repository.addExpense({
+    title: 'Planned Desk Purchase',
     amount: 500,
-    repayment_date: '2026-06-04'
+    category: 'Shopping',
+    date: '2026-06-04',
+    paymentMethod: 'Bank Transfer',
+    sourceNoteId: 'note-planner-1'
   });
-  const debtTotals = calculateSeparateDebtTotals(repository.getDebts(), repository.getDebtRepayments());
-  assertClose(debtTotals.totalToReceive, 1200, 'Receive total matches');
-  assertClose(debtTotals.totalToPay, 1000, 'Pay total uses remaining balance');
-
-  const recSummary = calculateDebtSummary(repository.getDebts(), repository.getDebtRepayments());
-  assertClose(recSummary.outstandingReceivable, 1200, 'calculateDebtSummary excludes payable debts');
-
   assertClose(
     calculateMonthlyExpenseTotal(repository.getExpenses(), '2026-06'),
     500,
-    'Money to Pay repayment syncs expense to monthly total'
+    'Converted-note expense adds cleanly to monthly expense total'
+  );
+  await repository.updateExpense(convertedExp.id, { amount: 650 });
+  assertClose(
+    calculateMonthlyExpenseTotal(repository.getExpenses(), '2026-06'),
+    650,
+    'Converted-note expense remains freely editable'
+  );
+  await repository.deleteExpense(convertedExp.id);
+  assertClose(
+    calculateMonthlyExpenseTotal(repository.getExpenses(), '2026-06'),
+    0,
+    'Converted-note expense remains freely deletable'
   );
 
   const finTotals = calculateFinancialTotals(

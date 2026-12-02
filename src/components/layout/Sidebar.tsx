@@ -17,7 +17,6 @@ export type ActiveTab =
   | 'goals'
   | 'expenses'
   | 'income'
-  | 'debt'
   | 'attendance'
   | 'salary'
   | 'savings'
@@ -47,7 +46,6 @@ export const NAV_ITEMS: NavItemConfig[] = [
   { id: 'notes', label: 'Notes', iconName: 'notes', category: 'core' },
   { id: 'expenses', label: 'Expenses', iconName: 'expenses', category: 'finance' },
   { id: 'income', label: 'Income', iconName: 'income', category: 'finance' },
-  { id: 'debt', label: 'Debt Management', iconName: 'debt', category: 'finance' },
   { id: 'salary', label: 'Salary Management', iconName: 'salary', category: 'finance' },
   { id: 'attendance', label: 'Work Attendance', iconName: 'attendance', category: 'work' },
   { id: 'reports', label: 'Reports & Analytics', iconName: 'reports', category: 'work' },

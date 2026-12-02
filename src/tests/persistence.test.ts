@@ -6,7 +6,7 @@
  *  2. Failed updates across tables reject cleanly & preserve original state
  *  3. Failed deletes (DB errors and 0 affected rows) reject cleanly & retain records
  *  4. RPC salary payouts (xos_record_salary_payout & xos_delete_salary_payout), duplicate guard, & replace
- *  5. Receivables over-repayment guard & DB trigger remaining_amount + status reconciliation ('outstanding' | 'partially_paid' | 'paid')
+ *  5. Note-converted expenses (source_note_id) persistence, edit/delete freedom, & duplicate prevention
  *  6. Savings over-withdrawal guard, trigger current_balance read/delete reconciliation, & initial deposit rollback
  *  7. Partial failure resilience in fetchAllUserData preserving valid state + recording errors
  *  8. User switching & stale response discard (User A in-flight discarded after User B enters)
@@ -33,11 +33,7 @@ import {
   toDbGoalPriority,
   fromDbGoalPriority,
   toDbRecurrenceFrequency,
-  fromDbRecurrenceFrequency,
-  serializeDebtDescription,
-  deserializeDebtDescription,
-  serializeExpenseRepaymentNotes,
-  deserializeExpenseRepaymentNotes
+  fromDbRecurrenceFrequency
 } from '../services/repository';
 import { apiOptimization } from '../services/apiClient';
 import {
@@ -56,9 +52,7 @@ import {
   calculateUnifiedGoalTotals,
   calculateGoalStats,
   calculateFinancialTotals,
-  calculateMonthlyExpenseTotal,
-  calculateDebtSummary,
-  calculateSeparateDebtTotals
+  calculateMonthlyExpenseTotal
 } from '../utils/calculations';
 
 function assert(condition: boolean, message: string) {
@@ -197,7 +191,6 @@ async function runPersistenceTests() {
         USER_A,
         {
           expenses: () => ({ data: null, error: { message: 'RLS denied insert on expenses' } }),
-          debts: () => ({ data: null, error: { message: 'RLS denied insert on debts' } }),
           savings_goals: () => ({ data: null, error: { message: 'DB timeout on savings_goals' } }),
           attendance_records: () => ({ data: null, error: { message: 'Constraint violation on attendance' } }),
           goals: () => ({ data: null, error: { message: 'Insert rejected on goals' } })
@@ -211,7 +204,6 @@ async function runPersistenceTests() {
 
       const cases: Array<() => Promise<any>> = [
         () => repository.addExpense({ title: 'Coffee', amount: 150, category: 'Food', date: '2026-05-01', paymentMethod: 'Cash' }),
-        () => repository.addDebt({ person_name: 'Sam', original_amount: 1000, lent_date: '2026-05-01' }),
         () => repository.addSavingsGoal({ name: 'Trip', targetAmount: 50000, initialDeposit: 0, initialDepositDate: '2026-05-01' }),
         () => repository.upsertAttendanceRecord({ date: '2026-05-01', status: 'Present', calculatedHours: 8 }),
         () => repository.addGoal({ title: 'Save', description: '', category: 'Financial', targetAmount: 5000, priority: 'High' })
@@ -228,7 +220,6 @@ async function runPersistenceTests() {
       }
 
       assert(repository.getExpenses().length === 0, 'Expenses state must remain empty after failed insert');
-      assert(repository.getDebts().length === 0, 'Debts state must remain empty after failed insert');
       assert(repository.getSavingsGoals().length === 0, 'Savings goals state must remain empty after failed insert');
       assert(repository.getAttendance().length === 0, 'Attendance state must remain empty after failed insert');
       assert(repository.getGoals().length === 0, 'Goals state must remain empty after failed insert');
@@ -520,72 +511,77 @@ async function runPersistenceTests() {
     console.log('✓ Test 4 passed.');
 
     // =========================================================================
-    // TEST 5: Receivables Over-Repayment & DB Trigger Reconciliation
+    // TEST 5: Converted Note Expense (source_note_id) & Edit/Delete Freedom
     // =========================================================================
-    console.log('Test 5: Receivables lent_date, over-repayment guard & trigger status reconciliation...');
+    console.log('Test 5: Converted Note Expense persistence, duplicate blocking & free edit/delete...');
     {
-      let debtRow: any = {
-        id: UUID_1,
-        person_name: 'Vikram',
-        original_amount: 1000,
-        remaining_amount: 1000,
-        lent_date: '2026-05-01',
-        status: 'outstanding',
-        created_at: '2026-05-01T00:00:00Z',
-        updated_at: '2026-05-01T00:00:00Z'
-      };
-
-      const debtClient = createMockSupabase(USER_A, {
-        debts: (ctx) => {
+      const dbExps: any[] = [];
+      const noteExpClient = createMockSupabase(USER_A, {
+        expenses: (ctx) => {
           if (ctx.op === 'insert') {
-            assert('lent_date' in ctx.payload && !('transaction_date' in ctx.payload), 'debts insert MUST write lent_date');
-            assert(!('type' in ctx.payload), 'debts insert MUST NOT write unsupported type column');
-            assert(!('remaining_amount' in ctx.payload) && !('status' in ctx.payload), 'debts insert lets DB triggers initialize remaining_amount/status');
-            return { data: debtRow, error: null };
+            if (ctx.payload.source_note_id && dbExps.some(e => e.source_note_id === ctx.payload.source_note_id)) {
+              return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "idx_expenses_source_note_unique"' } };
+            }
+            const row = { id: UUID_1, ...ctx.payload, created_at: '2026-05-01T00:00:00Z' };
+            dbExps.push(row);
+            return { data: row, error: null };
           }
           if (ctx.op === 'update') {
-            assert(!('remaining_amount' in ctx.payload) && !('status' in ctx.payload) && !('type' in ctx.payload), 'debts update MUST NOT write trigger/unsupported columns');
-          }
-          return { data: debtRow, error: null };
-        },
-        debt_repayments: (ctx) => {
-          if (ctx.op === 'insert') {
-            // Simulate PostgreSQL trigger updating remaining_amount + status
-            debtRow = { ...debtRow, remaining_amount: 600, status: 'partially_paid' };
-            return {
-              data: { id: UUID_2, debt_id: UUID_1, amount: ctx.payload.amount, repayment_date: ctx.payload.repayment_date, notes: '', created_at: '2026-05-02T00:00:00Z' },
-              error: null
-            };
+            const idFilter = ctx.filters.find(f => f.col === 'id')?.val;
+            const idx = dbExps.findIndex(e => e.id === idFilter);
+            if (idx >= 0) {
+              dbExps[idx] = { ...dbExps[idx], ...ctx.payload };
+              return { data: dbExps[idx], error: null };
+            }
+            return { data: null, error: null };
           }
           if (ctx.op === 'delete') {
-            debtRow = { ...debtRow, remaining_amount: 1000, status: 'outstanding' };
-            return { data: [{ id: UUID_2 }], error: null };
+            const idFilter = ctx.filters.find(f => f.col === 'id')?.val;
+            const idx = dbExps.findIndex(e => e.id === idFilter);
+            if (idx >= 0) {
+              const [removed] = dbExps.splice(idx, 1);
+              return { data: [{ id: removed.id }], error: null };
+            }
+            return { data: [], error: null };
           }
-          return { data: [], error: null };
+          return { data: [...dbExps], error: null };
         }
       });
 
       repository.clearUserData();
       repository.setActiveUserId(USER_A);
-      configureRepositoryBackendForTests(debtClient, true);
+      configureRepositoryBackendForTests(noteExpClient, true);
 
-      await repository.addDebt({ person_name: 'Vikram', original_amount: 1000, lent_date: '2026-05-01' });
+      const added = await repository.addExpense({
+        title: 'Laptop Upgrade',
+        amount: 45000,
+        category: 'Shopping',
+        date: '2026-05-01',
+        paymentMethod: 'Bank Transfer',
+        sourceNoteId: UUID_2
+      });
+      assert(added.sourceNoteId === UUID_2, 'Converted expense persists sourceNoteId');
 
-      let overRepayRejected = false;
+      let dupRejected = false;
       try {
-        await repository.addDebtRepayment({ debt_id: UUID_1, amount: 1500, repayment_date: '2026-05-02' });
+        await repository.addExpense({
+          title: 'Laptop Upgrade Duplicate',
+          amount: 45000,
+          category: 'Shopping',
+          date: '2026-05-01',
+          paymentMethod: 'Bank Transfer',
+          sourceNoteId: UUID_2
+        });
       } catch {
-        overRepayRejected = true;
+        dupRejected = true;
       }
-      assert(overRepayRejected, 'Over-repayment must be rejected');
+      assert(dupRejected, 'Duplicate conversion for same sourceNoteId is rejected');
 
-      await repository.addDebtRepayment({ debt_id: UUID_1, amount: 400, repayment_date: '2026-05-02' });
-      assert(repository.getDebts()[0].status === 'partially_paid', 'Debt status reconciled to partially_paid');
-      assert(repository.getDebts()[0].remaining_amount === 600, 'Debt remaining_amount reconciled to 600');
+      await repository.updateExpense(added.id, { amount: 46500 });
+      assert(repository.getExpenses()[0].amount === 46500, 'Converted expense can be edited freely');
 
-      await repository.deleteDebtRepayment(UUID_2);
-      assert(repository.getDebts()[0].status === 'outstanding', 'Debt status reconciled back to outstanding after repayment deletion');
-      assert(repository.getDebts()[0].remaining_amount === 1000, 'Debt remaining_amount reconciled back to 1000');
+      await repository.deleteExpense(added.id);
+      assert(repository.getExpenses().length === 0, 'Converted expense can be deleted freely');
     }
     console.log('✓ Test 5 passed.');
 
@@ -791,8 +787,6 @@ async function runPersistenceTests() {
       assert(repository.getExpenses().length === 0, 'expenses cleared');
       assert(repository.getIncomes().length === 0, 'incomes cleared');
       assert(repository.getAttendance().length === 0, 'attendance cleared');
-      assert(repository.getDebts().length === 0, 'debts cleared');
-      assert(repository.getDebtRepayments().length === 0, 'debtRepayments cleared');
       assert(repository.getSavingsGoals().length === 0, 'savingsGoals cleared');
       assert(repository.getSavingsTransactions().length === 0, 'savingsTransactions cleared');
       assert(repository.getSalaryPayouts().length === 0, 'salaryPayouts cleared');
@@ -1703,63 +1697,19 @@ async function runPersistenceTests() {
     }
     console.log('✓ Test 21 passed.');
 
-    // Test 22: Debt Direction Serialization & Deserialization Edge Cases
-    {
-      // 1. [Pay] Rent -> direction pay, description Rent
-      const r1 = deserializeDebtDescription('[Pay] Rent');
-      assert(r1.direction === 'pay' && r1.description === 'Rent', '[Pay] Rent parsed correctly');
-
-      // 2. [pAy] Rent -> direction pay, description Rent
-      const r2 = deserializeDebtDescription('[pAy] Rent');
-      assert(r2.direction === 'pay' && r2.description === 'Rent', '[pAy] Rent parsed correctly');
-
-      // 3. [ReCeIvE] Dinner -> direction receive, description Dinner
-      const r3 = deserializeDebtDescription('[ReCeIvE] Dinner');
-      assert(r3.direction === 'receive' && r3.description === 'Dinner', '[ReCeIvE] Dinner parsed correctly');
-
-      // 4. [PAY] [RECEIVE] Rent -> clean description Rent (first recognized direction wins)
-      const r4 = deserializeDebtDescription('[PAY] [RECEIVE] Rent');
-      assert(r4.direction === 'pay' && r4.description === 'Rent', 'Multiple consecutive prefixes parsed correctly');
-
-      // 5. Bought item [PAY] store -> preserve entire description
-      const r5 = deserializeDebtDescription('Bought item [PAY] store');
-      assert(r5.direction === 'receive' && r5.description === 'Bought item [PAY] store', 'Middle prefix-like text preserved');
-
-      // 6. Empty description -> correct canonical prefix
-      const s1 = serializeDebtDescription('pay', '');
-      assert(s1 === '[PAY]', 'Empty description serializes to canonical [PAY]');
-      const s2 = serializeDebtDescription('receive', undefined);
-      assert(s2 === '[RECEIVE]', 'Undefined description serializes to canonical [RECEIVE]');
-
-      // 7. Direction change -> exactly one prefix matching new direction
-      const updated = serializeDebtDescription('pay', '[RECEIVE] Rent');
-      assert(updated === '[PAY] Rent', 'Direction change produces exactly one correct prefix');
-
-      // 8. Description-only edit -> direction remains unchanged
-      const descEdit = serializeDebtDescription('pay', 'New Rent Desc');
-      assert(descEdit === '[PAY] New Rent Desc', 'Description-only edit preserves direction');
-
-      // 9. Other-field edit -> direction and description remain unchanged
-      const otherEdit = serializeDebtDescription('pay', '[PAY] Rent');
-      assert(otherEdit === '[PAY] Rent', 'Other-field edit preserves direction and description');
-    }
-    console.log('✓ Test 22 passed.');
-
     // =========================================================================
-    // TEST 23: Full Account Data Reset via xos_reset_user_data() RPC
+    // TEST 23: Complete Reset User Data via xos_reset_user_data RPC
     // =========================================================================
-    console.log('Test 23: Full account data reset via xos_reset_user_data() RPC...');
+    console.log('Test 23: Reset User Data RPC failure, coalescing & cache invalidation...');
     {
       let rpcCallCount = 0;
       let tableDeleteCount = 0;
-      let rpcMode: 'error' | 'null' | 'false' | 'obj_false' | 'empty_obj' | 'status_error' | 'status_ok' | 'obj_true' | 'bool_true' = 'obj_true';
       let isResetOnBackend = false;
+      let rpcMode: 'error' | 'false' | 'obj_false' | 'empty_obj' | 'status_error' | 'obj_true' | 'bool_true' | 'status_ok' | 'null' = 'obj_true';
 
       const dbState = {
         expenses: [{ id: UUID_1, title: 'Old Expense', amount: 100, category: 'Food', expense_date: '2026-05-01', payment_method: 'Cash', is_recurring: false, created_at: '2026-05-01' }],
         incomes: [{ id: UUID_2, title: 'Old Income', amount: 5000, source: 'Salary', income_date: '2026-05-01', created_at: '2026-05-01' }],
-        debts: [{ id: UUID_3, person_name: 'Bob', original_amount: 400, remaining_amount: 400, lent_date: '2026-05-01', description: '[RECEIVE] Lunch', status: 'outstanding', created_at: '2026-05-01' }],
-        debt_repayments: [{ id: UUID_4, debt_id: UUID_3, amount: 100, repayment_date: '2026-05-02', created_at: '2026-05-02' }],
         attendance_records: [{ id: UUID_1, attendance_date: '2026-05-01', status: 'present', break_minutes: 0, hours_worked: 8, extra_hours: 0, calculated_salary: 500 }],
         savings_goals: [{ id: UUID_2, name: 'Car', target_amount: 10000, current_balance: 500, created_at: '2026-05-01' }],
         savings_transactions: [{ id: UUID_3, savings_goal_id: UUID_2, amount: 500, transaction_type: 'deposit', transaction_date: '2026-05-01', created_at: '2026-05-01' }],
@@ -1776,8 +1726,6 @@ async function runPersistenceTests() {
           {
             expenses: (ctx) => { if (ctx.op === 'delete') tableDeleteCount++; return { data: isResetOnBackend ? [] : dbState.expenses, error: null }; },
             incomes: (ctx) => { if (ctx.op === 'delete') tableDeleteCount++; return { data: isResetOnBackend ? [] : dbState.incomes, error: null }; },
-            debts: (ctx) => { if (ctx.op === 'delete') tableDeleteCount++; return { data: isResetOnBackend ? [] : dbState.debts, error: null }; },
-            debt_repayments: (ctx) => { if (ctx.op === 'delete') tableDeleteCount++; return { data: isResetOnBackend ? [] : dbState.debt_repayments, error: null }; },
             attendance_records: (ctx) => { if (ctx.op === 'delete') tableDeleteCount++; return { data: isResetOnBackend ? [] : dbState.attendance_records, error: null }; },
             savings_goals: (ctx) => { if (ctx.op === 'delete') tableDeleteCount++; return { data: isResetOnBackend ? [] : dbState.savings_goals, error: null }; },
             savings_transactions: (ctx) => { if (ctx.op === 'delete') tableDeleteCount++; return { data: isResetOnBackend ? [] : dbState.savings_transactions, error: null }; },
@@ -1886,8 +1834,6 @@ async function runPersistenceTests() {
       assert(repository.getExpenses().length === 0, 'Expenses cleared');
       assert(repository.getIncomes().length === 0, 'Incomes cleared');
       assert(repository.getAttendance().length === 0, 'Attendance cleared');
-      assert(repository.getDebts().length === 0, 'Debts cleared');
-      assert(repository.getDebtRepayments().length === 0, 'Debt repayments cleared');
       assert(repository.getGoals().length === 0, 'Goals cleared');
       assert(repository.getSavingsGoals().length === 0, 'Savings goals cleared');
       assert(repository.getSavingsTransactions().length === 0, 'Savings transactions cleared');
@@ -1917,12 +1863,10 @@ async function runPersistenceTests() {
     console.log('✓ Test 23 passed.');
 
     // =========================================================================
-    // TEST 24: Consecutive Debt Creation (3rd+ Record), Independent Abort Lifecycle & AbortError Reconciliation
+    // TEST 24: Independent Abort Lifecycle & Optimized Fetch Concurrency
     // =========================================================================
-    console.log('Test 24: Consecutive debt creation (1st..4th), independent fetch AbortControllers, and AbortError handling...');
+    console.log('Test 24: Independent fetch AbortControllers and timeout handling...');
     {
-      // A) Verify createOptimizedFetch uses independent AbortControllers, respects writeTimeoutMs > readTimeoutMs,
-      //    and does not let one caller's abort signal cancel another coalesced GET request.
       const originalFetch = globalThis.fetch;
       const seenSignals: AbortSignal[] = [];
       try {
@@ -1950,9 +1894,8 @@ async function runPersistenceTests() {
 
         const optimizedFetch = apiOptimization.createOptimizedFetch(25, 300);
 
-        // 4 consecutive POST writes taking 60ms (> 25ms read timeout, < 300ms write timeout) must all succeed
         for (let i = 0; i < 4; i++) {
-          const res = await optimizedFetch('https://example.supabase.co/rest/v1/debts', {
+          const res = await optimizedFetch('https://example.supabase.co/rest/v1/expenses', {
             method: 'POST',
             headers: { Authorization: 'Bearer tok-1' },
             body: JSON.stringify({ n: i + 1 })
@@ -1964,13 +1907,12 @@ async function runPersistenceTests() {
         assert(new Set(seenSignals).size === 4, 'All 4 POST requests used distinct AbortController instances');
         assert(seenSignals.every(sig => !sig.aborted), 'Completed POST requests did not leave aborted signals');
 
-        // Caller-aborted GET must NOT abort an un-signaled coalesced GET to the same URL
         const callerAC = new AbortController();
-        const coalescedGet = optimizedFetch('https://example.supabase.co/rest/v1/debts?select=*', {
+        const coalescedGet = optimizedFetch('https://example.supabase.co/rest/v1/expenses?select=*', {
           method: 'GET',
           headers: { Authorization: 'Bearer tok-1' }
         });
-        const signaledGet = optimizedFetch('https://example.supabase.co/rest/v1/debts?select=*', {
+        const signaledGet = optimizedFetch('https://example.supabase.co/rest/v1/expenses?select=*', {
           method: 'GET',
           headers: { Authorization: 'Bearer tok-1' },
           signal: callerAC.signal
@@ -1987,11 +1929,10 @@ async function runPersistenceTests() {
         const sharedGetRes = await coalescedGet;
         assert(sharedGetRes.status === 200, 'Uncancelled GET succeeded independently');
 
-        // Exceeding writeTimeoutMs produces TimeoutError, not ambiguous AbortError
         const shortWriteFetch = apiOptimization.createOptimizedFetch(20, 30);
         let timedOutName = '';
         try {
-          await shortWriteFetch('https://example.supabase.co/rest/v1/debts', { method: 'POST' });
+          await shortWriteFetch('https://example.supabase.co/rest/v1/expenses', { method: 'POST' });
         } catch (err: any) {
           timedOutName = err?.name || '';
         }
@@ -1999,112 +1940,6 @@ async function runPersistenceTests() {
       } finally {
         globalThis.fetch = originalFetch;
       }
-
-      // B) Verify 1st, 2nd, 3rd, and 4th consecutive addDebt calls persist both [RECEIVE] and [PAY] directions,
-      //    and genuine AbortError neither retries blindly nor corrupts existing debts, while reconciling committed writes.
-      const dbDebts: any[] = [];
-      let insertCount = 0;
-      let nextDebtMode: 'success' | 'abort_uncommitted' | 'abort_committed' = 'success';
-
-      const debtCrudClient = createMockSupabase(USER_A, {
-        debts: (ctx) => {
-          if (ctx.op === 'insert') {
-            insertCount += 1;
-            if (nextDebtMode === 'abort_uncommitted') {
-              return { data: null, error: { message: 'AbortError: Fetch is aborted' } };
-            }
-            const row = {
-              id: `00000000-0000-4000-8000-00000000000${insertCount}`,
-              ...ctx.payload,
-              remaining_amount: ctx.payload.original_amount,
-              status: 'outstanding',
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString()
-            };
-            dbDebts.unshift(row);
-            if (nextDebtMode === 'abort_committed') {
-              return { data: null, error: { message: 'AbortError: Fetch is aborted' } };
-            }
-            return { data: row, error: null };
-          }
-          if (ctx.op === 'select') {
-            const nameFilter = ctx.filters.find(f => f.col === 'person_name')?.val;
-            const dateFilter = ctx.filters.find(f => f.col === 'lent_date')?.val;
-            const filtered = dbDebts.filter(
-              r => (!nameFilter || r.person_name === nameFilter) && (!dateFilter || r.lent_date === dateFilter)
-            );
-            return { data: filtered, error: null };
-          }
-          return { data: [], error: null };
-        }
-      });
-
-      repository.clearUserData();
-      repository.setActiveUserId(USER_A);
-      configureRepositoryBackendForTests(debtCrudClient, true);
-
-      // 1st debt (receive)
-      const d1 = await repository.addDebt({
-        person_name: 'Alice',
-        original_amount: 500,
-        lent_date: '2026-11-10',
-        direction: 'receive'
-      });
-      // 2nd debt (pay)
-      const d2 = await repository.addDebt({
-        person_name: 'Bob',
-        original_amount: 300,
-        lent_date: '2026-11-11',
-        direction: 'pay'
-      });
-      // 3rd debt (receive)
-      const d3 = await repository.addDebt({
-        person_name: 'Charlie',
-        original_amount: 750,
-        lent_date: '2026-11-12',
-        direction: 'receive'
-      });
-      // 4th debt (pay)
-      const d4 = await repository.addDebt({
-        person_name: 'Diana',
-        original_amount: 200,
-        lent_date: '2026-11-13',
-        direction: 'pay'
-      });
-
-      assert(repository.getDebts().length === 4, `All 4 consecutive debts persisted (got ${repository.getDebts().length})`);
-      assert(d1.direction === 'receive' && d2.direction === 'pay' && d3.direction === 'receive' && d4.direction === 'pay', 'Directions preserved across consecutive debts');
-
-      // Genuine AbortError where row did NOT reach DB: must NOT auto-retry insert and must surface DebtRequestAbortError
-      const insertsBeforeAbort = insertCount;
-      nextDebtMode = 'abort_uncommitted';
-      let caughtAbort: Error | null = null;
-      try {
-        await repository.addDebt({
-          person_name: 'Eve',
-          original_amount: 999,
-          lent_date: '2026-11-13',
-          direction: 'receive'
-        });
-      } catch (err) {
-        caughtAbort = err as Error;
-      }
-      assert(caughtAbort !== null && caughtAbort.name === 'DebtRequestAbortError', `Uncommitted AbortError throws DebtRequestAbortError (got ${caughtAbort?.name})`);
-      assert(insertCount === insertsBeforeAbort + 1, 'Aborted addDebt did NOT automatically retry INSERT');
-      assert(repository.getDebts().length === 4, 'Existing 4 debt records remained intact after aborted 5th attempt');
-
-      // AbortError where server DID commit before response arrived: reconciles via SELECT with zero duplicate insert
-      const insertsBeforeReconcile = insertCount;
-      nextDebtMode = 'abort_committed';
-      const d5 = await repository.addDebt({
-        person_name: 'Frank',
-        original_amount: 420,
-        lent_date: '2026-11-13',
-        direction: 'pay'
-      });
-      assert(insertCount === insertsBeforeReconcile + 1, 'Committed-but-aborted addDebt reconciled via SELECT without duplicate INSERT');
-      assert(d5.person_name === 'Frank' && d5.direction === 'pay', 'Reconciled debt preserves name and [PAY] direction');
-      assert(repository.getDebts().length === 5, 'Debt list updated cleanly to 5 records with zero duplicates');
     }
     console.log('✓ Test 24 passed.');
 
@@ -3030,40 +2865,14 @@ async function runPersistenceTests() {
     console.log('✓ Test 30 passed.');
 
     // ==========================================
-    // TEST 31: Audit Bug Fixes Regression (B-05, N-11, N-10, B-12, B-06, N-02, Reset Validation)
+    // TEST 31: Audit Bug Fixes Regression (N-10, B-12, B-06, N-02, Reset Validation)
     // ==========================================
-    console.log('Test 31: Verifying B-05, N-11, N-10, B-12, B-06, N-02 & reset validation regressions...');
+    console.log('Test 31: Verifying N-10, B-12, B-06, N-02 & reset validation regressions...');
     {
-      const uuidDebt = '77777777-7777-4777-8777-777777777777';
       const uuidPayout = '88888888-8888-4888-8888-888888888888';
       const uuidIncomeSynced = '99999999-9999-4999-8999-999999999999';
       const uuidAtt = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
-      const dbDebts: any[] = [
-        {
-          id: uuidDebt,
-          user_id: USER_A,
-          person_name: 'Jordan',
-          original_amount: 1000,
-          remaining_amount: 700,
-          lent_date: '2026-05-01',
-          due_date: '2026-06-01',
-          description: '[RECEIVE] Original memo',
-          status: 'partially_paid',
-          created_at: '2026-05-01T00:00:00Z'
-        }
-      ];
-      const dbDebtRepayments: any[] = [
-        {
-          id: 'rep_existing_1',
-          user_id: USER_A,
-          debt_id: uuidDebt,
-          amount: 300,
-          repayment_date: '2026-05-10',
-          payment_method: 'Bank Transfer',
-          created_at: '2026-05-10T00:00:00Z'
-        }
-      ];
       const dbPayouts: any[] = [
         {
           id: uuidPayout,
@@ -3107,22 +2916,12 @@ async function runPersistenceTests() {
         }
       ];
 
-      let lastDebtUpdatePayload: any = null;
       let lastAttendanceUpdatePayload: any = null;
       let resetRpcResponse: any = { status: 'unexpected_value' };
 
       const auditClient = createMockSupabase(
         USER_A,
         {
-          debts: (ctx) => {
-            if (ctx.op === 'update') {
-              lastDebtUpdatePayload = { ...ctx.payload };
-              dbDebts[0] = { ...dbDebts[0], ...ctx.payload };
-              return { data: dbDebts[0], error: null };
-            }
-            return { data: dbDebts, error: null };
-          },
-          debt_repayments: () => ({ data: dbDebtRepayments, error: null }),
           salary_payouts: () => ({ data: dbPayouts, error: null }),
           incomes: () => ({ data: dbIncomes, error: null }),
           salary_configs: () => ({
@@ -3165,27 +2964,6 @@ async function runPersistenceTests() {
       repository.setActiveUserId(USER_A);
       configureRepositoryBackendForTests(auditClient, true);
       await repository.fetchAllUserData(USER_A);
-
-      // B-05: Lowering original_amount below already repaid (300) must reject BEFORE DB update
-      let debtUnderRepaidRejected = false;
-      try {
-        await repository.updateDebt(uuidDebt, { original_amount: 200 });
-      } catch (err) {
-        debtUnderRepaidRejected = err instanceof Error && err.message.includes('cannot be less than total repayments');
-      }
-      assert(debtUnderRepaidRejected, 'B-05: updateDebt rejects original_amount < already repaid');
-
-      // B-05 & N-11: Raising original_amount to 1500 updates remaining_amount to 1200 & status='partially_paid', and clearing due_date & notes sends null/cleared
-      await repository.updateDebt(uuidDebt, {
-        original_amount: 1500,
-        due_date: '',
-        notes: ''
-      });
-      assert(lastDebtUpdatePayload?.remaining_amount === 1200, `B-05: updateDebt recomputes remaining_amount (expected 1200, got ${lastDebtUpdatePayload?.remaining_amount})`);
-      assert(lastDebtUpdatePayload?.status === 'partially_paid', 'B-05: updateDebt keeps partially_paid status when repaid > 0');
-      assert(lastDebtUpdatePayload?.due_date === null, 'N-11: clearing due_date sends null to Supabase');
-      const updatedDebtLocal = repository.getDebts().find(d => d.id === uuidDebt)!;
-      assert(updatedDebtLocal.due_date === undefined && !updatedDebtLocal.notes, 'N-11: cleared due_date & notes reflected in hydrated state');
 
       // N-10: Directly updating or deleting a payout-synced income must be rejected
       let syncUpdateBlocked = false;
@@ -3356,7 +3134,6 @@ async function runPersistenceTests() {
       await repository.fetchAllUserData(USER_A);
 
       assert(repository.getExpenses().length === 0 && repository.getIncomes().length === 0, 'New user has 0 transactions');
-      assert(repository.getDebts().length === 0 && repository.getDebtRepayments().length === 0, 'New user has 0 debts');
       assert(repository.getGoals().length === 0 && repository.getSavingsGoals().length === 0, 'New user has 0 goals/savings');
       assert(repository.getAttendance().length === 0 && repository.getSalaryPayouts().length === 0, 'New user has 0 attendance/payouts');
       const newSettings = repository.getSettings();
@@ -3400,88 +3177,65 @@ async function runPersistenceTests() {
     console.log('✓ Test 32 passed.');
 
     // ==========================================
-    // TEST 33: Debt Repayment -> Expense Sync (FK-based, Money to Pay vs Receive, Multi-Month, Hydration, Protection)
+    // TEST 33: Unlocked Expense Editing/Deletion, Historical Marker Stripping & Note-Converted Expense Preservation
     // ==========================================
-    console.log('Test 33: Money to Pay repayment-to-expense FK integration, multi-month totals, reload hydration & edit protection...');
+    console.log('Test 33: Historical marker cleanup, source_note_id persistence & unlocked expense edit/delete...');
     {
-      const dbDebts: any[] = [];
-      const dbRepayments: any[] = [];
-      const dbExpenses: any[] = [];
-      let debtSeq = 0;
-      let repSeq = 0;
+      const dbExpenses: any[] = [
+        {
+          id: 'exp_33_regular',
+          user_id: USER_A,
+          source_note_id: null,
+          title: 'Groceries',
+          amount: 500,
+          category: 'Food & Dining',
+          expense_date: '2026-10-05',
+          expense_time: '12:00:00',
+          payment_method: 'Credit Card',
+          notes: null,
+          is_recurring: false,
+          recurrence_frequency: null,
+          recurrence_end_date: null,
+          created_at: '2026-10-05T12:00:00Z'
+        },
+        {
+          id: 'exp_33_legacy',
+          user_id: USER_A,
+          source_note_id: null,
+          title: 'Historical Repayment — Legacy Loan',
+          amount: 750,
+          category: 'Other',
+          expense_date: '2026-08-20',
+          expense_time: '09:00:00',
+          payment_method: 'Cash',
+          notes: 'Legacy installment [xos-repayment:rep_legacy_33]',
+          is_recurring: false,
+          recurrence_frequency: null,
+          recurrence_end_date: null,
+          created_at: '2026-08-20T09:00:00Z'
+        }
+      ];
       let expSeq = 0;
 
-      const recomputeMockDebtRow = (debtId: string) => {
-        const dIdx = dbDebts.findIndex(d => d.id === debtId);
-        if (dIdx === -1) return;
-        const d = dbDebts[dIdx];
-        const totalRepaid = dbRepayments
-          .filter(r => r.debt_id === debtId)
-          .reduce((sum, r) => sum + Number(r.amount), 0);
-        const remaining = Math.max(0, Number((Number(d.original_amount) - totalRepaid).toFixed(2)));
-        const status = remaining <= 0.0001 ? 'paid' : totalRepaid > 0 ? 'partially_paid' : 'outstanding';
-        dbDebts[dIdx] = { ...d, remaining_amount: remaining, status };
-      };
-
-      const syncClient = createMockSupabase(USER_A, {
-        debts: (ctx) => {
-          const idFilter = ctx.filters.find(f => f.col === 'id')?.val;
-          if (ctx.op === 'insert') {
-            debtSeq += 1;
-            const row = {
-              id: `debt_33_${debtSeq}`,
-              ...ctx.payload,
-              remaining_amount: ctx.payload.original_amount,
-              status: 'outstanding',
-              created_at: '2026-10-01T10:00:00Z'
-            };
-            dbDebts.push(row);
-            return { data: row, error: null };
-          }
-          if (ctx.op === 'select') {
-            const rows = idFilter ? dbDebts.filter(d => d.id === idFilter) : [...dbDebts];
-            return { data: ctx.singleMode === 'none' ? rows : rows[0] || null, error: null };
-          }
-          return { data: [], error: null };
-        },
-        debt_repayments: (ctx) => {
-          if (ctx.op === 'insert') {
-            repSeq += 1;
-            const row = {
-              id: `rep_33_${repSeq}`,
-              ...ctx.payload,
-              created_at: '2026-10-15T10:00:00Z'
-            };
-            dbRepayments.push(row);
-            recomputeMockDebtRow(row.debt_id);
-            return { data: row, error: null };
-          }
-          if (ctx.op === 'select') {
-            return { data: [...dbRepayments], error: null };
-          }
-          return { data: [], error: null };
-        },
+      const expClient = createMockSupabase(USER_A, {
         expenses: (ctx) => {
           const idFilter = ctx.filters.find(f => f.col === 'id')?.val;
           if (ctx.op === 'insert') {
-            // Enforce UNIQUE + composite FK (debt_repayment_id, user_id) -> debt_repayments(id, user_id)
-            if (ctx.payload.debt_repayment_id) {
-              const parentRep = dbRepayments.find(
-                r => r.id === ctx.payload.debt_repayment_id && r.user_id === ctx.payload.user_id
-              );
-              if (!parentRep) {
-                return { data: null, error: { code: '23503', message: 'violates foreign key constraint "expenses_debt_repayment_user_fk"' } };
-              }
-              if (dbExpenses.some(e => e.debt_repayment_id === ctx.payload.debt_repayment_id)) {
-                return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "expenses_debt_repayment_id_key"' } };
-              }
+            if (
+              ctx.payload.source_note_id &&
+              dbExpenses.some(e => e.source_note_id === ctx.payload.source_note_id)
+            ) {
+              return {
+                data: null,
+                error: { code: '23505', message: 'duplicate key value violates unique constraint "idx_expenses_source_note_unique"' }
+              };
             }
             expSeq += 1;
             const row = {
-              id: `exp_33_${expSeq}`,
-              debt_repayment_id: null,
+              id: `exp_33_new_${expSeq}`,
+              source_note_id: null,
               ...ctx.payload,
-              created_at: '2026-10-15T10:00:00Z'
+              created_at: '2026-11-15T10:00:00Z'
             };
             dbExpenses.push(row);
             return { data: row, error: null };
@@ -3507,577 +3261,64 @@ async function runPersistenceTests() {
 
       repository.clearUserData();
       repository.setActiveUserId(USER_A);
-      configureRepositoryBackendForTests(syncClient, true);
-
-      // 1) Creating debts must NOT create any expenses for principal
-      const payDebt = await repository.addDebt({
-        person_name: 'HDFC Credit Line',
-        original_amount: 10000,
-        lent_date: '2026-10-01',
-        direction: 'pay',
-        description: 'Laptop EMI',
-        notes: 'Vendor account'
-      });
-      const receiveDebt = await repository.addDebt({
-        person_name: 'Rohan',
-        original_amount: 5000,
-        lent_date: '2026-10-02',
-        direction: 'receive',
-        description: 'Friend loan'
-      });
-      assert(repository.getExpenses().length === 0 && dbExpenses.length === 0, 'Creating debts does not record principal as expense');
-
-      // 2) Repayment on Money to Receive must NOT create any expense
-      await repository.addDebtRepayment({
-        debt_id: receiveDebt.id,
-        amount: 1500,
-        repayment_date: '2026-10-12',
-        payment_method: 'UPI',
-        notes: 'Returned part 1'
-      });
-      assert(repository.getExpenses().length === 0 && dbExpenses.length === 0, 'Money to Receive repayment does not create any expense');
-      const receiveAfter = repository.getDebts().find(d => d.id === receiveDebt.id)!;
-      assert(receiveAfter.remaining_amount === 3500 && receiveAfter.status === 'partially_paid', 'Money to Receive updates remaining_amount and status cleanly');
-
-      // 3) Partial repayments across different months on Money to Pay create 1 linked expense each via debt_repayment_id FK
-      const rep1 = await repository.addDebtRepayment({
-        debt_id: payDebt.id,
-        amount: 3500,
-        repayment_date: '2026-10-15',
-        payment_method: 'UPI',
-        notes: 'October installment'
-      });
-      assert(dbExpenses.length === 1 && repository.getExpenses().length === 1, 'First Money to Pay partial repayment creates 1 expense');
-      const exp1 = repository.getExpenses()[0];
-      assert(exp1.amount === 3500, 'Linked expense amount matches actual repayment amount (3500), not principal (10000)');
-      assert(exp1.date === '2026-10-15', 'Linked expense date matches repayment_date');
-      assert(exp1.category === 'Debt Repayment', 'Linked expense category is Debt Repayment');
-      assert(exp1.title.includes('HDFC Credit Line'), 'Linked expense title identifies the debt counterparty');
-      assert(!exp1.notes?.includes('[xos-repayment:'), 'Linked expense UI notes have no internal marker tag');
-      assert(Boolean(exp1.notes?.includes('October installment')), 'Linked expense preserves repayment note context');
-      assert(exp1.debtRepaymentId === rep1.id, 'Linked expense retains debtRepaymentId reference');
-      assert(dbExpenses[0].debt_repayment_id === rep1.id, 'DB row populates authoritative debt_repayment_id column');
-      assert(!String(dbExpenses[0].notes || '').includes('[xos-repayment:'), 'New DB notes must NOT append legacy [xos-repayment:] note marker');
-
-      let payState = repository.getDebts().find(d => d.id === payDebt.id)!;
-      assert(payState.remaining_amount === 6500 && payState.status === 'partially_paid', 'Partial repayment sets status to partially_paid');
-
-      // Second partial repayment in November
-      const rep2 = await repository.addDebtRepayment({
-        debt_id: payDebt.id,
-        amount: 2500,
-        repayment_date: '2026-11-05',
-        payment_method: 'Bank Transfer'
-      });
-      // Final repayment in November completing full balance -> paid
-      const rep3 = await repository.addDebtRepayment({
-        debt_id: payDebt.id,
-        amount: 4000,
-        repayment_date: '2026-11-20',
-        payment_method: 'Bank Transfer',
-        notes: 'Final settlement'
-      });
-
-      assert(repository.getDebtRepayments().filter(r => r.debt_id === payDebt.id).length === 3, 'All 3 repayments recorded');
-      assert(repository.getExpenses().length === 3 && dbExpenses.length === 3, 'Exactly 1 linked expense per Money to Pay repayment (no extra on paid status)');
-      assert(dbExpenses.every(row => Boolean(row.debt_repayment_id) && !String(row.notes || '').includes('[xos-repayment:')), 'All newly created linked DB expenses use FK column without note markers');
-      payState = repository.getDebts().find(d => d.id === payDebt.id)!;
-      assert(payState.remaining_amount === 0 && payState.status === 'paid', 'Final repayment marks Money to Pay debt as paid with 0 remaining');
-
-      // 4) Monthly totals and Financial totals (no double-counting)
-      const allExps = repository.getExpenses();
-      assert(calculateMonthlyExpenseTotal(allExps, '2026-10') === 3500, 'October monthly expense total is 3500');
-      assert(calculateMonthlyExpenseTotal(allExps, '2026-11') === 6500, 'November monthly expense total is 6500 (2500 + 4000)');
-      const fin = calculateFinancialTotals(
-        [{ id: 'inc_33', title: 'Salary', amount: 25000, source: 'Salary', date: '2026-10-01', createdAt: '2026-10-01' }],
-        allExps,
-        [],
-        []
-      );
-      assert(fin.totalExpenses === 10000 && fin.availableBalance === 15000, 'Financial totals count repayment expenses once without double-counting');
-      const sepDebtTotals = calculateSeparateDebtTotals(repository.getDebts(), repository.getDebtRepayments());
-      assert(sepDebtTotals.totalToPay === 0 && sepDebtTotals.totalToReceive === 3500, 'Debt totals remain accurate');
-      const recvSummary = calculateDebtSummary(repository.getDebts(), repository.getDebtRepayments());
-      assert(recvSummary.outstandingReceivable === 3500, 'Receivables summary remains accurate');
-
-      // 5) Reload hydration preserves authoritative debt_repayment_id links, overrides legacy tag if both exist, & enforces edit/delete protection
-      dbExpenses.push({
-        id: 'exp_33_legacy',
-        user_id: USER_A,
-        debt_repayment_id: null,
-        title: 'Debt Repayment — Legacy Loan',
-        amount: 750,
-        category: 'Debt Repayment',
-        expense_date: '2026-08-20',
-        expense_time: '09:00:00',
-        payment_method: 'Cash',
-        notes: serializeExpenseRepaymentNotes('Legacy installment', 'rep_legacy_33'),
-        is_recurring: false,
-        recurrence_frequency: null,
-        recurrence_end_date: null,
-        created_at: '2026-08-20T09:00:00Z'
-      });
-      // Row where both FK and mismatched legacy tag exist -> FK must be authoritative
-      dbExpenses[0] = { ...dbExpenses[0], notes: `${dbExpenses[0].notes} [xos-repayment:stale_tag]` };
-
-      repository.clearUserData();
-      repository.setActiveUserId(USER_A);
+      configureRepositoryBackendForTests(expClient, true);
       await repository.fetchAllUserData(USER_A);
+
       const hydratedExps = repository.getExpenses();
-      assert(hydratedExps.length === 4, 'All 3 FK-linked + 1 legacy note-marker expense rehydrate cleanly');
-      assert(hydratedExps.find(e => e.id === dbExpenses[0].id)?.debtRepaymentId === rep1.id, 'Authoritative debt_repayment_id takes precedence over any legacy tag');
-      assert(hydratedExps.some(e => e.debtRepaymentId === rep2.id) && hydratedExps.some(e => e.debtRepaymentId === rep3.id), 'Rehydrated FK expenses preserve debtRepaymentId mapping');
+      assert(hydratedExps.length === 2, 'Hydrates both regular and historical expenses cleanly');
       const hydratedLegacy = hydratedExps.find(e => e.id === 'exp_33_legacy')!;
-      assert(hydratedLegacy.debtRepaymentId === 'rep_legacy_33' && hydratedLegacy.notes === 'Legacy installment', 'Legacy note-marker row continues to hydrate cleanly with stripped marker');
-      assert(hydratedExps.every(e => !e.notes?.includes('[xos-repayment:')), 'Rehydrated UI notes never expose internal marker');
+      assert(
+        hydratedLegacy.notes === 'Legacy installment' && !hydratedLegacy.notes.includes('[xos-repayment:'),
+        'Historical expense notes strip legacy internal marker cleanly'
+      );
 
-      let blockedUpdate = false;
-      try {
-        await repository.updateExpense(hydratedExps[0].id, { amount: 9999 });
-      } catch {
-        blockedUpdate = true;
-      }
-      assert(blockedUpdate, 'Direct updateExpense on linked Debt Repayment expense is rejected cleanly');
+      // Historical expenses are no longer locked and can be edited or deleted directly
+      await repository.updateExpense('exp_33_legacy', { amount: 800 });
+      assert(
+        repository.getExpenses().find(e => e.id === 'exp_33_legacy')?.amount === 800,
+        'Historical expense can be edited freely'
+      );
 
-      let blockedDelete = false;
-      try {
-        await repository.deleteExpense(hydratedExps[0].id);
-      } catch {
-        blockedDelete = true;
-      }
-      assert(blockedDelete, 'Direct deleteExpense on linked Debt Repayment expense is rejected cleanly');
-      assert(dbExpenses.length === 4, 'Rejected expense edits/deletes leave DB untouched');
+      // Explicit Note -> Expense conversion persists source_note_id and remains editable/deletable
+      const noteExp = await repository.addExpense({
+        title: 'Annual Domain Renewal',
+        amount: 1200,
+        category: 'Utilities',
+        date: '2026-11-15',
+        paymentMethod: 'Credit Card',
+        notes: 'Converted from planner note',
+        sourceNoteId: 'note_33_domain'
+      });
+      assert(noteExp.sourceNoteId === 'note_33_domain', 'Note-converted expense preserves sourceNoteId');
+      assert(
+        calculateMonthlyExpenseTotal(repository.getExpenses(), '2026-11') === 1200 &&
+          calculateMonthlyExpenseTotal(repository.getExpenses(), '2026-08') === 800,
+        'Monthly expense totals reflect edited historical and note-converted expenses'
+      );
+
+      await repository.updateExpense(noteExp.id, { amount: 1350 });
+      assert(
+        repository.getExpenses().find(e => e.id === noteExp.id)?.amount === 1350,
+        'Note-converted expense remains freely editable'
+      );
+
+      await repository.deleteExpense('exp_33_legacy');
+      await repository.deleteExpense(noteExp.id);
+      assert(
+        repository.getExpenses().length === 1 &&
+          repository.getExpenses()[0].id === 'exp_33_regular' &&
+          dbExpenses.length === 1,
+        'Both historical and note-converted expenses can be deleted without locking while regular expenses stay safe'
+      );
     }
     console.log('✓ Test 33 passed.');
 
-    // ==========================================
-    // TEST 34: Duplicate Prevention, DB UNIQUE & Composite FK Enforcement, Rollback & FK-First Reconciliation
-    // ==========================================
-    console.log('Test 34: Duplicate prevention, DB unique/composite-FK constraints, rollback & FK-first timeout reconciliation...');
-    {
-      const dbDebts: any[] = [
-        {
-          id: 'debt_34_pay',
-          user_id: USER_A,
-          person_name: 'Vendor Corp',
-          description: serializeDebtDescription('pay', 'Equipment invoice'),
-          original_amount: 1000,
-          remaining_amount: 1000,
-          lent_date: '2026-11-01',
-          due_date: null,
-          status: 'outstanding',
-          notes: null,
-          created_at: '2026-11-01T09:00:00Z'
-        }
-      ];
-      const dbRepayments: any[] = [
-        // Existing repayment belonging to USER_B to verify cross-user composite FK protection
-        {
-          id: 'rep_user_b_foreign',
-          debt_id: 'debt_user_b',
-          user_id: USER_B,
-          amount: 250,
-          repayment_date: '2026-11-05',
-          payment_method: 'Cash',
-          notes: null,
-          created_at: '2026-11-05T09:00:00Z'
-        }
-      ];
-      const dbExpenses: any[] = [];
-      let failNextExpenseInsert = false;
-      let throwAbortAfterExpenseCommit = false;
-      let throwAbortAfterLegacyExpenseCommit = false;
-      let repInserts = 0;
-      let expInserts = 0;
-      let repRollbacks = 0;
-      const reconciliationLookups: Array<{ usedFkFilter: boolean }> = [];
 
-      const recomputeDebt34 = () => {
-        const repaid = dbRepayments.filter(r => r.debt_id === 'debt_34_pay').reduce((s, r) => s + Number(r.amount), 0);
-        const rem = Math.max(0, Number((1000 - repaid).toFixed(2)));
-        dbDebts[0] = {
-          ...dbDebts[0],
-          remaining_amount: rem,
-          status: rem <= 0.0001 ? 'paid' : repaid > 0 ? 'partially_paid' : 'outstanding'
-        };
-      };
 
-      const concurrencyClient = createMockSupabase(USER_A, {
-        debts: (ctx) => {
-          const userFilter = ctx.filters.find(f => f.col === 'user_id')?.val;
-          if (ctx.op === 'select') {
-            const rows = dbDebts.filter(d => !userFilter || d.user_id === userFilter);
-            return { data: ctx.singleMode === 'none' ? rows : rows[0] || null, error: null };
-          }
-          return { data: [], error: null };
-        },
-        debt_repayments: (ctx) => {
-          const userFilter = ctx.filters.find(f => f.col === 'user_id')?.val;
-          if (ctx.op === 'insert') {
-            repInserts += 1;
-            const row = {
-              id: `rep_34_${repInserts}`,
-              ...ctx.payload,
-              created_at: '2026-11-10T10:00:00Z'
-            };
-            dbRepayments.push(row);
-            recomputeDebt34();
-            return { data: row, error: null };
-          }
-          if (ctx.op === 'delete') {
-            const idFilter = ctx.filters.find(f => f.col === 'id')?.val;
-            const idx = dbRepayments.findIndex(r => r.id === idFilter && (!userFilter || r.user_id === userFilter));
-            if (idx !== -1) {
-              repRollbacks += 1;
-              dbRepayments.splice(idx, 1);
-              recomputeDebt34();
-              return { data: [{ id: idFilter }], error: null };
-            }
-            return { data: [], error: null };
-          }
-          if (ctx.op === 'select') {
-            const rows = dbRepayments.filter(r => !userFilter || r.user_id === userFilter);
-            return { data: rows, error: null };
-          }
-          return { data: [], error: null };
-        },
-        expenses: async (ctx) => {
-          const userFilter = ctx.filters.find(f => f.col === 'user_id')?.val;
-          const fkFilter = ctx.filters.find(f => f.col === 'debt_repayment_id')?.val;
-          if (ctx.op === 'insert') {
-            await new Promise(resolve => setTimeout(resolve, 15));
-            expInserts += 1;
-            if (failNextExpenseInsert) {
-              failNextExpenseInsert = false;
-              return { data: null, error: { message: 'Simulated expenses insert failure' } };
-            }
-            if (ctx.payload.debt_repayment_id) {
-              // Enforce composite FK (debt_repayment_id, user_id) -> debt_repayments(id, user_id)
-              const matchingOwnerRep = dbRepayments.find(
-                r => r.id === ctx.payload.debt_repayment_id && r.user_id === ctx.payload.user_id
-              );
-              if (!matchingOwnerRep) {
-                return { data: null, error: { code: '23503', message: 'insert or update on table "expenses" violates foreign key constraint "expenses_debt_repayment_user_fk"' } };
-              }
-              // Enforce UNIQUE constraint on expenses.debt_repayment_id
-              if (dbExpenses.some(e => e.debt_repayment_id === ctx.payload.debt_repayment_id)) {
-                return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "expenses_debt_repayment_id_key"' } };
-              }
-            }
-            const row = {
-              id: `exp_34_${expInserts}`,
-              debt_repayment_id: null,
-              ...ctx.payload,
-              created_at: '2026-11-10T10:00:01Z'
-            };
-            if (throwAbortAfterLegacyExpenseCommit) {
-              throwAbortAfterLegacyExpenseCommit = false;
-              const legacyRow = {
-                ...row,
-                debt_repayment_id: null,
-                notes: serializeExpenseRepaymentNotes(row.notes, ctx.payload.debt_repayment_id)
-              };
-              dbExpenses.push(legacyRow);
-              throw new DOMException('Fetch is aborted', 'AbortError');
-            }
-            dbExpenses.push(row);
-            if (throwAbortAfterExpenseCommit) {
-              throwAbortAfterExpenseCommit = false;
-              throw new DOMException('Fetch is aborted', 'AbortError');
-            }
-            return { data: row, error: null };
-          }
-          if (ctx.op === 'select') {
-            let rows = dbExpenses.filter(e => !userFilter || e.user_id === userFilter);
-            if (fkFilter !== undefined) {
-              reconciliationLookups.push({ usedFkFilter: true });
-              rows = rows.filter(e => e.debt_repayment_id === fkFilter);
-              return { data: ctx.singleMode === 'none' ? rows : rows[0] || null, error: null };
-            }
-            if (ctx.filters.some(f => f.col === 'expense_date')) {
-              reconciliationLookups.push({ usedFkFilter: false });
-              const dateVal = ctx.filters.find(f => f.col === 'expense_date')?.val;
-              rows = rows.filter(e => e.expense_date === dateVal);
-            }
-            return { data: ctx.singleMode === 'none' ? rows : rows[0] || null, error: null };
-          }
-          return { data: [], error: null };
-        }
-      });
 
-      repository.clearUserData();
-      repository.setActiveUserId(USER_A);
-      configureRepositoryBackendForTests(concurrencyClient, true);
-      await repository.fetchAllUserData(USER_A);
-
-      // 1) Identical double-click concurrent submit coalesces into 1 DB repayment & 1 FK expense
-      const payloadSame = {
-        debt_id: 'debt_34_pay',
-        amount: 400,
-        repayment_date: '2026-11-10',
-        payment_method: 'UPI' as const,
-        notes: 'Double click test'
-      };
-      const [dc1, dc2] = await Promise.all([
-        repository.addDebtRepayment(payloadSame),
-        repository.addDebtRepayment(payloadSame)
-      ]);
-      assert(dc1.id === dc2.id, 'Concurrent identical double-click returns single coalesced repayment');
-      assert(dbRepayments.length === 2 && dbExpenses.length === 1, 'Double-click writes exactly 1 new repayment and 1 FK expense');
-      assert(dbExpenses[0].debt_repayment_id === dc1.id, 'Linked expense populates debt_repayment_id FK');
-      assert(repository.getDebts()[0].remaining_amount === 600, 'Remaining balance after coalesced 400 repayment is 600');
-
-      // 2) DB UNIQUE constraint prevents duplicate linked expense for same debt_repayment_id
-      const dupFkAttempt = await concurrencyClient
-        .from('expenses')
-        .insert({
-          user_id: USER_A,
-          debt_repayment_id: dc1.id,
-          title: 'Duplicate Attempt',
-          amount: 400,
-          category: 'Debt Repayment',
-          expense_date: '2026-11-10'
-        })
-        .select()
-        .single();
-      assert(dupFkAttempt.error?.code === '23505', 'UNIQUE constraint on expenses.debt_repayment_id rejects duplicate linked expense');
-      assert(dbExpenses.length === 1, 'Duplicate linked expense was not inserted');
-
-      // 3) Composite FK (debt_repayment_id, user_id) prevents User A from linking User B's repayment
-      const crossUserFkAttempt = await concurrencyClient
-        .from('expenses')
-        .insert({
-          user_id: USER_A,
-          debt_repayment_id: 'rep_user_b_foreign',
-          title: 'Cross-user Attempt',
-          amount: 250,
-          category: 'Debt Repayment',
-          expense_date: '2026-11-05'
-        })
-        .select()
-        .single();
-      assert(crossUserFkAttempt.error?.code === '23503', 'Composite FK (debt_repayment_id, user_id) blocks linking another user repayment');
-      assert(dbExpenses.length === 1, 'Cross-user expense link rejected');
-
-      // 4) Concurrent differing submissions exceeding remaining balance serialize safely
-      const resConcurrent = await Promise.allSettled([
-        repository.addDebtRepayment({ debt_id: 'debt_34_pay', amount: 400, repayment_date: '2026-11-11', notes: 'Part A' }),
-        repository.addDebtRepayment({ debt_id: 'debt_34_pay', amount: 350, repayment_date: '2026-11-11', notes: 'Part B' })
-      ]);
-      assert(resConcurrent[0].status === 'fulfilled' && resConcurrent[1].status === 'rejected', 'Per-debt queue lets first 400 succeed and blocks second 350 exceeding 200 remaining');
-      assert(dbRepayments.length === 3 && dbExpenses.length === 2, 'Blocked concurrent over-repayment writes neither repayment nor expense');
-
-      // 5) Invalid date rejects before DB writes
-      let badDateRejected = false;
-      try {
-        await repository.addDebtRepayment({ debt_id: 'debt_34_pay', amount: 50, repayment_date: '2026-02-30' });
-      } catch {
-        badDateRejected = true;
-      }
-      assert(badDateRejected && dbRepayments.length === 3 && dbExpenses.length === 2, 'Invalid calendar date rejected before DB insert');
-
-      // 6) Atomic rollback when expenses insert fails -> retry succeeds cleanly with 1:1
-      failNextExpenseInsert = true;
-      let rollbackErrThrown = false;
-      try {
-        await repository.addDebtRepayment({ debt_id: 'debt_34_pay', amount: 50, repayment_date: '2026-11-12', notes: 'Rollback test' });
-      } catch {
-        rollbackErrThrown = true;
-      }
-      assert(rollbackErrThrown, 'Expense insert failure surfaces error instead of leaving orphaned repayment');
-      assert(repRollbacks === 1 && dbRepayments.length === 3 && dbExpenses.length === 2, 'Failed expense insert rolls back debt_repayments row cleanly');
-      assert(repository.getDebts()[0].remaining_amount === 200, 'Debt remaining balance unchanged after rollback');
-
-      await repository.addDebtRepayment({ debt_id: 'debt_34_pay', amount: 50, repayment_date: '2026-11-12', notes: 'Rollback test' });
-      assert(dbRepayments.length === 4 && dbExpenses.length === 3, 'Retry after rollback succeeds with exact 1:1 repayment & expense');
-
-      // 7) Timeout/abort reconciliation checks debt_repayment_id FIRST (no expense_date scan needed)
-      reconciliationLookups.length = 0;
-      throwAbortAfterExpenseCommit = true;
-      const repFkReconciled = await repository.addDebtRepayment({
-        debt_id: 'debt_34_pay',
-        amount: 75,
-        repayment_date: '2026-11-13',
-        notes: 'FK Abort reconcile'
-      });
-      assert(reconciliationLookups.length === 1 && reconciliationLookups[0].usedFkFilter === true, 'Timeout/abort reconciliation queries debt_repayment_id first without fallback scan');
-      assert(dbRepayments.length === 5 && dbExpenses.length === 4, 'FK abort reconciliation detects already-committed expense without rollback or duplicate');
-      assert(repository.getExpenses().some(e => e.debtRepaymentId === repFkReconciled.id), 'FK-reconciled expense registered cleanly in memoryState');
-
-      // 8) Timeout/abort reconciliation falls back to legacy marker if FK is null on committed row
-      reconciliationLookups.length = 0;
-      throwAbortAfterLegacyExpenseCommit = true;
-      const repLegacyReconciled = await repository.addDebtRepayment({
-        debt_id: 'debt_34_pay',
-        amount: 75,
-        repayment_date: '2026-11-14',
-        notes: 'Legacy Abort reconcile'
-      });
-      assert(
-        reconciliationLookups.length === 2 &&
-          reconciliationLookups[0].usedFkFilter === true &&
-          reconciliationLookups[1].usedFkFilter === false,
-        'Abort reconciliation checks debt_repayment_id first, then falls back to legacy note-marker scan'
-      );
-      assert(repository.getExpenses().some(e => e.debtRepaymentId === repLegacyReconciled.id), 'Legacy-reconciled expense registered cleanly in memoryState');
-      assert(repository.getDebts()[0].status === 'paid' && repository.getDebts()[0].remaining_amount === 0, 'Final reconciled repayment marks debt paid');
-    }
-    console.log('✓ Test 34 passed.');
-
-    // ==========================================
-    // TEST 35: ON DELETE CASCADE (Repayment & Debt), Legacy Note Cleanup & Unrelated Expense Preservation
-    // ==========================================
-    console.log('Test 35: ON DELETE CASCADE for FK-linked expenses, legacy note-marker compatibility & unrelated expense safety...');
-    {
-      const linkedNotesLegacy = serializeExpenseRepaymentNotes('Legacy pre-FK repayment', 'rep_35_legacy');
-      const dbDebts: any[] = [
-        {
-          id: 'debt_35_pay',
-          user_id: USER_A,
-          person_name: 'Bank Loan',
-          description: serializeDebtDescription('pay', 'Auto Loan'),
-          original_amount: 1000,
-          remaining_amount: 0,
-          lent_date: '2026-10-01',
-          due_date: null,
-          status: 'paid',
-          notes: null,
-          created_at: '2026-10-01T08:00:00Z'
-        },
-        {
-          id: 'debt_35_legacy',
-          user_id: USER_A,
-          person_name: 'Legacy Lender',
-          description: serializeDebtDescription('pay', 'Legacy Loan'),
-          original_amount: 500,
-          remaining_amount: 300,
-          lent_date: '2026-08-01',
-          due_date: null,
-          status: 'partially_paid',
-          notes: null,
-          created_at: '2026-08-01T08:00:00Z'
-        }
-      ];
-      const dbRepayments: any[] = [
-        { id: 'rep_35_1', debt_id: 'debt_35_pay', user_id: USER_A, amount: 600, repayment_date: '2026-10-10', payment_method: 'Bank Transfer', notes: null, created_at: '2026-10-10T08:00:00Z' },
-        { id: 'rep_35_2', debt_id: 'debt_35_pay', user_id: USER_A, amount: 400, repayment_date: '2026-11-10', payment_method: 'Bank Transfer', notes: null, created_at: '2026-11-10T08:00:00Z' },
-        { id: 'rep_35_legacy', debt_id: 'debt_35_legacy', user_id: USER_A, amount: 200, repayment_date: '2026-08-15', payment_method: 'Cash', notes: 'Legacy marker repayment', created_at: '2026-08-15T08:00:00Z' },
-        { id: 'rep_35_hist_unlinked', debt_id: 'debt_35_legacy', user_id: USER_A, amount: 0, repayment_date: '2026-08-16', payment_method: 'Cash', notes: 'Keep untouched', created_at: '2026-08-16T08:00:00Z' }
-      ].filter(r => r.amount > 0);
-      const dbExpenses: any[] = [
-        { id: 'exp_35_regular', user_id: USER_A, debt_repayment_id: null, title: 'Groceries', amount: 500, category: 'Food & Groceries', expense_date: '2026-10-05', expense_time: '12:00:00', payment_method: 'Card', notes: null, is_recurring: false, recurrence_frequency: null, recurrence_end_date: null, created_at: '2026-10-05T12:00:00Z' },
-        { id: 'exp_35_fk_1', user_id: USER_A, debt_repayment_id: 'rep_35_1', title: 'Debt Repayment — Bank Loan', amount: 600, category: 'Debt Repayment', expense_date: '2026-10-10', expense_time: '08:00:00', payment_method: 'Bank Transfer', notes: 'Repayment to Bank Loan', is_recurring: false, recurrence_frequency: null, recurrence_end_date: null, created_at: '2026-10-10T08:00:00Z' },
-        { id: 'exp_35_fk_2', user_id: USER_A, debt_repayment_id: 'rep_35_2', title: 'Debt Repayment — Bank Loan', amount: 400, category: 'Debt Repayment', expense_date: '2026-11-10', expense_time: '08:00:00', payment_method: 'Bank Transfer', notes: 'Repayment to Bank Loan', is_recurring: false, recurrence_frequency: null, recurrence_end_date: null, created_at: '2026-11-10T08:00:00Z' },
-        { id: 'exp_35_legacy', user_id: USER_A, debt_repayment_id: null, title: 'Debt Repayment — Legacy Lender', amount: 200, category: 'Debt Repayment', expense_date: '2026-08-15', expense_time: '08:00:00', payment_method: 'Cash', notes: linkedNotesLegacy, is_recurring: false, recurrence_frequency: null, recurrence_end_date: null, created_at: '2026-08-15T08:00:00Z' }
-      ];
-
-      const explicitExpenseDeleteCalls: string[] = [];
-
-      const cascadeExpensesForRepayment = (repId: string, userId: string) => {
-        for (let i = dbExpenses.length - 1; i >= 0; i--) {
-          if (dbExpenses[i].debt_repayment_id === repId && dbExpenses[i].user_id === userId) {
-            dbExpenses.splice(i, 1);
-          }
-        }
-      };
-
-      const deleteClient = createMockSupabase(USER_A, {
-        debts: (ctx) => {
-          const idFilter = ctx.filters.find(f => f.col === 'id')?.val;
-          if (ctx.op === 'select') {
-            const rows = idFilter ? dbDebts.filter(d => d.id === idFilter) : [...dbDebts];
-            return { data: ctx.singleMode === 'none' ? rows : rows[0] || null, error: null };
-          }
-          if (ctx.op === 'delete') {
-            const idx = dbDebts.findIndex(d => d.id === idFilter);
-            if (idx === -1) return { data: [], error: null };
-            const [removed] = dbDebts.splice(idx, 1);
-            // Simulate PostgreSQL ON DELETE CASCADE: debts -> debt_repayments -> expenses(debt_repayment_id, user_id)
-            for (let i = dbRepayments.length - 1; i >= 0; i--) {
-              if (dbRepayments[i].debt_id === idFilter) {
-                const [cascadedRep] = dbRepayments.splice(i, 1);
-                cascadeExpensesForRepayment(cascadedRep.id, cascadedRep.user_id);
-              }
-            }
-            return { data: [{ id: removed.id }], error: null };
-          }
-          return { data: [], error: null };
-        },
-        debt_repayments: (ctx) => {
-          const idFilter = ctx.filters.find(f => f.col === 'id')?.val;
-          if (ctx.op === 'select') return { data: [...dbRepayments], error: null };
-          if (ctx.op === 'delete') {
-            const idx = dbRepayments.findIndex(r => r.id === idFilter);
-            if (idx === -1) return { data: [], error: null };
-            const [removed] = dbRepayments.splice(idx, 1);
-            // Simulate PostgreSQL ON DELETE CASCADE on expenses(debt_repayment_id, user_id)
-            cascadeExpensesForRepayment(removed.id, removed.user_id);
-            const dIdx = dbDebts.findIndex(d => d.id === removed.debt_id);
-            if (dIdx !== -1) {
-              const repaid = dbRepayments.filter(r => r.debt_id === removed.debt_id).reduce((s, r) => s + Number(r.amount), 0);
-              const rem = Math.max(0, Number((Number(dbDebts[dIdx].original_amount) - repaid).toFixed(2)));
-              dbDebts[dIdx] = {
-                ...dbDebts[dIdx],
-                remaining_amount: rem,
-                status: rem <= 0.0001 ? 'paid' : repaid > 0 ? 'partially_paid' : 'outstanding'
-              };
-            }
-            return { data: [{ id: removed.id }], error: null };
-          }
-          return { data: [], error: null };
-        },
-        expenses: (ctx) => {
-          const idFilter = ctx.filters.find(f => f.col === 'id')?.val;
-          if (ctx.op === 'select') return { data: [...dbExpenses], error: null };
-          if (ctx.op === 'delete') {
-            if (idFilter) explicitExpenseDeleteCalls.push(idFilter);
-            const idx = dbExpenses.findIndex(e => e.id === idFilter);
-            if (idx === -1) return { data: [], error: null };
-            const [removed] = dbExpenses.splice(idx, 1);
-            return { data: [{ id: removed.id }], error: null };
-          }
-          return { data: [], error: null };
-        }
-      });
-
-      repository.clearUserData();
-      repository.setActiveUserId(USER_A);
-      configureRepositoryBackendForTests(deleteClient, true);
-      await repository.fetchAllUserData(USER_A);
-
-      assert(dbExpenses.length === 4 && repository.getExpenses().length === 4, 'Hydrates FK-linked, legacy marker, and regular expenses cleanly');
-      assert(repository.getExpenses().find(e => e.id === 'exp_35_legacy')?.debtRepaymentId === 'rep_35_legacy', 'Legacy note-marker record hydrates debtRepaymentId accurately');
-      assert(calculateMonthlyExpenseTotal(repository.getExpenses(), '2026-10') === 1100, 'October total includes groceries (500) + FK repayment (600)');
-
-      // 1) Delete FK-backed repayment -> Postgres ON DELETE CASCADE deletes exp_35_fk_1 with ZERO duplicate expense DELETE calls
-      await repository.deleteDebtRepayment('rep_35_1');
-      assert(explicitExpenseDeleteCalls.length === 0, 'deleteDebtRepayment issues ZERO redundant DELETE calls for FK-linked expenses handled by ON DELETE CASCADE');
-      assert(dbExpenses.length === 3 && !dbExpenses.some(e => e.id === 'exp_35_fk_1'), 'ON DELETE CASCADE removes exp_35_fk_1 from DB');
-      assert(calculateMonthlyExpenseTotal(repository.getExpenses(), '2026-10') === 500, 'October monthly expense drops back to 500 after repayment deletion');
-      assert(calculateMonthlyExpenseTotal(repository.getExpenses(), '2026-11') === 400, 'November repayment expense remains intact');
-      const bankLoanAfter = repository.getDebts().find(d => d.id === 'debt_35_pay')!;
-      assert(bankLoanAfter.remaining_amount === 600 && bankLoanAfter.status === 'partially_paid', 'Parent debt balance & status recalculate cleanly');
-
-      // 2) Delete parent debt -> Postgres ON DELETE CASCADE removes remaining repayment & exp_35_fk_2 with ZERO duplicate expense DELETE calls
-      await repository.deleteDebt('debt_35_pay');
-      assert(explicitExpenseDeleteCalls.length === 0, 'deleteDebt issues ZERO redundant DELETE calls for FK-linked expenses handled by ON DELETE CASCADE');
-      assert(!dbExpenses.some(e => e.id === 'exp_35_fk_2'), 'ON DELETE CASCADE removes remaining FK-linked expense exp_35_fk_2');
-      assert(repository.getExpenses().some(e => e.id === 'exp_35_regular'), 'Existing unrelated regular expense remains unaffected in memory');
-      assert(dbExpenses.some(e => e.id === 'exp_35_regular'), 'Existing unrelated regular expense remains unaffected in DB');
-
-      // 3) Delete legacy note-marker-only repayment -> explicit legacy cleanup removes exp_35_legacy cleanly
-      await repository.deleteDebtRepayment('rep_35_legacy');
-      assert(explicitExpenseDeleteCalls.length === 1 && explicitExpenseDeleteCalls[0] === 'exp_35_legacy', 'Legacy note-marker expense (debt_repayment_id=NULL) is cleaned up explicitly');
-      assert(dbExpenses.length === 1 && dbExpenses[0].id === 'exp_35_regular', 'Only unrelated regular expense remains in DB');
-      assert(repository.getExpenses().length === 1 && repository.getExpenses()[0].id === 'exp_35_regular', 'Only unrelated regular expense remains in memory');
-
-      const deserialized = deserializeExpenseRepaymentNotes(linkedNotesLegacy);
-      assert(deserialized.debtRepaymentId === 'rep_35_legacy' && deserialized.notes === 'Legacy pre-FK repayment', 'deserializeExpenseRepaymentNotes cleanly separates marker ID from user notes');
-    }
-    console.log('✓ Test 35 passed.');
 
     console.log('\n======================================================');
-    console.log('--- ALL 35 PERSISTENCE & LIVE SCHEMA TESTS PASSED! ---');
+    console.log('--- ALL 33 PERSISTENCE & LIVE SCHEMA TESTS PASSED! ---');
     console.log('======================================================');
   } finally {
     configureRepositoryBackendForTests(null, null);

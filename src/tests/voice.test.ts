@@ -249,8 +249,8 @@ async function runVoiceTests() {
   for (const manglish of [
     { q: 'Ente ee month expense ethra aanu?', mod: 'expenses' },
     { q: 'Njan innu ethra paisa spend cheythu?', mod: 'expenses' },
-    { q: 'Enikku kodukkan ulla debt ethra und?', mod: 'debt' },
-    { q: 'Enikku kittan ulla paisa ethra aanu?', mod: 'debt' },
+    { q: 'Ente attendance ethra divasam und?', mod: 'attendance' },
+    { q: 'Ente shambalam ethra kitti?', mod: 'salary' },
     { q: 'Ente savings ethra und?', mod: 'savings' }
   ]) {
     const intent = detectQueryIntent(manglish.q);
@@ -560,10 +560,10 @@ async function runVoiceTests() {
   const recEn = mockRecognitionInstance as unknown as SpeechRecognitionLike | null;
   recEn!.onresult?.({
     resultIndex: 0,
-    results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'What is my debt balance?' } } }
+    results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'What is my expense balance?' } } }
   });
   recEn!.stop();
-  assert(browserFallbackText === 'What is my debt balance?' && latestSnap.inputPhase === 'completed', 'Browser fallback retry succeeds cleanly');
+  assert(browserFallbackText === 'What is my expense balance?' && latestSnap.inputPhase === 'completed', 'Browser fallback retry succeeds cleanly');
 
   // Empty transcription from Groq
   const emptyTxRec = makeMockMediaRecorderFactory({ advanceMs: 900 });
@@ -769,7 +769,7 @@ async function runVoiceTests() {
 
     // English text uses en-IN voice cleanly
     errCtrl.setVoiceLanguage('en-IN');
-    await errCtrl.speakResponse('Your debt is zero.', 'm-en-ok', 'en', true);
+    await errCtrl.speakResponse('Your balance is zero.', 'm-en-ok', 'en', true);
     assert(spokenUtterances.length === 2 && spokenUtterances[1].lang === 'en-IN', 'Uses Indian English browser voice when available');
   } finally {
     if (prevUtterance !== undefined) g.SpeechSynthesisUtterance = prevUtterance;

@@ -1,15 +1,18 @@
 import React from 'react';
+import { CurrencyCode } from '../../types';
 import { Note } from '../../types/notes';
 import { NoteCard } from './NoteCard';
 
 interface NotesListProps {
   notes: Note[];
+  currency?: CurrencyCode;
   selectedNoteId: string | null;
   onSelectNote: (note: Note) => void;
 }
 
 export const NotesList: React.FC<NotesListProps> = React.memo(({
   notes,
+  currency = 'INR',
   selectedNoteId,
   onSelectNote
 }) => {
@@ -19,6 +22,7 @@ export const NotesList: React.FC<NotesListProps> = React.memo(({
         <div key={note.id} role="listitem">
           <NoteCard
             note={note}
+            currency={currency}
             isSelected={note.id === selectedNoteId}
             onSelect={onSelectNote}
           />

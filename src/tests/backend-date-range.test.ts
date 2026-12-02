@@ -162,6 +162,22 @@ function createPeriodMockSupabase(options: {
           };
         }
 
+        if (log.action === 'update') {
+          const matches = applyRowFilters(rows, log.filters);
+          const updatedRows: any[] = [];
+          for (const m of matches) {
+            const idx = rows.findIndex(r => r.id === m.id);
+            if (idx !== -1) {
+              rows[idx] = { ...rows[idx], ...payload };
+              updatedRows.push(rows[idx]);
+            }
+          }
+          return {
+            data: singleMode === 'none' ? updatedRows : updatedRows[0] ?? null,
+            error: null
+          };
+        }
+
         if (log.action === 'delete') {
           const matches = applyRowFilters(rows, log.filters);
           const matchIds = new Set(matches.map(m => m.id));
@@ -928,7 +944,7 @@ async function runBackendDateRangeTests() {
     // ==========================================
     // 16. All Mutation Paths & Post-Hydration Cache Invalidation
     // ==========================================
-    console.log('16. Testing revision invalidation across Income, Payout, Debt Repayment, Debt Delete & fetchAllUserData...');
+    console.log('16. Testing revision invalidation across Income, Expense & fetchAllUserData...');
     const addedIncome = await repository.addIncome({
       title: 'Freelance Design',
       amount: 4000,
@@ -953,37 +969,13 @@ async function runBackendDateRangeTests() {
     assert(repository.getDashboardPeriodState().revision > prevRev, 'addExpense invalidates dashboard period cache');
     prevRev = repository.getDashboardPeriodState().revision;
 
+    await repository.updateExpense(addedExp.id, { amount: 149 });
+    assert(repository.getDashboardPeriodState().revision > prevRev, 'updateExpense invalidates dashboard period cache');
+    prevRev = repository.getDashboardPeriodState().revision;
+
     await repository.deleteExpense(addedExp.id);
     assert(repository.getDashboardPeriodState().revision > prevRev, 'deleteExpense invalidates dashboard period cache');
     prevRev = repository.getDashboardPeriodState().revision;
-
-    // Deleting a debt in Supabase mode even with empty in-memory repayments still invalidates FK-cascade cache
-    const debtDeleteMock = createPeriodMockSupabase({
-      sessionUser: { id: USER_A, created_at: '2026-01-01T00:00:00.000Z' },
-      db: db15,
-      queryLogs: []
-    });
-    const origFrom = debtDeleteMock.client.from.bind(debtDeleteMock.client);
-    (debtDeleteMock.client as any).from = (table: string) => {
-      if (table === 'debts') {
-        const orig = origFrom(table);
-        orig.delete = () => {
-          const b: any = {
-            eq: () => b,
-            select: () => Promise.resolve({ data: [{ id: 'debt_cascade_1' }], error: null })
-          };
-          return b;
-        };
-        return orig;
-      }
-      return origFrom(table);
-    };
-    configureRepositoryBackendForTests(debtDeleteMock.client, true);
-    await repository.deleteDebt('debt_cascade_1');
-    assert(
-      repository.getDashboardPeriodState().revision > prevRev,
-      'deleteDebt in Supabase mode invalidates dashboard period cache even on DB cascade'
-    );
 
     await repository.fetchDashboardPeriodData(
       { preset: 'today' },

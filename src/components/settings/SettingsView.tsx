@@ -956,7 +956,7 @@ export const SettingsView: React.FC = () => {
                   Reset All App Data
                 </h4>
                 <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
-                  Permanently deletes your signed-in OVELIS records (expenses, income, attendance, debts, goals, savings, and payouts) and restores clean settings. Your account, profile, and active sign-in session are preserved.
+                  Permanently deletes your signed-in OVELIS records (expenses, income, attendance, goals, savings, notes, and payouts) and restores clean settings. Your account, profile, and active sign-in session are preserved.
                 </p>
               </div>
               <button
@@ -1070,7 +1070,7 @@ export const SettingsView: React.FC = () => {
       <ConfirmDialog
         isOpen={isResetModalOpen}
         title="Reset All App Data?"
-        message="This will permanently delete all your OVELIS application data (expenses, income, attendance, debts, goals, savings, and payouts) and restore clean settings. Your account, profile, and active sign-in session will remain preserved."
+        message="This will permanently delete all your OVELIS application data (expenses, income, attendance, goals, savings, notes, and payouts) and restore clean settings. Your account, profile, and active sign-in session will remain preserved."
         confirmLabel="Reset All App Data"
         isDestructive={true}
         tone="danger"
@@ -1215,7 +1215,7 @@ export const SettingsView: React.FC = () => {
               </div>
               <div>
                 <h5 className="font-semibold text-[#1d1d1f]">How do I reset my account data if needed?</h5>
-                <p className="mt-1">You can permanently delete all transactional records (expenses, income, attendance, debts, goals) while preserving your account and settings using the &ldquo;Reset All App Data&rdquo; option in Settings.</p>
+                <p className="mt-1">You can permanently delete all transactional records (expenses, income, attendance, goals, savings, and notes) while preserving your account and settings using the &ldquo;Reset All App Data&rdquo; option in Settings.</p>
               </div>
             </div>
           )}

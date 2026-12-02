@@ -1,7 +1,5 @@
 import {
   AttendanceRecord,
-  Debt,
-  DebtRepayment,
   Expense,
   Goal,
   Income,
@@ -12,12 +10,9 @@ import {
 } from '../../types';
 import {
   calculateAttendanceStats,
-  calculateDebtOutstanding,
-  calculateDebtSummary,
   calculateFinancialTotals,
   calculateMonthlyExpenseTotal,
   calculateMonthlySalarySummary,
-  calculateSeparateDebtTotals,
   calculateUnifiedGoalTotals,
   isSalaryConfigured,
   resolveAttendanceRecordSalary,
@@ -36,8 +31,6 @@ export interface XOSReadOnlySnapshot {
   savingsGoals: SavingsGoal[];
   savingsTransactions: SavingsTransaction[];
   salaryPayouts: SalaryPayout[];
-  debts: Debt[];
-  debtRepayments: DebtRepayment[];
 }
 
 export interface DataAvailabilityInfo {
@@ -79,14 +72,6 @@ const MODULE_KEYWORDS: Record<XosModuleKey, string[]> = {
     'income', 'incomes', 'earn', 'earned', 'earning', 'earnings', 'revenue', 'inflow', 'cash in', 'freelance',
     'varavu', 'kittiya', 'varumanam',
     'വരവ്', 'വരവ', 'വരുമാനം', 'വരുമാന', 'കിട്ടിയ'
-  ],
-  debt: [
-    'debt', 'debts', 'owe', 'owed', 'owes', 'lend', 'lent', 'borrow', 'borrowed', 'repay',
-    'repayment', 'repayments', 'payable', 'receivable', 'loan', 'loans', 'credit',
-    'kadam', 'kadangal', 'kodukkan', 'kodukkan ulla', 'kodukkan und', 'tharan', 'tharan ulla', 'tharan und',
-    'baaki', 'thirichu', 'kittanund', 'kittanundu', 'kittanulla', 'kittan ulla', 'kittan und', 'kittan undu', 'kittaan',
-    'കടം', 'കടമ', 'കടങ്ങൾ', 'തരാൻ', 'തരാനുണ്ട്', 'കൊടുക്കാൻ', 'കൊടുക്കാനുണ്ട്',
-    'കിട്ടാനുണ്ട്', 'കിട്ടാൻ', 'കിട്ടാനുള്ള', 'ബാക്കി', 'തിരിച്ചു', 'ലോൺ'
   ],
   attendance: [
     'attendance', 'work', 'worked', 'working', 'shift', 'shifts', 'hours', 'overtime', 'ot',
@@ -192,7 +177,7 @@ function getPreviousMonthString(monthStr: string): string {
 
 const MANGLISH_HINTS = [
   'ee', 'ente', 'ethra', 'aanu', 'aayi', 'und', 'undu', 'undo', 'cheythu',
-  'chelav', 'chilav', 'shambalam', 'sambalam', 'kadam', 'kittan', 'kittanund',
+  'chelav', 'chilav', 'shambalam', 'sambalam', 'kittan', 'kittanund',
   'varavu', 'varumanam', 'paisa', 'enganeyundu', 'engane', 'enthanu',
   'masam', 'maasam', 'masathile', 'kazhinja', 'tharan', 'kodukkan', 'joli',
   'namaskaram', 'sukhamano', 'parayu', 'sahayikk', 'divasam',
@@ -234,10 +219,6 @@ export function detectQueryIntent(
     }
   }
 
-  // Repayment expenses connect debt & expenses naturally
-  if (matched.has('debt') && (hasKeywordMatch(normalized, 'expense') || hasKeywordMatch(normalized, 'expenses') || normalized.includes('ചെലവ'))) {
-    matched.add('expenses');
-  }
   // Salary queries benefit from attendance context
   if (matched.has('salary')) {
     matched.add('attendance');
@@ -408,10 +389,6 @@ export function buildSelectiveXosContext(params: {
       params.data.settings.salaryConfig,
       currentMonth
     );
-    const { totalToReceive, totalToPay } = calculateSeparateDebtTotals(
-      params.data.debts,
-      params.data.debtRepayments
-    );
     const resolvedGoals = resolveGoalsWithSavings(params.data.goals, params.data.savingsGoals);
     const goalTotals = calculateUnifiedGoalTotals(resolvedGoals);
 
@@ -434,10 +411,6 @@ export function buildSelectiveXosContext(params: {
       lastMonthExpensesFormatted: fmt(lastMonthExpenses),
       targetMonthNetCashFlow: Number((monthIncomes - monthExpenses).toFixed(2)),
       targetMonthNetCashFlowFormatted: fmt(monthIncomes - monthExpenses),
-      debtToReceive: totalToReceive,
-      debtToReceiveFormatted: fmt(totalToReceive),
-      debtToPay: totalToPay,
-      debtToPayFormatted: fmt(totalToPay),
       activeGoalsCount: goalTotals.activeGoalsCount,
       completedGoalsCount: goalTotals.completedGoalsCount,
       salaryConfigured: isSalaryConfigured(params.data.settings.salaryConfig),
@@ -448,7 +421,6 @@ export function buildSelectiveXosContext(params: {
       recordCounts: {
         expenses: params.data.expenses.length,
         incomes: params.data.incomes.length,
-        debts: params.data.debts.length,
         attendance: params.data.attendance.length,
         savingsGoals: activeSavingsGoals.length,
         goals: resolvedGoals.length
@@ -484,12 +456,8 @@ export function buildSelectiveXosContext(params: {
     const prevMonthTotal = calculateMonthlyExpenseTotal(params.data.expenses, lastMonth);
     const currentMonthTotal = calculateMonthlyExpenseTotal(params.data.expenses, currentMonth);
 
-    let debtRepaymentExpenseTotal = 0;
     let recurringCount = 0;
     for (const exp of targetExpenses) {
-      if (exp.category === 'Debt Repayment' || exp.debtRepaymentId) {
-        debtRepaymentExpenseTotal += Number(exp.amount) || 0;
-      }
       if (exp.isRecurring) recurringCount += 1;
     }
 
@@ -506,7 +474,7 @@ export function buildSelectiveXosContext(params: {
         date: e.date,
         paymentMethod: e.paymentMethod,
         isRecurring: Boolean(e.isRecurring),
-        fromDebtRepayment: Boolean(e.debtRepaymentId || e.category === 'Debt Repayment')
+        fromNote: Boolean(e.sourceNoteId)
       }));
 
     const recentAllTimeTransactions =
@@ -522,7 +490,7 @@ export function buildSelectiveXosContext(params: {
               date: e.date,
               paymentMethod: e.paymentMethod,
               isRecurring: Boolean(e.isRecurring),
-              fromDebtRepayment: Boolean(e.debtRepaymentId || e.category === 'Debt Repayment')
+              fromNote: Boolean(e.sourceNoteId)
             }))
         : undefined;
 
@@ -532,8 +500,6 @@ export function buildSelectiveXosContext(params: {
       omittedTransactionsCount: Math.max(0, targetExpenses.length - recentTransactions.length),
       total,
       totalFormatted: fmt(total),
-      debtRepaymentIncludedTotal: Number(debtRepaymentExpenseTotal.toFixed(2)),
-      debtRepaymentIncludedFormatted: fmt(debtRepaymentExpenseTotal),
       recurringTransactionsCount: recurringCount,
       byCategory,
       allTime: {
@@ -673,75 +639,6 @@ export function buildSelectiveXosContext(params: {
       },
       recentEntries,
       ...(recentAllTimeEntries ? { recentAllTimeEntries } : {})
-    };
-  }
-
-  if (modulesSet.has('debt')) {
-    const receivableSummary = calculateDebtSummary(params.data.debts, params.data.debtRepayments);
-    const { totalToReceive, totalToPay } = calculateSeparateDebtTotals(
-      params.data.debts,
-      params.data.debtRepayments
-    );
-
-    const debtItems = params.data.debts
-      .map(d => {
-        const remaining = calculateDebtOutstanding(d, params.data.debtRepayments);
-        return {
-          personName: d.person_name,
-          direction: d.direction === 'pay' ? 'money_to_pay' : 'money_owed_to_me',
-          originalAmount: d.original_amount,
-          originalAmountFormatted: fmt(d.original_amount),
-          remainingAmount: remaining,
-          remainingAmountFormatted: fmt(remaining),
-          status: d.status,
-          date: d.lent_date,
-          dueDate: d.due_date || null
-        };
-      })
-      .sort((a, b) => {
-        const aActive = a.status !== 'paid' && a.remainingAmount > 0 ? 0 : 1;
-        const bActive = b.status !== 'paid' && b.remainingAmount > 0 ? 0 : 1;
-        if (aActive !== bActive) return aActive - bActive;
-        return (b.date || '').localeCompare(a.date || '');
-      });
-
-    const activeToPayCount = debtItems.filter(d => d.direction === 'money_to_pay' && d.status !== 'paid' && d.remainingAmount > 0).length;
-    const activeToReceiveCount = debtItems.filter(d => d.direction === 'money_owed_to_me' && d.status !== 'paid' && d.remainingAmount > 0).length;
-    const paidCount = debtItems.filter(d => d.status === 'paid' || d.remainingAmount <= 0).length;
-    const displayedDebts = debtItems.slice(0, 20);
-
-    const recentRepayments = [...params.data.debtRepayments]
-      .sort((a, b) => (b.repayment_date || '').localeCompare(a.repayment_date || ''))
-      .slice(0, 10)
-      .map(r => {
-        const parent = params.data.debts.find(d => d.id === r.debt_id);
-        return {
-          personName: parent?.person_name || 'Unknown',
-          direction: parent?.direction === 'pay' ? 'money_to_pay' : 'money_owed_to_me',
-          amount: r.amount,
-          amountFormatted: fmt(r.amount),
-          date: r.repayment_date,
-          paymentMethod: r.payment_method || null
-        };
-      });
-
-    payload.debt = {
-      totalToReceive,
-      totalToReceiveFormatted: fmt(totalToReceive),
-      totalToPay,
-      totalToPayFormatted: fmt(totalToPay),
-      netDebtPosition: Number((totalToReceive - totalToPay).toFixed(2)),
-      netDebtPositionFormatted: fmt(totalToReceive - totalToPay),
-      counts: {
-        totalDebts: debtItems.length,
-        activeToPayCount,
-        activeToReceiveCount,
-        paidCount,
-        omittedDebtsCount: Math.max(0, debtItems.length - displayedDebts.length)
-      },
-      receivableStats: receivableSummary,
-      debts: displayedDebts,
-      recentRepayments
     };
   }
 
@@ -930,22 +827,6 @@ export function buildEntryCatalog(
     new Set((data.settings.customIncomeSources || []).map(s => s.trim()).filter(Boolean))
   );
 
-  const activeDebts = data.debts
-    .map(d => {
-      const remaining = calculateDebtOutstanding(d, data.debtRepayments);
-      return {
-        id: d.id,
-        personName: d.person_name.trim(),
-        direction: (d.direction === 'pay' ? 'pay' : 'receive') as 'receive' | 'pay',
-        originalAmount: Number(d.original_amount) || 0,
-        remainingAmount: remaining,
-        date: d.lent_date,
-        ...(d.description ? { description: d.description.slice(0, 120) } : {})
-      };
-    })
-    .filter(d => d.remainingAmount > 0.001)
-    .slice(0, 30);
-
   const archivedGoalSavingsIds = new Set(
     data.goals
       .filter(g => g.status === 'Archived' && g.savingsGoalId)
@@ -973,7 +854,6 @@ export function buildEntryCatalog(
       incomeSources.length > 0
         ? incomeSources
         : ['Salary', 'Freelance', 'Business', 'Gifts', 'Investments', 'Other'],
-    activeDebts,
     activeSavingsGoals
   };
 }

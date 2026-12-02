@@ -30,11 +30,8 @@ interface EditDraftState {
   title: string;
   category: string;
   source: string;
-  personName: string;
   date: string;
-  dueDate: string;
   paymentMethod: ValidPaymentMethod;
-  description: string;
   notes: string;
   savingsGoalId: string;
   transactionType: 'deposit' | 'withdrawal';
@@ -48,11 +45,8 @@ function buildInitialDraft(tx: ValidatedTransactionProposal): EditDraftState {
         title: tx.title,
         category: tx.category,
         source: '',
-        personName: '',
         date: tx.date,
-        dueDate: '',
         paymentMethod: tx.paymentMethod,
-        description: '',
         notes: tx.notes || '',
         savingsGoalId: '',
         transactionType: 'deposit'
@@ -63,42 +57,8 @@ function buildInitialDraft(tx: ValidatedTransactionProposal): EditDraftState {
         title: tx.title,
         category: '',
         source: tx.source,
-        personName: '',
         date: tx.date,
-        dueDate: '',
         paymentMethod: 'Cash',
-        description: '',
-        notes: tx.notes || '',
-        savingsGoalId: '',
-        transactionType: 'deposit'
-      };
-    case 'create_debt_receivable':
-    case 'create_debt_payable':
-      return {
-        amount: String(tx.amount),
-        title: '',
-        category: '',
-        source: '',
-        personName: tx.personName,
-        date: tx.date,
-        dueDate: tx.dueDate || '',
-        paymentMethod: 'Cash',
-        description: tx.description || '',
-        notes: tx.notes || '',
-        savingsGoalId: '',
-        transactionType: 'deposit'
-      };
-    case 'record_debt_repayment':
-      return {
-        amount: String(tx.amount),
-        title: '',
-        category: '',
-        source: '',
-        personName: tx.personName,
-        date: tx.date,
-        dueDate: '',
-        paymentMethod: tx.paymentMethod,
-        description: '',
         notes: tx.notes || '',
         savingsGoalId: '',
         transactionType: 'deposit'
@@ -109,11 +69,8 @@ function buildInitialDraft(tx: ValidatedTransactionProposal): EditDraftState {
         title: '',
         category: '',
         source: '',
-        personName: '',
         date: tx.date,
-        dueDate: '',
         paymentMethod: 'Cash',
-        description: '',
         notes: tx.note || '',
         savingsGoalId: tx.savingsGoalId,
         transactionType: tx.transactionType
@@ -127,12 +84,6 @@ function getIntentBadge(tx: ValidatedTransactionProposal): string {
       return 'Expense Preview';
     case 'create_income':
       return 'Income Preview';
-    case 'create_debt_receivable':
-      return 'Debt · Money to Receive';
-    case 'create_debt_payable':
-      return 'Debt · Money to Pay';
-    case 'record_debt_repayment':
-      return tx.direction === 'pay' ? 'Debt Repayment (Payable)' : 'Debt Repayment (Receivable)';
     case 'create_savings_transaction':
       return tx.transactionType === 'withdrawal' ? 'Savings Withdrawal' : 'Savings Deposit';
   }
@@ -213,75 +164,6 @@ export const TransactionPreviewCard: React.FC<TransactionPreviewCardProps> = ({
           source: draft.source.trim() || tx.source,
           title: cleanTitle.slice(0, 160),
           date: draft.date,
-          ...(draft.notes.trim() ? { notes: draft.notes.trim().slice(0, 400) } : {})
-        };
-        break;
-      }
-
-      case 'create_debt_receivable': {
-        const cleanPerson = draft.personName.trim();
-        if (!cleanPerson) {
-          setLocalError('Person name is required.');
-          return;
-        }
-        const dueRaw = draft.dueDate.trim();
-        if (dueRaw && !isValidStrictCalendarDate(dueRaw)) {
-          setLocalError('Due date must be a valid calendar date.');
-          return;
-        }
-        nextCandidate = {
-          intent: 'create_debt_receivable',
-          direction: 'receive',
-          personName: cleanPerson.slice(0, 120),
-          amount: Number(amountNum.toFixed(2)),
-          date: draft.date,
-          ...(dueRaw ? { dueDate: dueRaw } : {}),
-          ...(draft.description.trim() ? { description: draft.description.trim().slice(0, 200) } : {}),
-          ...(draft.notes.trim() ? { notes: draft.notes.trim().slice(0, 400) } : {})
-        };
-        break;
-      }
-
-      case 'create_debt_payable': {
-        const cleanPerson = draft.personName.trim();
-        if (!cleanPerson) {
-          setLocalError('Person name is required.');
-          return;
-        }
-        const dueRaw = draft.dueDate.trim();
-        if (dueRaw && !isValidStrictCalendarDate(dueRaw)) {
-          setLocalError('Due date must be a valid calendar date.');
-          return;
-        }
-        nextCandidate = {
-          intent: 'create_debt_payable',
-          direction: 'pay',
-          personName: cleanPerson.slice(0, 120),
-          amount: Number(amountNum.toFixed(2)),
-          date: draft.date,
-          ...(dueRaw ? { dueDate: dueRaw } : {}),
-          ...(draft.description.trim() ? { description: draft.description.trim().slice(0, 200) } : {}),
-          ...(draft.notes.trim() ? { notes: draft.notes.trim().slice(0, 400) } : {})
-        };
-        break;
-      }
-
-      case 'record_debt_repayment': {
-        if (amountNum > tx.remainingBefore + 0.001) {
-          setLocalError(`Repayment cannot exceed remaining balance (${fmt(tx.remainingBefore)}).`);
-          return;
-        }
-        const remainingAfter = Math.max(0, Number((tx.remainingBefore - amountNum).toFixed(2)));
-        nextCandidate = {
-          intent: 'record_debt_repayment',
-          debtId: tx.debtId,
-          personName: tx.personName,
-          direction: tx.direction,
-          amount: Number(amountNum.toFixed(2)),
-          remainingBefore: tx.remainingBefore,
-          remainingAfter,
-          date: draft.date,
-          paymentMethod: draft.paymentMethod,
           ...(draft.notes.trim() ? { notes: draft.notes.trim().slice(0, 400) } : {})
         };
         break;
@@ -481,62 +363,6 @@ export const TransactionPreviewCard: React.FC<TransactionPreviewCardProps> = ({
               </>
             )}
 
-            {(tx.intent === 'create_debt_receivable' || tx.intent === 'create_debt_payable') && (
-              <>
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium text-[#6e6e73]">Person</span>
-                  <input
-                    type="text"
-                    value={draft.personName}
-                    onChange={(e) => setDraft(prev => ({ ...prev, personName: e.target.value }))}
-                    className={fieldInputClass}
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium text-[#6e6e73]">Due Date (Optional)</span>
-                  <input
-                    type="date"
-                    value={draft.dueDate}
-                    onChange={(e) => setDraft(prev => ({ ...prev, dueDate: e.target.value }))}
-                    className={fieldInputClass}
-                  />
-                </label>
-
-                <label className="block space-y-1 sm:col-span-2">
-                  <span className="text-[11px] font-medium text-[#6e6e73]">Description</span>
-                  <input
-                    type="text"
-                    value={draft.description}
-                    onChange={(e) => setDraft(prev => ({ ...prev, description: e.target.value }))}
-                    className={fieldInputClass}
-                  />
-                </label>
-              </>
-            )}
-
-            {tx.intent === 'record_debt_repayment' && (
-              <label className="block space-y-1 sm:col-span-2">
-                <span className="text-[11px] font-medium text-[#6e6e73]">Payment Method</span>
-                <select
-                  value={draft.paymentMethod}
-                  onChange={(e) =>
-                    setDraft(prev => ({
-                      ...prev,
-                      paymentMethod: e.target.value as ValidPaymentMethod
-                    }))
-                  }
-                  className={fieldInputClass}
-                >
-                  {ALLOWED_PAYMENT_METHODS.map(pm => (
-                    <option key={pm} value={pm}>
-                      {pm}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-
             {tx.intent === 'create_savings_transaction' && (
               <>
                 {catalog.activeSavingsGoals.length > 0 && (
@@ -661,57 +487,6 @@ export const TransactionPreviewCard: React.FC<TransactionPreviewCardProps> = ({
                   <div className="col-span-2">
                     <span className="text-[#86868b] block">Notes</span>
                     <span className="text-[#6e6e73]">{tx.notes}</span>
-                  </div>
-                )}
-              </>
-            )}
-
-            {(tx.intent === 'create_debt_receivable' || tx.intent === 'create_debt_payable') && (
-              <>
-                <div>
-                  <span className="text-[#86868b] block">Person</span>
-                  <span className="font-medium text-[#1d1d1f]">{tx.personName}</span>
-                </div>
-                <div>
-                  <span className="text-[#86868b] block">Direction</span>
-                  <span className="font-medium text-[#1d1d1f]">
-                    {tx.direction === 'receive' ? 'Money to Receive' : 'Money to Pay'}
-                  </span>
-                </div>
-                {tx.dueDate && (
-                  <div>
-                    <span className="text-[#86868b] block">Due Date</span>
-                    <span className="font-medium text-[#1d1d1f] tabular-nums">{tx.dueDate}</span>
-                  </div>
-                )}
-                {tx.description && (
-                  <div className="col-span-2">
-                    <span className="text-[#86868b] block">Description</span>
-                    <span className="text-[#6e6e73]">{tx.description}</span>
-                  </div>
-                )}
-              </>
-            )}
-
-            {tx.intent === 'record_debt_repayment' && (
-              <>
-                <div>
-                  <span className="text-[#86868b] block">Person</span>
-                  <span className="font-medium text-[#1d1d1f]">{tx.personName}</span>
-                </div>
-                <div>
-                  <span className="text-[#86868b] block">Payment</span>
-                  <span className="font-medium text-[#1d1d1f]">{tx.paymentMethod}</span>
-                </div>
-                <div className="col-span-2">
-                  <span className="text-[#86868b] block">Remaining Balance</span>
-                  <span className="font-medium text-[#1d1d1f] font-mono tabular-nums">
-                    {fmt(tx.remainingBefore)} → {fmt(tx.remainingAfter)}
-                  </span>
-                </div>
-                {tx.direction === 'pay' && (
-                  <div className="col-span-2 text-[11px] text-[#0071e3]">
-                    Also logs a linked Debt Repayment expense automatically.
                   </div>
                 )}
               </>

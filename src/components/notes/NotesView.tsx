@@ -1,31 +1,44 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Archive,
   ArrowLeft,
+  ArrowRightCircle,
   CheckCircle2,
   Edit3,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useXOSData } from '../../hooks/useXOSData';
 import { notesService } from '../../services/notesService';
 import {
-  NOTE_TYPE_OPTIONS,
+  NOTE_CATEGORY_OPTIONS,
+  NOTE_PERIOD_OPTIONS,
+  NOTE_STATUS_OPTIONS,
   Note,
+  NoteCategoryFilter,
   NoteFormInput,
+  NotePeriodScope,
   NoteSortOrder,
-  NoteTypeFilter,
+  NoteStatus,
+  NoteStatusFilter,
+  getNoteStatusLabel,
   getNoteTypeLabel
 } from '../../types/notes';
 import {
+  MONTH_NAMES_FULL,
+  calculateNotesPlannerSummary,
   filterAndSortNotes,
   formatNoteBudget,
-  formatNoteDetailedTimestamp
+  formatNoteDetailedTimestamp,
+  formatNotePlannedPeriod
 } from '../../utils/noteValidation';
-import { formatHumanDate } from '../../utils/formatters';
+import { formatCurrency, formatHumanDate, getIstTodayString } from '../../utils/formatters';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   PageHeader,
@@ -37,16 +50,25 @@ import { NotesList } from './NotesList';
 import { NoteEditor } from './NoteEditor';
 import { DeleteNoteDialog } from './DeleteNoteDialog';
 import { NotesEmptyState } from './NotesEmptyState';
+import { NoteToExpenseModal } from './NoteToExpenseModal';
 
 export const NotesView: React.FC = () => {
   const { user } = useAuth();
+  const { settings, expenses } = useXOSData();
+  const currency = settings.currency || 'INR';
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [noteTypeFilter, setNoteTypeFilter] = useState<NoteTypeFilter>('all');
+  const [periodScope, setPeriodScope] = useState<NotePeriodScope>('all');
+  const [selectedYear, setSelectedYear] = useState<number | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
+  const [customStartDate, setCustomStartDate] = useState('');
+  const [customEndDate, setCustomEndDate] = useState('');
+  const [statusFilter, setStatusFilter] = useState<NoteStatusFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<NoteCategoryFilter>('all');
   const [sortOrder, setSortOrder] = useState<NoteSortOrder>('updated_desc');
 
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
@@ -54,6 +76,9 @@ export const NotesView: React.FC = () => {
 
   const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
   const [editingNote, setEditingNote] = useState<Note | null>(null);
+
+  const [convertTarget, setConvertTarget] = useState<Note | null>(null);
+  const [isUpdatingStatusId, setIsUpdatingStatusId] = useState<string | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<Note | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -64,6 +89,7 @@ export const NotesView: React.FC = () => {
   const mountedRef = useRef(true);
   const fetchSeqRef = useRef(0);
   const isDeletingRef = useRef(false);
+  const isUpdatingStatusRef = useRef(false);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -105,7 +131,9 @@ export const NotesView: React.FC = () => {
       if (import.meta.env?.DEV) {
         console.error('Failed to load notes:', err);
       }
-      setFetchError(sanitizeDatabaseErrorMessage(err, 'Could not load your notes. Please check your connection and try again.'));
+      setFetchError(
+        sanitizeDatabaseErrorMessage(err, 'Could not load your planner notes. Please check your connection and try again.')
+      );
     } finally {
       if (mountedRef.current && seq === fetchSeqRef.current) {
         setLoading(false);
@@ -123,14 +151,66 @@ export const NotesView: React.FC = () => {
     loadNotes();
   }, [user?.id, loadNotes]);
 
+  const convertedSourceNoteIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const exp of expenses) {
+      if (exp.sourceNoteId) ids.add(exp.sourceNoteId);
+    }
+    return ids;
+  }, [expenses]);
+
+  const availableYears = useMemo(() => {
+    const currentYear = Number(getIstTodayString().slice(0, 4));
+    const years = new Set<number>([currentYear - 1, currentYear, currentYear + 1]);
+    for (const note of notes) {
+      if (note.plannedYear) years.add(note.plannedYear);
+      if (note.targetDate && /^\d{4}/.test(note.targetDate)) {
+        years.add(Number(note.targetDate.slice(0, 4)));
+      }
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }, [notes]);
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>(NOTE_CATEGORY_OPTIONS);
+    for (const note of notes) {
+      if (note.category && note.category.trim()) {
+        set.add(note.category.trim());
+      }
+    }
+    return Array.from(set);
+  }, [notes]);
+
   const filteredNotes = useMemo(
     () =>
       filterAndSortNotes(notes, {
         searchQuery,
-        noteTypeFilter,
+        categoryFilter,
+        statusFilter,
+        periodScope,
+        selectedYear,
+        selectedMonth,
+        customStartDate,
+        customEndDate,
         sortOrder
       }),
-    [notes, searchQuery, noteTypeFilter, sortOrder]
+    [
+      notes,
+      searchQuery,
+      categoryFilter,
+      statusFilter,
+      periodScope,
+      selectedYear,
+      selectedMonth,
+      customStartDate,
+      customEndDate,
+      sortOrder
+    ]
+  );
+
+  const plannerSummary = useMemo(
+    () => calculateNotesPlannerSummary(filteredNotes),
+    [filteredNotes]
   );
 
   // Keep desktop selection aligned with visible notes
@@ -161,13 +241,44 @@ export const NotesView: React.FC = () => {
         if (!mountedRef.current) return;
         setNotes(prev => prev.map(n => (n.id === updated.id ? updated : n)));
         setSelectedNoteId(updated.id);
-        showFeedback('success', 'Note updated.');
+        showFeedback('success', 'Planner note updated.');
       } else {
         const created = await notesService.createNote(input);
         if (!mountedRef.current) return;
         setNotes(prev => [created, ...prev]);
         setSelectedNoteId(created.id);
-        showFeedback('success', 'Note saved.');
+        showFeedback('success', 'Planner note saved.');
+      }
+    },
+    [showFeedback]
+  );
+
+  const handleChangeStatus = useCallback(
+    async (note: Note, nextStatus: NoteStatus) => {
+      if (isUpdatingStatusRef.current) return;
+      isUpdatingStatusRef.current = true;
+      setIsUpdatingStatusId(note.id);
+
+      try {
+        const updated = await notesService.updateNoteStatus(note.id, nextStatus, note.updatedAt);
+        if (!mountedRef.current) return;
+        setNotes(prev => prev.map(n => (n.id === updated.id ? updated : n)));
+        showFeedback('success', `Marked as ${getNoteStatusLabel(nextStatus)}.`);
+      } catch (err) {
+        if (import.meta.env?.DEV) {
+          console.error('Failed to update note status:', err);
+        }
+        if (mountedRef.current) {
+          showFeedback(
+            'error',
+            sanitizeDatabaseErrorMessage(err, 'Could not update note status. Please try again.')
+          );
+        }
+      } finally {
+        isUpdatingStatusRef.current = false;
+        if (mountedRef.current) {
+          setIsUpdatingStatusId(null);
+        }
       }
     },
     [showFeedback]
@@ -207,13 +318,36 @@ export const NotesView: React.FC = () => {
     }
   }, [deleteTarget, selectedNoteId, showFeedback]);
 
-  const hasActiveFilters = searchQuery.trim() !== '' || noteTypeFilter !== 'all';
+  const handleClearFilters = () => {
+    setSearchQuery('');
+    setPeriodScope('all');
+    setSelectedYear(null);
+    setSelectedMonth(null);
+    setCustomStartDate('');
+    setCustomEndDate('');
+    setStatusFilter('all');
+    setCategoryFilter('all');
+  };
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    periodScope !== 'all' ||
+    selectedYear !== null ||
+    selectedMonth !== null ||
+    customStartDate !== '' ||
+    customEndDate !== '' ||
+    statusFilter !== 'all' ||
+    categoryFilter !== 'all';
+
+  const selectedIsConverted = Boolean(
+    selectedNote && (selectedNote.linkedExpenseId || convertedSourceNoteIds.has(selectedNote.id))
+  );
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Notes"
-        description="Capture purchase plans, shopping lists, reminders, and personal notes."
+        title="Financial Planner & Notes"
+        description="Plan upcoming income, bills, budgets, and personal notes without changing your ledgers until converted."
         actions={
           <button
             onClick={openCreateModal}
@@ -221,7 +355,7 @@ export const NotesView: React.FC = () => {
             className={PRIMARY_BUTTON_CLASS}
           >
             <Plus className="w-4 h-4" />
-            <span>New Note</span>
+            <span>New Plan</span>
           </button>
         }
       />
@@ -255,19 +389,115 @@ export const NotesView: React.FC = () => {
         </div>
       )}
 
-      {/* Search, Filter & Sort Controls */}
+      {/* Planner Summary Strip */}
+      {!loading && !fetchError && notes.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <SectionCard padding="md">
+            <span className="block text-xs font-medium text-[#6e6e73]">Planned Total</span>
+            <p className="mt-1.5 text-xl font-semibold text-[#1d1d1f] tracking-[-0.02em] tabular-nums">
+              {formatCurrency(plannerSummary.pendingTotal, currency)}
+            </p>
+            <p className="mt-1 text-xs text-[#6e6e73] tabular-nums">
+              {plannerSummary.plannedTotal !== plannerSummary.pendingTotal
+                ? `${formatCurrency(plannerSummary.plannedTotal, currency)} incl. completed`
+                : `${plannerSummary.decidedAmountCount} items with decided budget`}
+            </p>
+          </SectionCard>
+
+          <SectionCard padding="md">
+            <span className="block text-xs font-medium text-[#6e6e73]">Pending Items</span>
+            <p className="mt-1.5 text-xl font-semibold text-[#1d1d1f] tracking-[-0.02em] tabular-nums">
+              {plannerSummary.pendingCount}
+            </p>
+            <p className="mt-1 text-xs text-[#6e6e73] tabular-nums">
+              {plannerSummary.archivedCount > 0
+                ? `${plannerSummary.archivedCount} archived`
+                : 'Open plans & reminders'}
+            </p>
+          </SectionCard>
+
+          <SectionCard padding="md">
+            <span className="block text-xs font-medium text-[#6e6e73]">Completed / Converted</span>
+            <p className="mt-1.5 text-xl font-semibold text-[#1f7a4c] tracking-[-0.02em] tabular-nums">
+              {plannerSummary.completedCount}
+            </p>
+            <p className="mt-1 text-xs text-[#6e6e73] tabular-nums">
+              {plannerSummary.convertedCount} added to Expenses
+            </p>
+          </SectionCard>
+        </div>
+      )}
+
+      {/* Search, Period, Month/Year, Category, Status & Sort Controls */}
       {notes.length > 0 && (
         <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            {/* Search Input */}
+          {/* Period Segmented Track */}
+          <div
+            className="inline-flex items-center gap-1 bg-[#f5f5f7] p-1 rounded-xl max-w-full overflow-x-auto no-scrollbar"
+            role="tablist"
+            aria-label="Filter planner by period"
+          >
+            {NOTE_PERIOD_OPTIONS.map((opt) => {
+              const active = periodScope === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setPeriodScope(opt.value)}
+                  className={`min-h-[38px] sm:min-h-[32px] px-3 py-1 text-xs rounded-lg whitespace-nowrap shrink-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${
+                    active
+                      ? 'bg-white text-[#1d1d1f] font-semibold shadow-2xs ring-1 ring-black/[0.05]'
+                      : 'text-[#6e6e73] font-medium hover:text-[#1d1d1f]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Custom Date Range Inputs */}
+          {periodScope === 'custom_dates' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-lg">
+              <div>
+                <label htmlFor="notes-custom-start" className="block text-[11px] font-medium text-[#6e6e73] mb-1">
+                  Start date
+                </label>
+                <input
+                  id="notes-custom-start"
+                  type="date"
+                  value={customStartDate}
+                  onChange={(e) => setCustomStartDate(e.target.value)}
+                  className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-1.5 text-base md:text-sm text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="notes-custom-end" className="block text-[11px] font-medium text-[#6e6e73] mb-1">
+                  End date
+                </label>
+                <input
+                  id="notes-custom-end"
+                  type="date"
+                  value={customEndDate}
+                  onChange={(e) => setCustomEndDate(e.target.value)}
+                  className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-1.5 text-base md:text-sm text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] tabular-nums"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Search + Dropdown Filters */}
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-[#86868b] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search notes by title or content..."
-                aria-label="Search notes by title or content"
+                placeholder="Search plans by title, category, or content..."
+                aria-label="Search plans by title, category, or content"
                 className="w-full min-h-[44px] sm:min-h-[40px] pl-10 pr-9 py-2 text-base md:text-sm text-[#1d1d1f] bg-[#f5f5f7] border border-transparent focus:bg-white focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15 rounded-xl placeholder:text-[#86868b] transition-colors focus:outline-none"
               />
               {searchQuery && (
@@ -282,61 +512,76 @@ export const NotesView: React.FC = () => {
               )}
             </div>
 
-            {/* Sort Selector */}
-            <div className="shrink-0">
-              <label htmlFor="notes-sort-order" className="sr-only">
-                Sort notes
-              </label>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <select
+                aria-label="Filter by month"
+                value={selectedMonth ? String(selectedMonth) : ''}
+                onChange={(e) => setSelectedMonth(e.target.value ? Number(e.target.value) : null)}
+                className="min-h-[44px] sm:min-h-[40px] px-3 py-2 text-base md:text-sm font-medium text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] cursor-pointer"
+              >
+                <option value="">All Months</option>
+                {MONTH_NAMES_FULL.map((mName, idx) => (
+                  <option key={mName} value={String(idx + 1)}>
+                    {mName}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by year"
+                value={selectedYear ? String(selectedYear) : ''}
+                onChange={(e) => setSelectedYear(e.target.value ? Number(e.target.value) : null)}
+                className="min-h-[44px] sm:min-h-[40px] px-3 py-2 text-base md:text-sm font-medium text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] cursor-pointer tabular-nums"
+              >
+                <option value="">All Years</option>
+                {availableYears.map((yr) => (
+                  <option key={yr} value={String(yr)}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as NoteStatusFilter)}
+                className="min-h-[44px] sm:min-h-[40px] px-3 py-2 text-base md:text-sm font-medium text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] cursor-pointer"
+              >
+                <option value="all">All Status</option>
+                {NOTE_STATUS_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by category"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value as NoteCategoryFilter)}
+                className="min-h-[44px] sm:min-h-[40px] px-3 py-2 text-base md:text-sm font-medium text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] cursor-pointer"
+              >
+                <option value="all">All Categories</option>
+                {availableCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+
               <select
                 id="notes-sort-order"
+                aria-label="Sort notes"
                 value={sortOrder}
                 onChange={(e) => setSortOrder(e.target.value as NoteSortOrder)}
-                className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-3.5 py-2 text-base md:text-sm font-medium text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15 cursor-pointer"
+                className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-base md:text-sm font-medium text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] cursor-pointer"
               >
                 <option value="updated_desc">Recently updated</option>
                 <option value="updated_asc">Oldest first</option>
+                <option value="target_date_asc">Target date soonest</option>
+                <option value="amount_desc">Highest budget</option>
               </select>
             </div>
-          </div>
-
-          {/* Interactive Note Type Segmented Filter Track */}
-          <div
-            className="inline-flex items-center gap-1 bg-[#f5f5f7] p-1 rounded-xl max-w-full overflow-x-auto no-scrollbar"
-            role="tablist"
-            aria-label="Filter by note type"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={noteTypeFilter === 'all'}
-              onClick={() => setNoteTypeFilter('all')}
-              className={`min-h-[38px] sm:min-h-[32px] px-3 py-1 text-xs rounded-lg whitespace-nowrap shrink-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${
-                noteTypeFilter === 'all'
-                  ? 'bg-white text-[#1d1d1f] font-semibold shadow-2xs ring-1 ring-black/[0.05]'
-                  : 'text-[#6e6e73] font-medium hover:text-[#1d1d1f]'
-              }`}
-            >
-              All
-            </button>
-            {NOTE_TYPE_OPTIONS.map((opt) => {
-              const active = noteTypeFilter === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setNoteTypeFilter(opt.value)}
-                  className={`min-h-[38px] sm:min-h-[32px] px-3 py-1 text-xs rounded-lg whitespace-nowrap shrink-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${
-                    active
-                      ? 'bg-white text-[#1d1d1f] font-semibold shadow-2xs ring-1 ring-black/[0.05]'
-                      : 'text-[#6e6e73] font-medium hover:text-[#1d1d1f]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
           </div>
         </div>
       )}
@@ -356,7 +601,7 @@ export const NotesView: React.FC = () => {
           <div className="space-y-3">
             <AlertCircle className="w-6 h-6 text-[#c92a2a] mx-auto" />
             <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-[#1d1d1f]">Unable to load notes</h3>
+              <h3 className="text-sm font-semibold text-[#1d1d1f]">Unable to load planner notes</h3>
               <p className="text-xs text-[#6e6e73] max-w-md mx-auto">{fetchError}</p>
             </div>
             <button
@@ -374,17 +619,14 @@ export const NotesView: React.FC = () => {
       ) : filteredNotes.length === 0 ? (
         <SectionCard padding="lg" className="text-center">
           <div className="space-y-3">
-            <h3 className="text-sm font-semibold text-[#1d1d1f]">No matching notes</h3>
+            <h3 className="text-sm font-semibold text-[#1d1d1f]">No matching planner items</h3>
             <p className="text-xs text-[#6e6e73]">
-              No notes matched your current search or note type filter.
+              No notes matched your selected period, month/year, category, status, or search filters.
             </p>
             {hasActiveFilters && (
               <button
                 type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setNoteTypeFilter('all');
-                }}
+                onClick={handleClearFilters}
                 className={SECONDARY_BUTTON_CLASS}
               >
                 Clear Filters
@@ -398,17 +640,27 @@ export const NotesView: React.FC = () => {
           <div className={`lg:col-span-5 ${mobileReaderOpen ? 'hidden lg:block' : 'block'}`}>
             <div className="flex items-center justify-between mb-2.5 text-xs text-[#6e6e73]">
               <span className="tabular-nums">
-                Showing {filteredNotes.length} {filteredNotes.length === 1 ? 'note' : 'notes'}
+                Showing {filteredNotes.length} {filteredNotes.length === 1 ? 'item' : 'items'}
               </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="text-xs font-medium text-[#0071e3] hover:underline cursor-pointer"
+                >
+                  Reset filters
+                </button>
+              )}
             </div>
             <NotesList
               notes={filteredNotes}
+              currency={currency}
               selectedNoteId={selectedNote?.id || null}
               onSelectNote={handleSelectNote}
             />
           </div>
 
-          {/* Right Column / Mobile Reader: Complete Note Content */}
+          {/* Right Column / Mobile Reader: Complete Planner Note */}
           {selectedNote && (
             <SectionCard
               padding="lg"
@@ -428,12 +680,24 @@ export const NotesView: React.FC = () => {
                 </button>
               </div>
 
-              {/* Note Header & Actions */}
+              {/* Note Header & Primary Conversion CTA */}
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#6e6e73]">
+                    <span
+                      className={`font-semibold ${
+                        selectedNote.status === 'completed'
+                          ? 'text-[#1f7a4c]'
+                          : selectedNote.status === 'archived'
+                            ? 'text-[#86868b]'
+                            : 'text-[#0071e3]'
+                      }`}
+                    >
+                      {getNoteStatusLabel(selectedNote.status)}
+                    </span>
+                    <span aria-hidden="true">·</span>
                     <span className="font-medium text-[#1d1d1f]">
-                      {getNoteTypeLabel(selectedNote.noteType)}
+                      {selectedNote.category || getNoteTypeLabel(selectedNote.noteType)}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">
@@ -445,7 +709,23 @@ export const NotesView: React.FC = () => {
                   </h3>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {!selectedIsConverted ? (
+                    <button
+                      type="button"
+                      onClick={() => setConvertTarget(selectedNote)}
+                      className={PRIMARY_BUTTON_CLASS}
+                    >
+                      <ArrowRightCircle className="w-3.5 h-3.5" />
+                      <span>Add to Expenses</span>
+                    </button>
+                  ) : (
+                    <span className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0071e3] bg-[#e8f2ff]/60 rounded-xl">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Added to Expenses</span>
+                    </span>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => openEditModal(selectedNote)}
@@ -454,37 +734,37 @@ export const NotesView: React.FC = () => {
                     <Edit3 className="w-3.5 h-3.5" />
                     <span>Edit</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDeleteError(null);
-                      setDeleteTarget(selectedNote);
-                    }}
-                    className="min-h-[44px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-[#c92a2a] bg-[#fef2f2] hover:bg-[#fee2e2] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c92a2a]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete</span>
-                  </button>
                 </div>
               </div>
 
               {/* Clean Hairline Planning Metadata Strip */}
-              <div className="mt-4 py-3 border-y border-black/[0.06] grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="mt-4 py-3 border-y border-black/[0.06] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div>
                   <span className="block text-[#6e6e73]">Estimated budget</span>
                   <span
                     className={`mt-0.5 block font-semibold tabular-nums ${
-                      selectedNote.estimatedAmount !== null ? 'text-[#1d1d1f]' : 'text-[#6e6e73] font-medium'
+                      selectedNote.estimatedAmount !== null
+                        ? 'text-[#1d1d1f]'
+                        : 'text-[#6e6e73] font-medium'
                     }`}
                   >
-                    {formatNoteBudget(selectedNote.estimatedAmount)}
+                    {formatNoteBudget(selectedNote.estimatedAmount, currency)}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="block text-[#6e6e73]">Planned period</span>
+                  <span className="mt-0.5 block font-medium text-[#1d1d1f] tabular-nums">
+                    {formatNotePlannedPeriod(selectedNote)}
                   </span>
                 </div>
 
                 <div>
                   <span className="block text-[#6e6e73]">Target date</span>
                   <span className="mt-0.5 block font-medium text-[#1d1d1f] tabular-nums">
-                    {selectedNote.targetDate ? formatHumanDate(selectedNote.targetDate) : 'Optional / Not set'}
+                    {selectedNote.targetDate
+                      ? formatHumanDate(selectedNote.targetDate)
+                      : 'Optional / Not set'}
                   </span>
                 </div>
 
@@ -498,10 +778,14 @@ export const NotesView: React.FC = () => {
 
               {/* Full Note Content */}
               <div className="mt-5">
-                <h4 className="text-xs font-medium text-[#6e6e73] mb-2">Content</h4>
-                <div className="text-sm text-[#1d1d1f] leading-relaxed whitespace-pre-wrap break-words">
-                  {selectedNote.content}
-                </div>
+                <h4 className="text-xs font-medium text-[#6e6e73] mb-2">Notes / Details</h4>
+                {selectedNote.content.trim() ? (
+                  <div className="text-sm text-[#1d1d1f] leading-relaxed whitespace-pre-wrap break-words">
+                    {selectedNote.content}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#86868b] italic">No checklist or description entered.</p>
+                )}
               </div>
 
               {/* Optional Additional Details */}
@@ -513,6 +797,67 @@ export const NotesView: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              {/* Quick Planner Actions */}
+              <div className="mt-6 pt-4 border-t border-black/[0.06] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedNote.status !== 'completed' ? (
+                    <button
+                      type="button"
+                      disabled={isUpdatingStatusId === selectedNote.id}
+                      onClick={() => handleChangeStatus(selectedNote, 'completed')}
+                      className={SECONDARY_BUTTON_CLASS}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#1f7a4c]" />
+                      <span>Mark Completed</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isUpdatingStatusId === selectedNote.id}
+                      onClick={() => handleChangeStatus(selectedNote, 'pending')}
+                      className={SECONDARY_BUTTON_CLASS}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reopen as Pending</span>
+                    </button>
+                  )}
+
+                  {selectedNote.status !== 'archived' ? (
+                    <button
+                      type="button"
+                      disabled={isUpdatingStatusId === selectedNote.id}
+                      onClick={() => handleChangeStatus(selectedNote, 'archived')}
+                      className={SECONDARY_BUTTON_CLASS}
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>Archive</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isUpdatingStatusId === selectedNote.id}
+                      onClick={() => handleChangeStatus(selectedNote, 'pending')}
+                      className={SECONDARY_BUTTON_CLASS}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Restore</span>
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteTarget(selectedNote);
+                  }}
+                  className="min-h-[44px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-[#c92a2a] bg-[#fef2f2] hover:bg-[#fee2e2] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c92a2a]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
+              </div>
             </SectionCard>
           )}
         </div>
@@ -522,8 +867,31 @@ export const NotesView: React.FC = () => {
       <NoteEditor
         isOpen={isEditorOpen}
         editingNote={editingNote}
+        currency={currency}
         onSave={handleSaveNote}
         onClose={() => setIsEditorOpen(false)}
+      />
+
+      {/* Explicit Note -> Expense Conversion Modal */}
+      <NoteToExpenseModal
+        isOpen={Boolean(convertTarget)}
+        note={convertTarget}
+        currency={currency}
+        expenseCategories={settings.customExpenseCategories || []}
+        existingExpenses={expenses}
+        onNoteUpdated={(updated) => {
+          setNotes(prev => prev.map(n => (n.id === updated.id ? updated : n)));
+          setSelectedNoteId(updated.id);
+        }}
+        onNoteDeleted={(deletedId) => {
+          setNotes(prev => prev.filter(n => n.id !== deletedId));
+          if (selectedNoteId === deletedId) {
+            setSelectedNoteId(null);
+            setMobileReaderOpen(false);
+          }
+        }}
+        onNotify={showFeedback}
+        onClose={() => setConvertTarget(null)}
       />
 
       {/* Delete Confirmation Dialog */}

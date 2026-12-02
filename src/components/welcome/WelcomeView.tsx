@@ -153,7 +153,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
             distance={8}
             className="mt-5 text-base sm:text-[19px] text-[#6e6e73] font-normal leading-relaxed max-w-2xl mx-auto"
           >
-            Track expenses, income, debt, work attendance, daily salary, goals, savings, personal notes, and OVELIS AI in one personal workspace.
+            Track expenses, income, work attendance, daily salary, goals, savings, financial planning notes, and OVELIS AI in one personal workspace.
           </BlurText>
 
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3.5">
@@ -201,10 +201,10 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                     <span>Money</span>
                   </div>
                   <h3 className="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-[#1d1d1f] leading-snug">
-                    Expenses, income, and debt in clear view.
+                    Expenses, income, and planned items in clear view.
                   </h3>
                   <p className="text-sm text-[#6e6e73] leading-relaxed">
-                    Log daily spending and income by category and payment method, and track money owed or receivable with remaining balances.
+                    Log daily spending and income by category and payment method, and plan upcoming bills or payments in Notes before converting them to expenses.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-5 border-t border-black/[0.06]">
@@ -217,8 +217,8 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                     <p className="mt-0.5 text-sm font-semibold text-[#1d1d1f]">Categorized entries</p>
                   </div>
                   <div>
-                    <p className="text-xs text-[#6e6e73]">Debt</p>
-                    <p className="mt-0.5 text-sm font-semibold text-[#1d1d1f]">Payable &amp; receivable</p>
+                    <p className="text-xs text-[#6e6e73]">Planner</p>
+                    <p className="mt-0.5 text-sm font-semibold text-[#1d1d1f]">Notes &amp; reminders</p>
                   </div>
                 </div>
               </article>

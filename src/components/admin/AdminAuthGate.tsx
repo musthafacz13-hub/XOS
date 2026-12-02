@@ -26,23 +26,23 @@ interface AdminSessionApiResponse {
 const OWNER_DIAGNOSTIC_LABELS: Record<string, { title: string; hint: string }> = {
   OWNER_ROLE_MISSING: {
     title: 'Owner Auth Role Missing',
-    hint: 'Run npx tsx scripts/provision-owner-admin.ts on the server, then sign out and sign back in to refresh your JWT.'
+    hint: 'Run npx tsx scripts/provision-owner-admin.ts on the server, then click Retry Verification or sign out and sign back in with Password or Google.'
   },
   ADMIN_DIRECTORY_RECORD_MISSING: {
     title: 'Admin Directory Record Missing',
-    hint: 'Apply supabase/migrations/20261201_admin_role_rbac.sql and run npx tsx scripts/provision-owner-admin.ts.'
+    hint: 'Apply supabase/migrations/20261201_admin_role_rbac.sql and run npx tsx scripts/provision-owner-admin.ts, then click Retry Verification.'
   },
   ADMIN_ACCOUNT_INACTIVE: {
     title: 'Admin Account Inactive',
-    hint: 'Reactivate the owner record in public.admin_users (is_active = true) or run npx tsx scripts/provision-owner-admin.ts.'
+    hint: 'Reactivate the owner record in public.admin_users (is_active = true) or run npx tsx scripts/provision-owner-admin.ts, then click Retry Verification.'
   },
   ADMIN_ROLE_MISMATCH: {
     title: 'Admin Role Mismatch',
-    hint: 'Ensure both Auth app_metadata.role and public.admin_users.role equal super_admin, then sign out and back in.'
+    hint: 'Ensure both Auth app_metadata.role and public.admin_users.role equal super_admin, then click Retry Verification or sign back in with Password or Google.'
   },
   OWNER_EMAIL_UNCONFIRMED: {
     title: 'Owner Email Confirmation Required',
-    hint: 'Verify that the owner account email is confirmed and active in Supabase Auth.'
+    hint: 'Verify that the owner account email is confirmed in Supabase Auth (or run scripts/provision-owner-admin.ts) without requesting repeated OTP links.'
   },
   SUPABASE_PROJECT_MISMATCH: {
     title: 'Supabase Project Mismatch',

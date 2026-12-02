@@ -6,10 +6,10 @@
  *  3. Manglish expense voice entry + IST yesterday resolution + confirm
  *  4. Malayalam number words (ഒന്നര ആയിരം, നൂറ്റമ്പത്, രണ്ടര നൂറ്) + confirm
  *  5. Income entry (English, Malayalam, Manglish) + persistence
- *  6. Debt receivable ("Money to Receive")
- *  7. Debt payable ("Money to Pay") — never confused with receivable
- *  8. Debt repayment for 'pay' debt -> updates debt balance + auto-creates linked Debt Repayment expense (never duplicate debt)
- *  9. Multiple matching debts -> interactive clarification / disambiguation options
+ *  6. (Debt module removed — verified unavailable)
+ *  7. (Debt module removed — verified unavailable)
+ *  8. (Debt module removed — verified unavailable)
+ *  9. (Debt module removed — verified unavailable)
  * 10. Savings transaction entry + balance update + multiple savings goals disambiguation
  * 11. Ambiguous amount rejection ("കുറച്ചു പണം", "some money") -> clarification, zero DB writes
  * 12. Negative/zero amount rejection ("-100", "0 rupees") -> clarification, zero DB writes
@@ -49,12 +49,12 @@ import {
   PENDING_TRANSACTION_TTL_MS,
   PendingTransactionProposal,
   subtractIstDays,
+  TransactionIntentType,
   validateAndNormalizeProposal
 } from '../services/ai/transactionSchemas';
 import {
   configureRepositoryBackendForTests,
-  repository,
-  serializeDebtDescription
+  repository
 } from '../services/repository';
 
 function assert(condition: boolean, message: string): asserts condition {
@@ -90,8 +90,6 @@ function makeSupabaseAuthOkFetch(): typeof fetch {
 interface MockDbTables {
   expenses: Array<Record<string, unknown>>;
   incomes: Array<Record<string, unknown>>;
-  debts: Array<Record<string, unknown>>;
-  debt_repayments: Array<Record<string, unknown>>;
   savings_goals: Array<Record<string, unknown>>;
   savings_transactions: Array<Record<string, unknown>>;
 }
@@ -104,8 +102,6 @@ function createInMemorySupabaseStub(options?: {
   const db: MockDbTables = {
     expenses: [],
     incomes: [],
-    debts: [],
-    debt_repayments: [],
     savings_goals: [],
     savings_transactions: []
   };
@@ -195,25 +191,7 @@ function createInMemorySupabaseStub(options?: {
                 ...insertPayload
               };
 
-              if (table === 'debts') {
-                newRow.remaining_amount = insertPayload.original_amount;
-                newRow.status = 'outstanding';
-              }
-
               db[table].push(newRow);
-
-              // Simulate DB trigger updates for debt_repayments & savings_transactions
-              if (table === 'debt_repayments') {
-                const targetDebt = db.debts.find(d => d.id === insertPayload!.debt_id);
-                if (targetDebt) {
-                  const rem = Math.max(
-                    0,
-                    Number(targetDebt.remaining_amount) - Number(insertPayload!.amount)
-                  );
-                  targetDebt.remaining_amount = rem;
-                  targetDebt.status = rem <= 0.001 ? 'paid' : 'partially_paid';
-                }
-              }
 
               if (table === 'savings_transactions') {
                 const targetGoal = db.savings_goals.find(
@@ -306,46 +284,7 @@ function seedSnapshotAndCatalog(): { snapshot: XOSReadOnlySnapshot; todayIst: st
       }
     ],
     savingsTransactions: [],
-    salaryPayouts: [],
-    debts: [
-      {
-        id: 'debt_arun_pay',
-        person_name: 'Arun',
-        original_amount: 5000,
-        remaining_amount: 3000,
-        lent_date: '2026-11-01',
-        description: 'Borrowed from Arun',
-        notes: '',
-        status: 'partially_paid',
-        created_at: '2026-11-01T10:00:00Z',
-        direction: 'pay'
-      },
-      {
-        id: 'debt_rahul_1',
-        person_name: 'Rahul',
-        original_amount: 1000,
-        remaining_amount: 1000,
-        lent_date: '2026-11-02',
-        description: 'Lunch split',
-        notes: '',
-        status: 'outstanding',
-        created_at: '2026-11-02T10:00:00Z',
-        direction: 'receive'
-      },
-      {
-        id: 'debt_rahul_2',
-        person_name: 'Rahul',
-        original_amount: 2500,
-        remaining_amount: 2500,
-        lent_date: '2026-11-08',
-        description: 'Bike repair',
-        notes: '',
-        status: 'outstanding',
-        created_at: '2026-11-08T10:00:00Z',
-        direction: 'receive'
-      }
-    ],
-    debtRepayments: []
+    salaryPayouts: []
   };
 
   return { snapshot, todayIst };
@@ -369,20 +308,6 @@ async function runVoiceDataEntryTests(): Promise<void> {
 
     // Setup clean mocked Supabase repository
     const stub = createInMemorySupabaseStub();
-    stub.db.debts.push(
-      {
-        id: 'debt_arun_pay',
-        user_id: 'user-voice-test-1',
-        person_name: 'Arun',
-        original_amount: 5000,
-        remaining_amount: 3000,
-        lent_date: '2026-11-01',
-        description: serializeDebtDescription('pay', 'Borrowed from Arun'),
-        notes: '',
-        status: 'partially_paid',
-        created_at: '2026-11-01T10:00:00Z'
-      }
-    );
     stub.db.savings_goals.push(
       {
         id: 'sg_emergency',
@@ -563,153 +488,20 @@ async function runVoiceDataEntryTests(): Promise<void> {
     });
     assert(stub.db.incomes.length === 1 && repository.getIncomes()[0].source === 'Freelance', 'Persists confirmed income to repository & DB');
 
-    // 6. Debt receivable ("Money to Receive")
-    const recResp = await handleAssistantRequest(
-      {
-        message: 'രാഹുലിന് 1000 രൂപ കടം കൊടുത്തു',
-        groundedContext: {},
-        entryCatalog: catalog
+    // 6–9. Unsupported legacy debt intents fall back safely to clarification without DB writes
+    const unsupportedDebtRes = validateAndNormalizeProposal({
+      candidate: {
+        intent: 'create_debt_receivable' as unknown as TransactionIntentType,
+        amount: 1000
       },
-      'Bearer tok-1',
-      {
-        fetchImpl: makeSupabaseAuthOkFetch(),
-        groqFetchImpl: makeGroqJsonFetch({
-          action: 'transaction_proposal',
-          confidence: 0.93,
-          reply: 'Record loan?',
-          transaction: {
-            intent: 'create_debt_receivable',
-            direction: 'receive',
-            personName: 'Rahul',
-            amount: 1000
-          }
-        })
-      }
-    );
-    const recProp = recResp.body.pendingTransaction as PendingTransactionProposal;
-    assert(
-      recProp.transaction.intent === 'create_debt_receivable' && recProp.transaction.direction === 'receive',
-      'Keeps Money to Receive direction accurate'
-    );
-    await executeConfirmedTransaction({
-      proposal: recProp,
-      confirmedByUser: true,
-      confirmationSource: 'button'
+      confidence: 0.95,
+      catalog,
+      rawUserText: 'Lent 1000 to Rahul',
+      detectedLanguage: 'en'
     });
-
-    // 7. Debt payable ("Money to Pay") — never confused with receive
-    const payDebtResp = await handleAssistantRequest(
-      {
-        message: 'അരുണിൽ നിന്ന് 2000 രൂപ കടം വാങ്ങി',
-        groundedContext: {},
-        entryCatalog: catalog
-      },
-      'Bearer tok-1',
-      {
-        fetchImpl: makeSupabaseAuthOkFetch(),
-        groqFetchImpl: makeGroqJsonFetch({
-          action: 'transaction_proposal',
-          confidence: 0.93,
-          reply: 'Record borrowed money?',
-          transaction: {
-            intent: 'create_debt_payable',
-            direction: 'pay',
-            personName: 'Arun',
-            amount: 2000
-          }
-        })
-      }
-    );
-    const payDebtProp = payDebtResp.body.pendingTransaction as PendingTransactionProposal;
     assert(
-      payDebtProp.transaction.intent === 'create_debt_payable' && payDebtProp.transaction.direction === 'pay',
-      'Keeps Money to Pay direction accurate'
-    );
-    await executeConfirmedTransaction({
-      proposal: payDebtProp,
-      confirmedByUser: true,
-      confirmationSource: 'button'
-    });
-    assert(stub.db.debts.length === 3, 'Created 2 new debts (receive + pay)');
-
-    // 8. Debt repayment for 'pay' debt -> decreases remaining balance + auto-creates linked Debt Repayment expense (never duplicate debt)
-    const debtsCountBeforeRepay = stub.db.debts.length;
-    const expensesCountBeforeRepay = stub.db.expenses.length;
-    const repayResp = await handleAssistantRequest(
-      {
-        message: 'I repaid 1000 to Arun today',
-        groundedContext: {},
-        entryCatalog: catalog
-      },
-      'Bearer tok-1',
-      {
-        fetchImpl: makeSupabaseAuthOkFetch(),
-        groqFetchImpl: makeGroqJsonFetch({
-          action: 'transaction_proposal',
-          confidence: 0.95,
-          reply: 'Record repayment?',
-          transaction: {
-            intent: 'record_debt_repayment',
-            personName: 'Arun',
-            direction: 'pay',
-            amount: 1000,
-            paymentMethod: 'Bank Transfer'
-          }
-        })
-      }
-    );
-    const repayProp = repayResp.body.pendingTransaction as PendingTransactionProposal;
-    assert(
-      repayProp.transaction.intent === 'record_debt_repayment' &&
-        repayProp.transaction.debtId === 'debt_arun_pay' &&
-        repayProp.transaction.remainingAfter === 2000,
-      'Matches active Arun debt and calculates remaining balance accurately'
-    );
-    await executeConfirmedTransaction({
-      proposal: repayProp,
-      confirmedByUser: true,
-      confirmationSource: 'voice'
-    });
-    assert(stub.db.debts.length === debtsCountBeforeRepay, 'Repayment NEVER creates a new debt');
-    assert(stub.db.debt_repayments.length === 1, 'Repayment inserted 1 debt_repayments row');
-    assert(
-      Number(stub.db.debts.find(d => d.id === 'debt_arun_pay')?.remaining_amount) === 2000,
-      'Remaining debt balance reduced from 3000 to 2000'
-    );
-    assert(
-      stub.db.expenses.length === expensesCountBeforeRepay + 1 &&
-        stub.db.expenses[stub.db.expenses.length - 1].category === 'Debt Repayment',
-      'Auto-creates linked Debt Repayment expense on Money-to-Pay repayment'
-    );
-
-    // 9. Multiple matching debts triggers clarification + disambiguationOptions
-    const multiDebtResp = await handleAssistantRequest(
-      {
-        message: 'Rahul paid me back 500',
-        groundedContext: {},
-        entryCatalog: catalog
-      },
-      'Bearer tok-1',
-      {
-        fetchImpl: makeSupabaseAuthOkFetch(),
-        groqFetchImpl: makeGroqJsonFetch({
-          action: 'transaction_proposal',
-          confidence: 0.9,
-          reply: 'Record repayment?',
-          transaction: {
-            intent: 'record_debt_repayment',
-            personName: 'Rahul',
-            direction: 'receive',
-            amount: 500
-          }
-        })
-      }
-    );
-    assert(multiDebtResp.body.actionType === 'clarification_needed', 'Multiple matching debts require user disambiguation');
-    assert(
-      Array.isArray((multiDebtResp.body.clarification as { disambiguationOptions?: unknown[] })?.disambiguationOptions) &&
-        ((multiDebtResp.body.clarification as { disambiguationOptions: unknown[] }).disambiguationOptions.length === 2),
-      'Returns 2 selectable disambiguation options for Rahul debts'
+      unsupportedDebtRes.status === 'clarification' && unsupportedDebtRes.clarification.reason === 'missing_details',
+      'Legacy debt intents are safely rejected without DB writes'
     );
 
     // 10. Savings transaction entry + balance update & multi-goal disambiguation

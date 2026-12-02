@@ -33,8 +33,6 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
     'Shopping',
     'Health & Fitness',
     'Education',
-    'Debt & Bills',
-    'Debt Repayment',
     'Subscriptions',
     'Other'
   ],

@@ -17,7 +17,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
   email,
   onNavigateLogin
 }) => {
-  const { resendVerificationEmail } = useAuth();
+  const { user, resendVerificationEmail } = useAuth();
   const [cooldownSeconds, setCooldownSeconds] = useState(60);
   const [resending, setResending] = useState(false);
   const [resendNotice, setResendNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -41,7 +41,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
   }, [cooldownSeconds]);
 
   const handleResend = async () => {
-    if (cooldownSeconds > 0 || isResendingRef.current || resending || !email) return;
+    if (user || cooldownSeconds > 0 || isResendingRef.current || resending || !email) return;
 
     isResendingRef.current = true;
     setResending(true);
@@ -109,7 +109,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
           </div>
           <div className="flex items-start gap-2">
             <CheckCircle className="w-3.5 h-3.5 text-[#1f7a4c] mt-0.5 shrink-0" />
-            <span>Already have an account? Return to Log In or reset your password if needed.</span>
+            <span>Already verified or using Google/Password? Return to Log In—no email link is needed.</span>
           </div>
         </div>
 
@@ -129,21 +129,23 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
 
         {/* Actions */}
         <div className="pt-2 space-y-2.5">
-          <button
-            type="button"
-            disabled={cooldownSeconds > 0 || resending || !email}
-            onClick={handleResend}
-            className={`${SUBTLE_BUTTON_CLASS} w-full min-h-[44px] text-xs`}
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>
-              {cooldownSeconds > 0
-                ? `Resend verification link in ${cooldownSeconds}s`
-                : resending
-                ? 'Sending...'
-                : 'Resend Verification Email'}
-            </span>
-          </button>
+          {!user && (
+            <button
+              type="button"
+              disabled={cooldownSeconds > 0 || resending || !email}
+              onClick={handleResend}
+              className={`${SUBTLE_BUTTON_CLASS} w-full min-h-[44px] text-xs`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>
+                {cooldownSeconds > 0
+                  ? `Resend verification link in ${cooldownSeconds}s`
+                  : resending
+                  ? 'Sending...'
+                  : 'Resend Verification Email'}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"

@@ -76,8 +76,12 @@ function runTests() {
     'Maps expired token cleanly'
   );
   assert(
-    sanitizeAuthErrorMessage({ message: 'over_email_send_rate_limit' }).includes('Too many attempts'),
-    'Maps rate limit cleanly'
+    sanitizeAuthErrorMessage({ message: 'over_email_send_rate_limit' }).includes('Email sending limit reached'),
+    'Maps email sending rate limit cleanly'
+  );
+  assert(
+    sanitizeAuthErrorMessage({ message: 'over_request_rate_limit' }).includes('Too many attempts'),
+    'Maps generic request rate limit cleanly'
   );
   const timeoutErr = new Error('Signal timed out');
   timeoutErr.name = 'TimeoutError';

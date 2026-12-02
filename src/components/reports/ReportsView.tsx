@@ -5,12 +5,11 @@ import { useXOSData } from '../../hooks/useXOSData';
 import { DateFilterPreset } from '../../types';
 import {
   calculateAttendanceStatsForRecords,
-  calculateDebtSummary,
-  calculateSeparateDebtTotals,
   calculateFinancialTotals,
   calculatePeriodSalarySummary,
   filterRecordsByDateRange,
-  isSalaryConfigured
+  isSalaryConfigured,
+  resolveGoalsWithSavings
 } from '../../utils/calculations';
 import { formatCurrency, getMonthString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
@@ -105,15 +104,15 @@ export const ReportsView: React.FC = () => {
     [data.attendance, data.salaryPayouts, data.settings.salaryConfig, periodPreset, customStart, customEnd]
   );
 
-  const debtSummary = useMemo(
-    () => calculateDebtSummary(data.debts, data.debtRepayments),
-    [data.debts, data.debtRepayments]
-  );
-
-  const { totalToPay } = useMemo(
-    () => calculateSeparateDebtTotals(data.debts, data.debtRepayments),
-    [data.debts, data.debtRepayments]
-  );
+  const activeGoalsSummary = useMemo(() => {
+    const resolved = resolveGoalsWithSavings(data.goals, data.savingsGoals);
+    const active = resolved.filter(item => item.isActive);
+    const completed = resolved.filter(item => item.isCompleted);
+    return {
+      activeCount: active.length,
+      completedCount: completed.length
+    };
+  }, [data.goals, data.savingsGoals]);
 
   const cashFlowTimelineData = useMemo(() => {
     const dateMap: Record<string, { date: string; income: number; expense: number }> = {};
@@ -295,19 +294,23 @@ export const ReportsView: React.FC = () => {
                 </div>
 
                 <div className="p-4 sm:p-5 sm:border-r border-black/[0.06] flex flex-col justify-between gap-1.5">
-                  <span className="text-xs font-medium text-[#6e6e73]">Money Owed to Me</span>
+                  <span className="text-xs font-medium text-[#6e6e73]">Active Goals</span>
                   <div className="text-xl font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#0071e3]">
-                    {formatCurrency(debtSummary.outstandingReceivable, data.settings.currency)}
+                    {activeGoalsSummary.activeCount}
                   </div>
-                  <span className="text-xs text-[#86868b]">Outstanding receivables</span>
+                  <span className="text-xs text-[#86868b]">
+                    {activeGoalsSummary.completedCount} completed
+                  </span>
                 </div>
 
                 <div className="p-4 sm:p-5 flex flex-col justify-between gap-1.5">
-                  <span className="text-xs font-medium text-[#6e6e73]">Money to Pay</span>
+                  <span className="text-xs font-medium text-[#6e6e73]">Attendance Days</span>
                   <div className="text-xl font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#1d1d1f]">
-                    {formatCurrency(totalToPay, data.settings.currency)}
+                    {attStats.presentDays}
                   </div>
-                  <span className="text-xs text-[#86868b]">Outstanding payables</span>
+                  <span className="text-xs text-[#86868b]">
+                    {attStats.absentDays} absent · {attStats.holidayDays} holiday
+                  </span>
                 </div>
               </div>
             </div>

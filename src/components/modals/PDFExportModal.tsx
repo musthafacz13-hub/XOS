@@ -4,7 +4,6 @@ import {
   Check,
   Loader2,
   CreditCard,
-  Scale,
   CalendarCheck,
   Banknote,
   PiggyBank,
@@ -44,7 +43,6 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
   const [customEndDate, setCustomEndDate] = useState('');
 
   const [includeFinancial, setIncludeFinancial] = useState(true);
-  const [includeDebt, setIncludeDebt] = useState(true);
   const [includeAttendance, setIncludeAttendance] = useState(true);
   const [includeSalary, setIncludeSalary] = useState(true);
   const [includeSavings, setIncludeSavings] = useState(true);
@@ -114,7 +112,6 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
         startDate: bounds.start,
         endDate: bounds.end,
         includeFinancial,
-        includeDebt,
         includeAttendance,
         includeSalary,
         includeSavings,
@@ -149,7 +146,6 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
   };
 
   const totalFinancialRecords = data.incomes.length + data.expenses.length;
-  const totalDebtRecords = data.debts.length;
   const totalAttendanceRecords = data.attendance.length;
   const archivedSavingsIds = new Set(
     data.goals
@@ -277,13 +273,6 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
                 icon: CreditCard,
                 checked: includeFinancial,
                 toggle: () => setIncludeFinancial(!includeFinancial)
-              },
-              {
-                label: 'Debt Management',
-                count: `${totalDebtRecords} records`,
-                icon: Scale,
-                checked: includeDebt,
-                toggle: () => setIncludeDebt(!includeDebt)
               },
               {
                 label: 'Work & Attendance',

@@ -94,8 +94,8 @@ const QUICK_PROMPTS: Array<{ label: string; query: string }> = [
     query: 'Summarize my work attendance and earned salary for this month.'
   },
   {
-    label: 'Debt and savings',
-    query: 'What is my current debt balance and total savings progress?'
+    label: 'Savings & Goals',
+    query: 'What is my current available balance and total savings progress?'
   }
 ];
 
@@ -118,9 +118,7 @@ function readCurrentSnapshot(): XOSReadOnlySnapshot {
     attendance: repository.getAttendance(),
     savingsGoals: repository.getSavingsGoals(),
     savingsTransactions: repository.getSavingsTransactions(),
-    salaryPayouts: repository.getSalaryPayouts(),
-    debts: repository.getDebts(),
-    debtRepayments: repository.getDebtRepayments()
+    salaryPayouts: repository.getSalaryPayouts()
   };
 }
 
@@ -523,58 +521,31 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
       const lang = clarificationOptions?.detectedLanguage || 'en';
       const nowMs = Date.now();
 
-      let candidateTx: ValidatedTransactionProposal | null = null;
-      if (option.kind === 'debt') {
-        if (option.proposedAmount > option.remainingAmount + 0.001) {
-          setErrorNotice({
-            message: `Repayment of ${formatRupeesSimple(option.proposedAmount, catalog.currency)} exceeds ${option.personName}'s remaining debt (${formatRupeesSimple(option.remainingAmount, catalog.currency)}).`,
-            retryable: false
-          });
-          return;
-        }
-        const remainingAfter = Math.max(
-          0,
-          Number((option.remainingAmount - option.proposedAmount).toFixed(2))
-        );
-        candidateTx = {
-          intent: 'record_debt_repayment',
-          debtId: option.id,
-          personName: option.personName,
-          direction: option.direction,
-          amount: option.proposedAmount,
-          remainingBefore: option.remainingAmount,
-          remainingAfter,
-          date: option.proposedDate,
-          paymentMethod: option.paymentMethod,
-          ...(option.notes ? { notes: option.notes } : {})
-        };
-      } else {
-        if (
-          option.transactionType === 'withdrawal' &&
-          option.proposedAmount > option.currentAmount + 0.001
-        ) {
-          setErrorNotice({
-            message: `Withdrawal exceeds ${option.name}'s current balance (${formatRupeesSimple(option.currentAmount, catalog.currency)}).`,
-            retryable: false
-          });
-          return;
-        }
-        const balanceAfter =
-          option.transactionType === 'deposit'
-            ? Number((option.currentAmount + option.proposedAmount).toFixed(2))
-            : Math.max(0, Number((option.currentAmount - option.proposedAmount).toFixed(2)));
-        candidateTx = {
-          intent: 'create_savings_transaction',
-          savingsGoalId: option.id,
-          savingsGoalName: option.name,
-          transactionType: option.transactionType,
-          amount: option.proposedAmount,
-          currentBalanceBefore: option.currentAmount,
-          balanceAfter,
-          date: option.proposedDate,
-          ...(option.note ? { note: option.note } : {})
-        };
+      if (
+        option.transactionType === 'withdrawal' &&
+        option.proposedAmount > option.currentAmount + 0.001
+      ) {
+        setErrorNotice({
+          message: `Withdrawal exceeds ${option.name}'s current balance (${formatRupeesSimple(option.currentAmount, catalog.currency)}).`,
+          retryable: false
+        });
+        return;
       }
+      const balanceAfter =
+        option.transactionType === 'deposit'
+          ? Number((option.currentAmount + option.proposedAmount).toFixed(2))
+          : Math.max(0, Number((option.currentAmount - option.proposedAmount).toFixed(2)));
+      const candidateTx: ValidatedTransactionProposal = {
+        intent: 'create_savings_transaction',
+        savingsGoalId: option.id,
+        savingsGoalName: option.name,
+        transactionType: option.transactionType,
+        amount: option.proposedAmount,
+        currentBalanceBefore: option.currentAmount,
+        balanceAfter,
+        date: option.proposedDate,
+        ...(option.note ? { note: option.note } : {})
+      };
 
       const validated = ValidatedTransactionProposalSchema.safeParse(candidateTx);
       if (!validated.success) {

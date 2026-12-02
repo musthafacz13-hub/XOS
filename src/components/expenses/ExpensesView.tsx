@@ -142,11 +142,6 @@ export const ExpensesView: React.FC = () => {
     setDeleteTargetId(id);
   };
 
-  const syncedRepaymentIds = useMemo(
-    () => new Set(data.debtRepayments.map(r => r.id)),
-    [data.debtRepayments]
-  );
-
   const filteredExpenses = useMemo(() => {
     const q = searchQuery.toLowerCase();
     return data.expenses.filter(e => {
@@ -335,16 +330,14 @@ export const ExpensesView: React.FC = () => {
         <>
           {/* Mobile List */}
           <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
-            {filteredExpenses.map((exp) => {
-              const isDebtSynced = Boolean(exp.debtRepaymentId && syncedRepaymentIds.has(exp.debtRepaymentId));
-              return (
+            {filteredExpenses.map((exp) => (
                 <div key={exp.id} className="cv-auto p-4 space-y-2">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <span className="font-medium text-sm text-[#1d1d1f] block truncate">{exp.title}</span>
                       <span className="text-xs text-[#6e6e73] block truncate mt-0.5">
                         {exp.category} · {exp.paymentMethod}
-                        {isDebtSynced ? ' · From Debt Repayment' : ''}
+                        {exp.sourceNoteId ? ' · From Note' : ''}
                       </span>
                     </div>
                     <div className="text-right shrink-0">
@@ -365,28 +358,23 @@ export const ExpensesView: React.FC = () => {
 
                   <div className="flex items-center justify-between pt-1 text-xs text-[#86868b]">
                     <span>{exp.isRecurring ? `Recurring · ${exp.recurringFrequency}` : 'One-time'}</span>
-                    {isDebtSynced ? (
-                      <span className="text-xs text-[#6e6e73]">Managed in Debt</span>
-                    ) : (
-                      <div className="flex items-center gap-1 -mr-1">
-                        <ActionIconButton
-                          icon={Edit3}
-                          label="Edit expense"
-                          variant="edit"
-                          onClick={() => openEditModal(exp)}
-                        />
-                        <ActionIconButton
-                          icon={Trash2}
-                          label="Delete expense"
-                          variant="delete"
-                          onClick={() => handleDelete(exp.id)}
-                        />
-                      </div>
-                    )}
+                    <div className="flex items-center gap-1 -mr-1">
+                      <ActionIconButton
+                        icon={Edit3}
+                        label="Edit expense"
+                        variant="edit"
+                        onClick={() => openEditModal(exp)}
+                      />
+                      <ActionIconButton
+                        icon={Trash2}
+                        label="Delete expense"
+                        variant="delete"
+                        onClick={() => handleDelete(exp.id)}
+                      />
+                    </div>
                   </div>
                 </div>
-              );
-            })}
+            ))}
           </div>
 
           {/* Desktop Table */}
@@ -403,15 +391,13 @@ export const ExpensesView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
-                {filteredExpenses.map((exp) => {
-                  const isDebtSynced = Boolean(exp.debtRepaymentId && syncedRepaymentIds.has(exp.debtRepaymentId));
-                  return (
+                {filteredExpenses.map((exp) => (
                     <tr key={exp.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
                       <td className="py-3 px-4">
                         <span className="font-medium text-[#1d1d1f] block">
                           {exp.title}
-                          {isDebtSynced && (
-                            <span className="ml-2 text-xs font-normal text-[#0071e3]">· From Debt</span>
+                          {exp.sourceNoteId && (
+                            <span className="ml-2 text-xs font-normal text-[#0071e3]">· From Note</span>
                           )}
                         </span>
                         {exp.notes && <span className="text-xs text-[#6e6e73] block mt-0.5">{exp.notes}</span>}
@@ -432,33 +418,23 @@ export const ExpensesView: React.FC = () => {
                         {formatCurrency(exp.amount, data.settings.currency)}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        {isDebtSynced ? (
-                          <span
-                            className="text-xs text-[#86868b]"
-                            title="Manage or delete this repayment inside the Debt section"
-                          >
-                            Managed in Debt
-                          </span>
-                        ) : (
-                          <div className="inline-flex items-center justify-end gap-0.5">
-                            <ActionIconButton
-                              icon={Edit3}
-                              label="Edit expense"
-                              variant="edit"
-                              onClick={() => openEditModal(exp)}
-                            />
-                            <ActionIconButton
-                              icon={Trash2}
-                              label="Delete expense"
-                              variant="delete"
-                              onClick={() => handleDelete(exp.id)}
-                            />
-                          </div>
-                        )}
+                        <div className="inline-flex items-center justify-end gap-0.5">
+                          <ActionIconButton
+                            icon={Edit3}
+                            label="Edit expense"
+                            variant="edit"
+                            onClick={() => openEditModal(exp)}
+                          />
+                          <ActionIconButton
+                            icon={Trash2}
+                            label="Delete expense"
+                            variant="delete"
+                            onClick={() => handleDelete(exp.id)}
+                          />
+                        </div>
                       </td>
                     </tr>
-                  );
-                })}
+                ))}
               </tbody>
             </table>
           </div>

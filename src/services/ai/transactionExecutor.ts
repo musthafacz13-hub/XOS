@@ -4,8 +4,6 @@
  * through authenticated XOS repository functions, with strict in-memory idempotency.
  */
 import {
-  Debt,
-  DebtRepayment,
   Expense,
   Income,
   SavingsTransaction
@@ -27,7 +25,7 @@ export interface ExecuteConfirmedTransactionResult {
   intent: ValidatedTransactionProposal['intent'];
   recordId: string;
   confirmationMessage: string;
-  createdRecord: Expense | Income | Debt | DebtRepayment | SavingsTransaction;
+  createdRecord: Expense | Income | SavingsTransaction;
 }
 
 const MAX_COMPLETED_IDEMPOTENCY_ENTRIES = 100;
@@ -80,29 +78,6 @@ export function buildSuccessConfirmationMessage(
       return isMl
         ? `${amt} ${tx.source} വരവ് വിജയകരമായി ചേർത്തു.`
         : `Saved ${amt} income under ${tx.source}.`;
-    }
-    case 'create_debt_receivable': {
-      const amt = fmt(tx.amount);
-      return isMl
-        ? `${tx.personName}-ൽ നിന്ന് ${amt} കിട്ടാനുള്ള കടമായി ചേർത്തു.`
-        : `Recorded ${amt} owed to you by ${tx.personName}.`;
-    }
-    case 'create_debt_payable': {
-      const amt = fmt(tx.amount);
-      return isMl
-        ? `${tx.personName}-ന് ${amt} കൊടുക്കാനുള്ള കടമായി ചേർത്തു.`
-        : `Recorded ${amt} owed to ${tx.personName}.`;
-    }
-    case 'record_debt_repayment': {
-      const amt = fmt(tx.amount);
-      if (isMl) {
-        return tx.direction === 'pay'
-          ? `${tx.personName}-ന് ${amt} തിരിച്ചടവും Debt Repayment ചെലവും വിജയകരമായി ചേർത്തു.`
-          : `${tx.personName}-ൽ നിന്ന് ${amt} തിരിച്ചുകിട്ടിയതായി വിജയകരമായി രേഖപ്പെടുത്തി.`;
-      }
-      return tx.direction === 'pay'
-        ? `Recorded ${amt} debt repayment to ${tx.personName} and logged the linked Debt Repayment expense.`
-        : `Recorded ${amt} repayment received from ${tx.personName}.`;
     }
     case 'create_savings_transaction': {
       const amt = fmt(tx.amount);
@@ -172,7 +147,7 @@ export async function executeConfirmedTransaction(params: {
   const currency = settings.currency || 'INR';
 
   const runPromise = (async (): Promise<ExecuteConfirmedTransactionResult> => {
-    let createdRecord: Expense | Income | Debt | DebtRepayment | SavingsTransaction;
+    let createdRecord: Expense | Income | SavingsTransaction;
     let recordId = '';
 
     switch (tx.intent) {
@@ -196,49 +171,6 @@ export async function executeConfirmedTransaction(params: {
           amount: tx.amount,
           source: tx.source,
           date: tx.date,
-          notes: tx.notes
-        });
-        createdRecord = created;
-        recordId = created.id;
-        break;
-      }
-
-      case 'create_debt_receivable': {
-        const created = await repository.addDebt({
-          person_name: tx.personName,
-          original_amount: tx.amount,
-          lent_date: tx.date,
-          due_date: tx.dueDate,
-          description: tx.description,
-          notes: tx.notes,
-          direction: 'receive'
-        });
-        createdRecord = created;
-        recordId = created.id;
-        break;
-      }
-
-      case 'create_debt_payable': {
-        const created = await repository.addDebt({
-          person_name: tx.personName,
-          original_amount: tx.amount,
-          lent_date: tx.date,
-          due_date: tx.dueDate,
-          description: tx.description,
-          notes: tx.notes,
-          direction: 'pay'
-        });
-        createdRecord = created;
-        recordId = created.id;
-        break;
-      }
-
-      case 'record_debt_repayment': {
-        const created = await repository.addDebtRepayment({
-          debt_id: tx.debtId,
-          amount: tx.amount,
-          repayment_date: tx.date,
-          payment_method: tx.paymentMethod,
           notes: tx.notes
         });
         createdRecord = created;

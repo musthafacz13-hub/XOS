@@ -25,8 +25,6 @@ async function runPDFTests() {
     settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD' },
     incomes: [],
     expenses: [],
-    debts: [],
-    debtRepayments: [],
     attendance: [],
     salaryPayouts: [],
     savingsGoals: [],
@@ -60,13 +58,6 @@ async function runPDFTests() {
     expenses: [
       { id: 'e1', title: 'Office Studio Rent', amount: 1200, category: 'Housing', date: '2026-05-02', paymentMethod: 'Bank Transfer', createdAt: '2026-05-02' },
       { id: 'e2', title: 'Cloud Infrastructure', amount: 240, category: 'Other', date: '2026-05-10', paymentMethod: 'Credit Card', createdAt: '2026-05-10' }
-    ],
-    debts: [
-      { id: 'd1', person_name: 'Marcus Vance', original_amount: 500, remaining_amount: 300, lent_date: '2026-05-05', status: 'partially_paid', created_at: '2026-05-05' },
-      { id: 'd2', person_name: 'Metro Leasing', original_amount: 1500, remaining_amount: 1500, lent_date: '2026-05-01', status: 'outstanding', created_at: '2026-05-01' }
-    ],
-    debtRepayments: [
-      { id: 'dr1', debt_id: 'd1', amount: 200, repayment_date: '2026-05-12', created_at: '2026-05-12' }
     ],
     attendance: [
       { id: 'a1', date: '2026-05-01', status: 'Present', dayType: 'full_day', dailyEarnedSalary: 500 },
@@ -143,8 +134,7 @@ async function runPDFTests() {
     },
     {
       datePreset: 'all',
-      includeFinancial: false,
-      includeDebt: true,
+      includeFinancial: true,
       includeAttendance: false,
       includeSalary: false,
       includeSavings: false,
@@ -153,29 +143,16 @@ async function runPDFTests() {
   );
   const singlePageText = new TextDecoder('latin1').decode(new Uint8Array(await singlePageBlob.arrayBuffer()));
   assert(!singlePageText.includes('Page 1 of 1'), 'Single-page PDF must omit Page 1 of 1');
-  assert(singlePageText.includes('INR 1,500'), 'INR amounts must render cleanly as INR in built-in Helvetica');
-  assert(!singlePageText.includes('¹1,500'), 'PDF must not contain garbled WinAnsi Rupee character');
+  assert(singlePageText.includes('INR 3,500'), 'INR amounts must render cleanly as INR in built-in Helvetica');
+  assert(!singlePageText.includes('¹3,500'), 'PDF must not contain garbled WinAnsi Rupee character');
   console.log('✓ Test 4 passed: Single-page INR PDF cleanly formatted without page numbers or glyph corruption.');
 
-  // Case 5: Archived goal savings excluded from Executive Summary and payable debt labeled clearly
-  console.log('Test 5: Verifying archived savings exclusion & payable debt labeling in PDF...');
+  // Case 5: Archived goal savings excluded from Executive Summary & Salary summary verified
+  console.log('Test 5: Verifying archived savings exclusion & Salary summaries in PDF...');
   const archivedSavingsBlob = await generateXOSReportPDF(
     {
       ...populatedData,
       settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
-      debts: [
-        ...populatedData.debts,
-        {
-          id: 'd_pay',
-          person_name: 'Supplier X',
-          original_amount: 900,
-          remaining_amount: 900,
-          lent_date: '2026-05-06',
-          status: 'outstanding',
-          direction: 'pay',
-          created_at: '2026-05-06'
-        }
-      ],
       savingsGoals: [
         { id: 'sg1', name: 'Active Reserve', targetAmount: 10000, currentAmount: 3500, createdAt: '2026-01-01' },
         { id: 'sg_arch', name: 'Archived Reserve', targetAmount: 5000, currentAmount: 4200, createdAt: '2026-01-01' },
@@ -193,63 +170,36 @@ async function runPDFTests() {
   assert(archivedCheckText.includes('$3,500'), 'PDF must include active savings $3,500');
   assert(archivedCheckText.includes('$4,000'), 'PDF must include active + real Paused savings ($3,500 + $500 = $4,000)');
   assert(!archivedCheckText.includes('$7,700') && !archivedCheckText.includes('$8,200'), 'PDF Executive Summary must NOT include archived goal savings ($4,200)');
-  assert(archivedCheckText.includes('[To Pay]'), 'Payable debt rows must be clearly labeled with [To Pay]');
-  assert(archivedCheckText.includes('MONEY TO PAY'), 'PDF Executive Summary must include MONEY TO PAY metric');
-  assert(archivedCheckText.includes('$900'), 'PDF Executive Summary must show $900 payable debt balance');
   assert(archivedCheckText.includes('Period Earned:'), 'PDF Salary section must include earned/paid/remaining summary');
-  console.log('✓ Test 5 passed: Archived savings excluded, Paused preserved, and Debt/Salary summaries verified.');
+  console.log('✓ Test 5 passed: Archived savings excluded, Paused preserved, and Salary summaries verified.');
 
-  // Case 6: Debt Repayment Expense Inclusion Without Double-Counting
-  console.log('Test 6: Verifying Debt Repayment expense appears in PDF export without double-counting...');
-  const repaymentExpenseBlob = await generateXOSReportPDF(
+  // Case 6: Note-Converted Expense Inclusion Without Double-Counting
+  console.log('Test 6: Verifying Note-converted expense appears in PDF export without double-counting...');
+  const convertedExpenseBlob = await generateXOSReportPDF(
     {
       ...populatedData,
       settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
       expenses: [
         {
-          id: 'e_pay_rep',
-          title: 'Debt Repayment — Metro Leasing',
+          id: 'e_note_conv_1',
+          title: 'Standing Desk Setup',
           amount: 450,
-          category: 'Debt Repayment',
+          category: 'Shopping',
           date: '2026-05-18',
           paymentMethod: 'Bank Transfer',
-          notes: 'May installment',
-          debtRepaymentId: 'dr_pay_1',
+          notes: 'Converted from planner note',
+          sourceNoteId: 'note_desk_1',
           createdAt: '2026-05-18'
-        }
-      ],
-      debts: [
-        {
-          id: 'd2',
-          person_name: 'Metro Leasing',
-          original_amount: 1500,
-          remaining_amount: 1050,
-          lent_date: '2026-05-01',
-          status: 'partially_paid',
-          direction: 'pay',
-          created_at: '2026-05-01'
-        }
-      ],
-      debtRepayments: [
-        {
-          id: 'dr_pay_1',
-          debt_id: 'd2',
-          amount: 450,
-          repayment_date: '2026-05-18',
-          payment_method: 'Bank Transfer',
-          notes: 'May installment',
-          created_at: '2026-05-18'
         }
       ]
     },
     { datePreset: 'all' }
   );
-  const repPdfText = new TextDecoder('latin1').decode(new Uint8Array(await repaymentExpenseBlob.arrayBuffer()));
-  assert(repPdfText.includes('Debt Repayment'), 'PDF must include Debt Repayment expense category/title');
-  assert(repPdfText.includes('$450'), 'PDF must reflect exact $450 repayment expense');
-  assert(!repPdfText.includes('$900'), 'PDF must NOT double-count $450 repayment + $450 expense into $900');
-  assert(repPdfText.includes('$1,050'), 'PDF must accurately report remaining $1,050 payable balance');
-  console.log('✓ Test 6 passed: PDF includes Debt Repayment expense once with accurate payable balance.');
+  const convPdfText = new TextDecoder('latin1').decode(new Uint8Array(await convertedExpenseBlob.arrayBuffer()));
+  assert(convPdfText.includes('Standing Desk Setup'), 'PDF must include note-converted expense title');
+  assert(convPdfText.includes('$450'), 'PDF must reflect exact $450 expense');
+  assert(!convPdfText.includes('$900'), 'PDF must NOT double-count $450 note-converted expense into $900');
+  console.log('✓ Test 6 passed: PDF includes note-converted expense once accurately.');
 
   console.log('\n--- ALL PDF EXPORT TESTS PASSED SUCCESSFULLY! ---');
 }

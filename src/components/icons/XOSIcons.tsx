@@ -13,7 +13,6 @@ export type XOSIconName =
   | 'goals'
   | 'expenses'
   | 'income'
-  | 'debt'
   | 'attendance'
   | 'salary'
   | 'savings'
@@ -237,7 +236,6 @@ export const XOSModuleIcon: React.FC<XOSIconProps> = React.memo(({
         </svg>
       );
 
-    case 'debt':
     case 'money':
       return (
         <svg {...sharedSvgProps}>

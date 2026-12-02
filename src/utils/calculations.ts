@@ -3,8 +3,6 @@ import {
   AttendanceRecord, 
   AttendanceStatus,
   DateFilterPreset, 
-  Debt,
-  DebtRepayment,
   Expense, 
   Goal, 
   Income, 
@@ -713,77 +711,5 @@ export function calculateGoalStats(goals: Goal[], savingsGoals?: SavingsGoal[]) 
     completedCount: completedGoals.length,
     averageProgress,
     completionPercentage: visibleGoals.length > 0 ? Math.round((completedGoals.length / visibleGoals.length) * 100) : 0
-  };
-}
-
-// RECEIVABLES / DEBT CALCULATIONS (Money Owed to Me)
-export function calculateTotalRepaid(debtId: string, repayments: DebtRepayment[]): number {
-  return repayments
-    .filter(r => r.debt_id === debtId)
-    .reduce((sum, r) => sum + (r.amount || 0), 0);
-}
-
-export function calculateDebtOutstanding(debt: Debt, repayments: DebtRepayment[]): number {
-  if (typeof debt.remaining_amount === 'number' && Number.isFinite(debt.remaining_amount)) {
-    return Math.max(0, Number(debt.remaining_amount.toFixed(2)));
-  }
-  const repaid = calculateTotalRepaid(debt.id, repayments);
-  return Math.max(0, Number((debt.original_amount - repaid).toFixed(2)));
-}
-
-export function calculateDebtSummary(debts: Debt[], repayments: DebtRepayment[]) {
-  const receivableDebts = debts.filter(d => d.direction !== 'pay');
-  let totalLent = 0;
-  let outstandingReceivable = 0;
-  let totalRepaid = 0;
-  let outstandingCount = 0;
-  let partiallyPaidCount = 0;
-  let paidCount = 0;
-
-  receivableDebts.forEach(d => {
-    const outstanding = calculateDebtOutstanding(d, repayments);
-    totalLent += d.original_amount || 0;
-    outstandingReceivable += outstanding;
-    totalRepaid += Math.max(0, (d.original_amount || 0) - outstanding);
-
-    if (d.status === 'paid' || outstanding <= 0.0001) {
-      paidCount++;
-    } else if (d.status === 'partially_paid' || outstanding < d.original_amount) {
-      partiallyPaidCount++;
-    } else {
-      outstandingCount++;
-    }
-  });
-
-  return {
-    totalLent: Number(totalLent.toFixed(2)),
-    totalRepaid: Number(totalRepaid.toFixed(2)),
-    outstandingReceivable: Number(outstandingReceivable.toFixed(2)),
-    outstandingCount,
-    partiallyPaidCount,
-    paidCount,
-    totalRecords: receivableDebts.length
-  };
-}
-
-export function calculateSeparateDebtTotals(debts: Debt[], repayments: DebtRepayment[]) {
-  let totalToReceive = 0;
-  let totalToPay = 0;
-
-  debts.forEach(d => {
-    if (d.status === 'paid') return;
-    const outstanding = calculateDebtOutstanding(d, repayments);
-    if (outstanding <= 0) return;
-
-    if (d.direction === 'pay') {
-      totalToPay += outstanding;
-    } else {
-      totalToReceive += outstanding;
-    }
-  });
-
-  return {
-    totalToReceive: Number(totalToReceive.toFixed(2)),
-    totalToPay: Number(totalToPay.toFixed(2))
   };
 }

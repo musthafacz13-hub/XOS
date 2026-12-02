@@ -1,7 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
-import { NOTE_TYPE_OPTIONS, Note, NoteFormInput, NoteType } from '../../types/notes';
-import { validateNoteInput } from '../../utils/noteValidation';
+import {
+  NOTE_CATEGORY_OPTIONS,
+  NOTE_STATUS_OPTIONS,
+  NOTE_TYPE_OPTIONS,
+  Note,
+  NoteFormInput,
+  NoteStatus,
+  NoteType
+} from '../../types/notes';
+import { CurrencyCode } from '../../types';
+import { CURRENCIES, getIstTodayString } from '../../utils/formatters';
+import { MONTH_NAMES_FULL, validateNoteInput } from '../../utils/noteValidation';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   LABEL_CLASS,
@@ -13,6 +23,7 @@ import {
 interface NoteEditorProps {
   isOpen: boolean;
   editingNote: Note | null;
+  currency?: CurrencyCode;
   onSave: (input: NoteFormInput, existingNote: Note | null) => Promise<void>;
   onClose: () => void;
 }
@@ -23,14 +34,19 @@ const NOTE_INPUT_CLASS =
 export const NoteEditor: React.FC<NoteEditorProps> = ({
   isOpen,
   editingNote,
+  currency = 'INR',
   onSave,
   onClose
 }) => {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [noteType, setNoteType] = useState<NoteType>('general');
+  const [noteType, setNoteType] = useState<NoteType>('personal_plan');
+  const [category, setCategory] = useState('');
+  const [status, setStatus] = useState<NoteStatus>('pending');
   const [estimatedAmountInput, setEstimatedAmountInput] = useState('');
   const [targetDateInput, setTargetDateInput] = useState('');
+  const [plannedMonthInput, setPlannedMonthInput] = useState('');
+  const [plannedYearInput, setPlannedYearInput] = useState('');
   const [additionalDetailsInput, setAdditionalDetailsInput] = useState('');
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -46,6 +62,27 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     };
   }, []);
 
+  const yearOptions = useMemo(() => {
+    const currentYear = Number(getIstTodayString().slice(0, 4));
+    const years: number[] = [];
+    for (let y = currentYear - 3; y <= currentYear + 6; y += 1) {
+      years.push(y);
+    }
+    if (editingNote?.plannedYear && !years.includes(editingNote.plannedYear)) {
+      years.push(editingNote.plannedYear);
+      years.sort((a, b) => a - b);
+    }
+    return years;
+  }, [editingNote]);
+
+  const categoryChoices = useMemo(() => {
+    const base = [...NOTE_CATEGORY_OPTIONS] as string[];
+    if (editingNote?.category && !base.includes(editingNote.category)) {
+      base.push(editingNote.category);
+    }
+    return base;
+  }, [editingNote]);
+
   // Hydrate fields whenever modal opens or target note changes
   useEffect(() => {
     if (!isOpen) return;
@@ -57,22 +94,40 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       setTitle(editingNote.title);
       setContent(editingNote.content);
       setNoteType(editingNote.noteType);
+      setCategory(editingNote.category || '');
+      setStatus(editingNote.status);
       setEstimatedAmountInput(
         editingNote.estimatedAmount !== null && editingNote.estimatedAmount !== undefined
           ? String(editingNote.estimatedAmount)
           : ''
       );
       setTargetDateInput(editingNote.targetDate || '');
+      setPlannedMonthInput(editingNote.plannedMonth ? String(editingNote.plannedMonth) : '');
+      setPlannedYearInput(editingNote.plannedYear ? String(editingNote.plannedYear) : '');
       setAdditionalDetailsInput(editingNote.additionalDetails || '');
     } else {
+      const today = getIstTodayString();
       setTitle('');
       setContent('');
-      setNoteType('general');
+      setNoteType('personal_plan');
+      setCategory('Monthly Budget');
+      setStatus('pending');
       setEstimatedAmountInput('');
       setTargetDateInput('');
+      setPlannedMonthInput(String(Number(today.slice(5, 7))));
+      setPlannedYearInput(today.slice(0, 4));
       setAdditionalDetailsInput('');
     }
   }, [isOpen, editingNote]);
+
+  const handleTargetDateChange = (nextDate: string) => {
+    setTargetDateInput(nextDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      setPlannedYearInput(nextDate.slice(0, 4));
+      setPlannedMonthInput(String(Number(nextDate.slice(5, 7))));
+    }
+    if (formError) setFormError(null);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,8 +137,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       title,
       content,
       noteType,
+      category: category.trim() || null,
+      status,
       estimatedAmountInput,
       targetDateInput,
+      plannedMonthInput,
+      plannedYearInput,
       additionalDetailsInput
     };
 
@@ -117,12 +176,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   };
 
+  const currencySymbol = CURRENCIES[currency]?.symbol || '₹';
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={editingNote ? 'Edit Note' : 'New Note'}
-      subtitle="Notes stay separate from your expense, income, and savings ledgers."
+      title={editingNote ? 'Edit Planner Note' : 'New Planner Note'}
+      subtitle="Plan future bills, budgets, purchases, and reminders without altering your ledgers until converted."
       maxWidth="xl"
       disableClose={isSubmitting}
       labelledById="note-editor-title"
@@ -176,7 +237,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             required
             maxLength={200}
             disabled={isSubmitting}
-            placeholder="e.g. Things to Buy Next Month"
+            placeholder="e.g. Electricity Bill, Rent, Things to Buy Next Month"
             value={title}
             onChange={(e) => {
               setTitle(e.target.value);
@@ -186,54 +247,55 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           />
         </div>
 
-        {/* Content (Required) */}
-        <div>
-          <label htmlFor="note-content" className={LABEL_CLASS}>
-            Content <span className="text-[#c92a2a]">*</span>
-          </label>
-          <textarea
-            id="note-content"
-            required
-            rows={5}
-            maxLength={20000}
-            disabled={isSubmitting}
-            placeholder={'• Laptop\n• Clothes\n• Personal accessories'}
-            value={content}
-            onChange={(e) => {
-              setContent(e.target.value);
-              if (formError) setFormError(null);
-            }}
-            className="w-full px-3.5 py-2.5 text-base md:text-sm text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl placeholder:text-[#86868b] focus:outline-none focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15 transition-colors resize-y min-h-[120px] disabled:bg-[#f5f5f7] disabled:text-[#86868b]"
-          />
-        </div>
-
-        {/* Optional Fields Grid */}
+        {/* Category & Status */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {/* Note Type (Optional, defaults to General) */}
           <div>
-            <label htmlFor="note-type" className={LABEL_CLASS}>
-              Note type <span className="text-[#86868b] font-normal">(optional)</span>
+            <label htmlFor="note-category" className={LABEL_CLASS}>
+              Category <span className="text-[#86868b] font-normal">(optional)</span>
             </label>
             <select
-              id="note-type"
+              id="note-category"
               disabled={isSubmitting}
-              value={noteType}
-              onChange={(e) => setNoteType(e.target.value as NoteType)}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
               className={`${NOTE_INPUT_CLASS} cursor-pointer`}
             >
-              {NOTE_TYPE_OPTIONS.map((opt) => (
+              <option value="">Uncategorized</option>
+              {categoryChoices.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="note-status" className={LABEL_CLASS}>
+              Status
+            </label>
+            <select
+              id="note-status"
+              disabled={isSubmitting}
+              value={status}
+              onChange={(e) => setStatus(e.target.value as NoteStatus)}
+              className={`${NOTE_INPUT_CLASS} cursor-pointer`}
+            >
+              {NOTE_STATUS_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
               ))}
             </select>
           </div>
+        </div>
 
-          {/* Estimated Budget (Optional INR) */}
+        {/* Estimated Budget & Note Type */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <label htmlFor="note-budget" className="block text-xs font-medium text-[#6e6e73]">
-                Estimated budget (₹) <span className="text-[#86868b] font-normal">(optional)</span>
+                Estimated amount ({currencySymbol}){' '}
+                <span className="text-[#86868b] font-normal">(optional)</span>
               </label>
               {estimatedAmountInput.trim() !== '' && (
                 <button
@@ -251,7 +313,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             </div>
             <div className="relative">
               <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-[#6e6e73] pointer-events-none select-none">
-                ₹
+                {currencySymbol}
               </span>
               <input
                 id="note-budget"
@@ -264,42 +326,120 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                   setEstimatedAmountInput(e.target.value);
                   if (formError) setFormError(null);
                 }}
-                className={`${NOTE_INPUT_CLASS} pl-8 tabular-nums`}
+                className={`${NOTE_INPUT_CLASS} pl-9 tabular-nums`}
               />
             </div>
           </div>
+
+          <div>
+            <label htmlFor="note-type" className={LABEL_CLASS}>
+              Format tag <span className="text-[#86868b] font-normal">(optional)</span>
+            </label>
+            <select
+              id="note-type"
+              disabled={isSubmitting}
+              value={noteType}
+              onChange={(e) => setNoteType(e.target.value as NoteType)}
+              className={`${NOTE_INPUT_CLASS} cursor-pointer`}
+            >
+              {NOTE_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        {/* Target Date (Optional) */}
-        <div>
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <label htmlFor="note-target-date" className="block text-xs font-medium text-[#6e6e73]">
-              Target date <span className="text-[#86868b] font-normal">(optional)</span>
-            </label>
-            {targetDateInput.trim() !== '' && (
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => {
-                  setTargetDateInput('');
-                  if (formError) setFormError(null);
-                }}
-                className="text-xs font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer disabled:opacity-50"
-              >
-                Clear
-              </button>
-            )}
+        {/* Target Date & Planned Month / Year */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label htmlFor="note-target-date" className="block text-xs font-medium text-[#6e6e73]">
+                Target date <span className="text-[#86868b] font-normal">(optional)</span>
+              </label>
+              {targetDateInput.trim() !== '' && (
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setTargetDateInput('');
+                    if (formError) setFormError(null);
+                  }}
+                  className="text-xs font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <input
+              id="note-target-date"
+              type="date"
+              disabled={isSubmitting}
+              value={targetDateInput}
+              onChange={(e) => handleTargetDateChange(e.target.value)}
+              className={`${NOTE_INPUT_CLASS} tabular-nums`}
+            />
           </div>
-          <input
-            id="note-target-date"
-            type="date"
+
+          <div>
+            <label htmlFor="note-planned-month" className={LABEL_CLASS}>
+              Planned month
+            </label>
+            <select
+              id="note-planned-month"
+              disabled={isSubmitting}
+              value={plannedMonthInput}
+              onChange={(e) => setPlannedMonthInput(e.target.value)}
+              className={`${NOTE_INPUT_CLASS} cursor-pointer`}
+            >
+              <option value="">Any month</option>
+              {MONTH_NAMES_FULL.map((mName, idx) => (
+                <option key={mName} value={String(idx + 1)}>
+                  {mName}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="note-planned-year" className={LABEL_CLASS}>
+              Planned year
+            </label>
+            <select
+              id="note-planned-year"
+              disabled={isSubmitting}
+              value={plannedYearInput}
+              onChange={(e) => setPlannedYearInput(e.target.value)}
+              className={`${NOTE_INPUT_CLASS} cursor-pointer tabular-nums`}
+            >
+              <option value="">Any year</option>
+              {yearOptions.map((y) => (
+                <option key={y} value={String(y)}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Content (Optional) */}
+        <div>
+          <label htmlFor="note-content" className={LABEL_CLASS}>
+            Notes / checklist <span className="text-[#86868b] font-normal">(optional)</span>
+          </label>
+          <textarea
+            id="note-content"
+            rows={4}
+            maxLength={20000}
             disabled={isSubmitting}
-            value={targetDateInput}
+            placeholder={'Optional checklist, breakdown, or context...'}
+            value={content}
             onChange={(e) => {
-              setTargetDateInput(e.target.value);
+              setContent(e.target.value);
               if (formError) setFormError(null);
             }}
-            className={`${NOTE_INPUT_CLASS} tabular-nums`}
+            className="w-full px-3.5 py-2.5 text-base md:text-sm text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl placeholder:text-[#86868b] focus:outline-none focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15 transition-colors resize-y min-h-[104px] disabled:bg-[#f5f5f7] disabled:text-[#86868b]"
           />
         </div>
 
@@ -325,7 +465,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             rows={2}
             maxLength={5000}
             disabled={isSubmitting}
-            placeholder="Optional links, store notes, or extra context..."
+            placeholder="Optional links, vendor info, or reminders..."
             value={additionalDetailsInput}
             onChange={(e) => {
               setAdditionalDetailsInput(e.target.value);

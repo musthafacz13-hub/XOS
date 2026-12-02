@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { apiOptimization } from '../services/apiClient';
 import {
   handleAdminAuditGetRequest,
   handleAdminAuditPostRequest,
@@ -862,7 +863,67 @@ async function runAdminAuthTests() {
     );
   }
 
-  console.log('All OVELIS Backend RBAC, Admin Modules & Security checks passed!');
+  // Verify zero-OTP behavior across admin session checks, retries, and AuthContext OTP rate-limiting
+  console.log('Test 9: Zero OTP emails during /admin auth checks & persistent OTP rate-limit...');
+  assert(
+    !gateSrc.includes('signInWithOtp') && !gateSrc.includes('.resend('),
+    'AdminAuthGate never calls signInWithOtp() or resend() during /admin checks or retries'
+  );
+  const apiAllFiles = collectFiles(apiDir, ['.ts']).map((f) => fs.readFileSync(f, 'utf8'));
+  assert(
+    apiAllFiles.every((c) => !c.includes('signInWithOtp') && !c.includes('.resend(')),
+    'Backend /api handlers never dispatch OTP emails'
+  );
+
+  const authContextSrc = fs.readFileSync(path.join(rootDir, 'src/context/AuthContext.tsx'), 'utf8');
+  assert(
+    authContextSrc.includes('supabase.auth.getSession()') &&
+      authContextSrc.includes('checkOtpRateLimit') &&
+      authContextSrc.includes('recordOtpRequest') &&
+      authContextSrc.includes('recordOtpRateLimitHit'),
+    'AuthContext enforces active-session guard and persistent OTP rate-limiting'
+  );
+
+  // Simulate admin session check + 401/403 retry + refresh -> verify 0 OTP emails dispatched
+  let otpEmailsSent = 0;
+  const mockSessionFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/otp') || url.includes('/magiclink') || url.includes('/resend')) {
+      otpEmailsSent += 1;
+    }
+    return new Response(JSON.stringify({ msg: 'JWT expired' }), { status: 401 });
+  };
+  await handleAdminSessionRequest('Bearer expired_tok', {
+    ...baseCfg,
+    fetchImpl: mockSessionFetch
+  });
+  await handleAdminSessionRequest('Bearer refreshed_tok', {
+    ...baseCfg,
+    fetchImpl: mockSessionFetch
+  });
+  assert(otpEmailsSent === 0, 'Admin session checks and retries send 0 OTP emails');
+
+  // Verify persistent 60s cooldown + 2 emails/hour rolling cap in ApiOptimizationService
+  const rlEmail = `ratelimit_${Date.now()}@example.com`;
+  const t0 = Date.now();
+  assert(apiOptimization.checkOtpRateLimit(rlEmail, 'magiclink', t0).allowed, 'First OTP request allowed');
+  apiOptimization.recordOtpRequest(rlEmail, 'magiclink', t0);
+  const cooldownBlocked = apiOptimization.checkOtpRateLimit(rlEmail, 'magiclink', t0 + 10_000);
+  assert(
+    !cooldownBlocked.allowed && cooldownBlocked.reason === 'cooldown',
+    'Second OTP request within 60s is blocked by cooldown'
+  );
+  const secondAfterCooldown = apiOptimization.checkOtpRateLimit(rlEmail, 'magiclink', t0 + 65_000);
+  assert(secondAfterCooldown.allowed, 'Second OTP request after 60s cooldown allowed (1/2 hourly quota used)');
+  apiOptimization.recordOtpRequest(rlEmail, 'magiclink', t0 + 65_000);
+  const thirdHourlyBlocked = apiOptimization.checkOtpRateLimit(rlEmail, 'magiclink', t0 + 135_000);
+  assert(
+    !thirdHourlyBlocked.allowed && thirdHourlyBlocked.reason === 'hourly_limit' && thirdHourlyBlocked.remainingHourlyQuota === 0,
+    'Third OTP request within 1 hour is blocked by 2/hour Supabase Free Plan cap'
+  );
+  apiOptimization.recordOtpRateLimitHit(`hit_${Date.now()}@example.com`, 'resend', 900_000, t0);
+
+  console.log('All OVELIS Backend RBAC, Admin Modules & Security checks passed! (otpEmailsSent = 0)');
 }
 
 runAdminAuthTests().catch((err) => {

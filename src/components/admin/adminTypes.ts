@@ -262,7 +262,7 @@ export interface AdminDashboardPayload {
     attendanceCount: number;
     goalsCount: number;
     savingsGoalsCount: number;
-    debtsCount: number;
+    debtsCount?: number;
   };
   dailySeries: AdminDailySeriesPoint[];
   recentActivity: AdminRecentActivityItem[];

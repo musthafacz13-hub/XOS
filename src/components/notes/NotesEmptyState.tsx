@@ -11,9 +11,9 @@ export const NotesEmptyState: React.FC<NotesEmptyStateProps> = ({ onCreateNote }
     <EmptyState
       icon={StickyNote}
       iconName="notes"
-      title="No notes yet"
-      description="Create personal notes, purchase plans, shopping lists, or reminders. Optional budgets stay independent from your financial ledgers."
-      actionLabel="Create First Note"
+      title="No financial plans or notes yet"
+      description="Plan upcoming bills, monthly budgets, future purchases, and personal reminders. Convert any item into an expense whenever you are ready."
+      actionLabel="Create First Plan"
       onAction={onCreateNote}
     />
   );

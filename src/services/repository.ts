@@ -8,10 +8,6 @@ import {
   DashboardWidgetConfig,
   DateFormat,
   DateRangeFilter,
-  Debt,
-  DebtDirection,
-  DebtRepayment,
-  DebtStatus,
   Expense,
   ExpenseCategory,
   Goal,
@@ -133,8 +129,6 @@ interface InMemoryState {
   savingsGoals: SavingsGoal[];
   savingsTransactions: SavingsTransaction[];
   salaryPayouts: SalaryPayout[];
-  debts: Debt[];
-  debtRepayments: DebtRepayment[];
   fetchErrors: FetchTableError[];
 }
 
@@ -158,8 +152,6 @@ const memoryState: InMemoryState = {
   savingsGoals: [],
   savingsTransactions: [],
   salaryPayouts: [],
-  debts: [],
-  debtRepayments: [],
   fetchErrors: []
 };
 
@@ -190,8 +182,6 @@ const getCachedAttendance = createCachedArrayGetter(() => memoryState.attendance
 const getCachedSavingsGoals = createCachedArrayGetter(() => memoryState.savingsGoals);
 const getCachedSavingsTransactions = createCachedArrayGetter(() => memoryState.savingsTransactions);
 const getCachedSalaryPayouts = createCachedArrayGetter(() => memoryState.salaryPayouts);
-const getCachedDebts = createCachedArrayGetter(() => memoryState.debts);
-const getCachedDebtRepayments = createCachedArrayGetter(() => memoryState.debtRepayments);
 
 const SUPABASE_BACKEND_STATUS = {
   isBackendConfigured: true,
@@ -222,11 +212,9 @@ let inFlightFetchAll: { userId: string; seq: number; promise: Promise<FetchAllRe
 let fetchSequence = 0;
 let resetInFlightPromise: Promise<void> | null = null;
 const archiveGoalInFlightPromises = new Map<string, Promise<void>>();
-const debtRepaymentQueues = new Map<string, Promise<unknown>>();
-const legacyNoteLinkedExpenseIds = new Set<string>();
 
 const EXPENSE_DASHBOARD_COLUMNS =
-  'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, debt_repayment_id, created_at';
+  'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, source_note_id, created_at';
 const INCOME_DASHBOARD_COLUMNS =
   'id, user_id, title, amount, source, income_date, income_time, notes, salary_payout_id, created_at';
 const DASHBOARD_PERIOD_CACHE_TTL_MS = 30000;
@@ -294,19 +282,6 @@ function resetDashboardPeriodState(): void {
     revision: dashboardPeriodState.revision + 1,
     lastQueryKey: null
   };
-}
-
-function enqueueDebtRepaymentOp<T>(debtId: string, task: () => Promise<T>): Promise<T> {
-  const previous = debtRepaymentQueues.get(debtId) || Promise.resolve();
-  const next = previous.catch(() => undefined).then(task);
-  const clearQueueTail = () => {
-    if (debtRepaymentQueues.get(debtId) === cleanup) {
-      debtRepaymentQueues.delete(debtId);
-    }
-  };
-  const cleanup = next.then(clearQueueTail, clearQueueTail);
-  debtRepaymentQueues.set(debtId, cleanup);
-  return next;
 }
 
 function validateResetRpcResponse(rpcData: unknown): void {
@@ -468,45 +443,18 @@ function classifyFetchError(err: unknown): 'abort' | 'timeout' | 'other' {
 
   if (
     name === 'TimeoutError' ||
-    name === 'DebtRequestTimeoutError' ||
     /Request timed out|TimeoutError/i.test(msg)
   ) {
     return 'timeout';
   }
   if (
     name === 'AbortError' ||
-    name === 'DebtRequestAbortError' ||
     code === 'ABORT_ERR' ||
     /AbortError|Fetch is aborted|signal is aborted/i.test(msg)
   ) {
     return 'abort';
   }
   return 'other';
-}
-
-function formatDebtMutationError(err: unknown, fallbackMessage: string): Error {
-  const kind = classifyFetchError(err);
-  if (kind === 'timeout') {
-    const timeoutErr = new Error(
-      'Request timed out before confirmation from the server. Please verify your debt list before trying again.'
-    );
-    timeoutErr.name = 'DebtRequestTimeoutError';
-    return timeoutErr;
-  }
-  if (kind === 'abort') {
-    const abortErr = new Error(
-      'Request was cancelled before confirmation (AbortError: Fetch is aborted). Please verify your debt list before trying again.'
-    );
-    abortErr.name = 'DebtRequestAbortError';
-    return abortErr;
-  }
-  const msg =
-    err && typeof err === 'object' && 'message' in err && typeof (err as any).message === 'string'
-      ? (err as any).message
-      : err instanceof Error
-        ? err.message
-        : '';
-  return new Error(sanitizeDatabaseErrorMessage(msg, fallbackMessage));
 }
 
 /**
@@ -753,84 +701,14 @@ export function fromDbRecurrenceFrequency(isRecurring: unknown, val: unknown): R
   }
 }
 
-const REPAYMENT_TAG_REGEX = /\s*\[xos-repayment:([a-zA-Z0-9_-]+)\]\s*/g;
-
-export function deserializeExpenseRepaymentNotes(
-  rawNotes?: string | null,
-  explicitDebtRepaymentId?: string | null
-): { debtRepaymentId?: string; notes: string } {
-  const raw = rawNotes ? String(rawNotes) : '';
-  let extractedId: string | undefined =
-    typeof explicitDebtRepaymentId === 'string' && explicitDebtRepaymentId.trim()
-      ? explicitDebtRepaymentId.trim()
-      : undefined;
-
-  REPAYMENT_TAG_REGEX.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = REPAYMENT_TAG_REGEX.exec(raw)) !== null) {
-    if (!extractedId && match[1]) {
-      extractedId = match[1].trim();
-    }
-  }
-
-  const cleanNotes = raw.replace(/\s*\[xos-repayment:[a-zA-Z0-9_-]+\]\s*/g, ' ').trim();
-  return {
-    debtRepaymentId: extractedId,
-    notes: cleanNotes
-  };
-}
-
-export function serializeExpenseRepaymentNotes(notes?: string | null, debtRepaymentId?: string): string | null {
-  const { notes: cleanNotes } = deserializeExpenseRepaymentNotes(notes);
-  if (!debtRepaymentId) {
-    return cleanNotes || null;
-  }
-  const tag = `[xos-repayment:${debtRepaymentId}]`;
-  return cleanNotes ? `${cleanNotes} ${tag}` : tag;
-}
-
-export function buildDebtRepaymentExpenseTitle(debt: Pick<Debt, 'person_name'>): string {
-  const person = (debt.person_name || 'Unknown').trim();
-  return `Debt Repayment — ${person}`;
-}
-
-export function buildDebtRepaymentExpenseNotes(
-  debt: Pick<Debt, 'person_name' | 'description' | 'notes'>,
-  repayment: Pick<DebtRepayment, 'notes'>
-): string {
-  const person = (debt.person_name || 'Unknown').trim();
-  const debtContext = (debt.description || debt.notes || '').trim();
-  const repNote = (repayment.notes || '').trim();
-
-  if (debtContext && repNote && debtContext.toLowerCase() !== repNote.toLowerCase()) {
-    return `Repayment to ${person} (${debtContext}) · ${repNote}`;
-  }
-  if (repNote) {
-    return `Repayment to ${person} · ${repNote}`;
-  }
-  if (debtContext) {
-    return `Repayment to ${person} (${debtContext})`;
-  }
-  return `Repayment to ${person}`;
-}
-
 function mapExpenseRow(e: any): Expense {
-  const authoritativeFkId =
-    typeof e.debt_repayment_id === 'string' && e.debt_repayment_id.trim()
-      ? e.debt_repayment_id.trim()
+  const cleanNotes = e.notes
+    ? String(e.notes).replace(/\s*\[xos-repayment:[a-zA-Z0-9_-]+\]\s*/g, ' ').trim()
+    : '';
+  const sourceNoteId =
+    typeof e.source_note_id === 'string' && e.source_note_id.trim()
+      ? e.source_note_id.trim()
       : undefined;
-  const { debtRepaymentId: legacyTagId, notes } = deserializeExpenseRepaymentNotes(
-    e.notes,
-    authoritativeFkId
-  );
-  const resolvedLinkId = authoritativeFkId || legacyTagId;
-  if (e.id) {
-    if (!authoritativeFkId && legacyTagId) {
-      legacyNoteLinkedExpenseIds.add(e.id);
-    } else {
-      legacyNoteLinkedExpenseIds.delete(e.id);
-    }
-  }
   return {
     id: e.id,
     title: e.title,
@@ -839,11 +717,11 @@ function mapExpenseRow(e: any): Expense {
     date: e.expense_date,
     time: e.expense_time ? String(e.expense_time).slice(0, 5) : undefined,
     paymentMethod: (e.payment_method || 'Cash') as PaymentMethod,
-    notes,
+    notes: cleanNotes,
     isRecurring: Boolean(e.is_recurring),
     recurringFrequency: fromDbRecurrenceFrequency(e.is_recurring, e.recurrence_frequency),
     recurrenceEndDate: e.recurrence_end_date || undefined,
-    debtRepaymentId: resolvedLinkId,
+    sourceNoteId,
     createdAt: e.created_at
   };
 }
@@ -859,72 +737,6 @@ function mapIncomeRow(i: any): Income {
     notes: i.notes || '',
     salaryPayoutId: i.salary_payout_id || undefined,
     createdAt: i.created_at
-  };
-}
-
-export function deserializeDebtDescription(rawDescription?: string): { direction: DebtDirection; description: string } {
-  const raw = rawDescription || '';
-  let trimmed = raw.trim();
-  let direction: DebtDirection = 'receive';
-  let foundDirection = false;
-
-  const prefixRegex = /^\s*\[\s*(PAY|RECEIVE)\s*\]\s*/i;
-
-  while (prefixRegex.test(trimmed)) {
-    const match = trimmed.match(prefixRegex);
-    if (match && match[1]) {
-      const matchedStr = match[1].toUpperCase();
-      if (!foundDirection) {
-        direction = matchedStr === 'PAY' ? 'pay' : 'receive';
-        foundDirection = true;
-      }
-    }
-    trimmed = trimmed.replace(prefixRegex, '').trim();
-  }
-
-  return { direction, description: trimmed };
-}
-
-export function serializeDebtDescription(direction: DebtDirection, description?: string): string {
-  const { description: cleanDesc } = deserializeDebtDescription(description);
-  const prefix = direction === 'pay' ? '[PAY]' : '[RECEIVE]';
-  return cleanDesc ? `${prefix} ${cleanDesc}` : prefix;
-}
-
-function mapDebtRow(d: any): Debt {
-  const original = Number(d.original_amount);
-  const remaining =
-    d.remaining_amount !== null && d.remaining_amount !== undefined
-      ? Number(d.remaining_amount)
-      : original;
-
-  const { direction, description: cleanDesc } = deserializeDebtDescription(d.description);
-
-  return {
-    id: d.id,
-    person_name: d.person_name,
-    original_amount: original,
-    remaining_amount: remaining,
-    lent_date: d.lent_date,
-    due_date: d.due_date || undefined,
-    description: cleanDesc,
-    notes: d.notes || '',
-    status: (String(d.status || 'outstanding').toLowerCase()) as DebtStatus,
-    created_at: d.created_at,
-    updated_at: d.updated_at || undefined,
-    direction
-  };
-}
-
-function mapDebtRepaymentRow(r: any): DebtRepayment {
-  return {
-    id: r.id,
-    debt_id: r.debt_id,
-    amount: Number(r.amount),
-    repayment_date: r.repayment_date,
-    payment_method: r.payment_method || undefined,
-    notes: r.notes || '',
-    created_at: r.created_at
   };
 }
 
@@ -1210,14 +1022,6 @@ export const repository = {
         promise: client.from('incomes').select('*').eq('user_id', userId).order('income_date', { ascending: false })
       },
       {
-        table: 'debts',
-        promise: client.from('debts').select('*').eq('user_id', userId).order('lent_date', { ascending: false })
-      },
-      {
-        table: 'debt_repayments',
-        promise: client.from('debt_repayments').select('*').eq('user_id', userId).order('repayment_date', { ascending: false })
-      },
-      {
         table: 'attendance_records',
         promise: client.from('attendance_records').select('*').eq('user_id', userId).order('attendance_date', { ascending: false })
       },
@@ -1284,7 +1088,6 @@ export const repository = {
 
     const expensesRes = readResult(0);
     if (expensesRes.ok && Array.isArray(expensesRes.data)) {
-      legacyNoteLinkedExpenseIds.clear();
       memoryState.expenses = expensesRes.data.map(mapExpenseRow);
     }
 
@@ -1293,29 +1096,19 @@ export const repository = {
       memoryState.incomes = incomesRes.data.map(mapIncomeRow);
     }
 
-    const debtsRes = readResult(2);
-    if (debtsRes.ok && Array.isArray(debtsRes.data)) {
-      memoryState.debts = debtsRes.data.map(mapDebtRow);
-    }
-
-    const debtRepaymentsRes = readResult(3);
-    if (debtRepaymentsRes.ok && Array.isArray(debtRepaymentsRes.data)) {
-      memoryState.debtRepayments = debtRepaymentsRes.data.map(mapDebtRepaymentRow);
-    }
-
-    const attendanceRes = readResult(4);
+    const attendanceRes = readResult(2);
     if (attendanceRes.ok && Array.isArray(attendanceRes.data)) {
       memoryState.attendance = attendanceRes.data.map(mapAttendanceRow);
     }
 
-    const savingsGoalsRes = readResult(5);
-    const savingsTxRes = readResult(6);
-    const salaryPayoutsRes = readResult(7);
+    const savingsGoalsRes = readResult(3);
+    const savingsTxRes = readResult(4);
+    const salaryPayoutsRes = readResult(5);
     if (salaryPayoutsRes.ok && Array.isArray(salaryPayoutsRes.data)) {
       memoryState.salaryPayouts = salaryPayoutsRes.data.map(mapSalaryPayoutRow);
     }
 
-    const goalsRes = readResult(8);
+    const goalsRes = readResult(6);
 
     const hardArchivedSavingsGoalIds = new Set<string>();
     const cancelledGoalSavingsIds = new Set<string>();
@@ -1396,9 +1189,9 @@ export const repository = {
       memoryState.goals = mappedGoals;
     }
 
-    const settingsRes = readResult(9);
-    const profileRes = readResult(10);
-    const salaryConfigRes = readResult(11);
+    const settingsRes = readResult(7);
+    const profileRes = readResult(8);
+    const salaryConfigRes = readResult(9);
 
     const defaultSettings = createDefaultSettings();
 
@@ -1840,7 +1633,6 @@ export const repository = {
     hydratedUserId = null;
     isHydrating = false;
     inFlightFetchAll = null;
-    legacyNoteLinkedExpenseIds.clear();
     resetDashboardPeriodState();
     memoryState.expenses = [];
     memoryState.incomes = [];
@@ -1848,8 +1640,6 @@ export const repository = {
     memoryState.savingsGoals = [];
     memoryState.savingsTransactions = [];
     memoryState.salaryPayouts = [];
-    memoryState.debts = [];
-    memoryState.debtRepayments = [];
     memoryState.goals = [];
     memoryState.fetchErrors = [];
     memoryState.settings = createDefaultSettings();
@@ -2566,7 +2356,8 @@ export const repository = {
             notes: trimmedNotes,
             is_recurring: isRecurring,
             recurrence_frequency: dbRecurrenceFrequency,
-            recurrence_end_date: isRecurring && expense.recurrenceEndDate ? expense.recurrenceEndDate : null
+            recurrence_end_date: isRecurring && expense.recurrenceEndDate ? expense.recurrenceEndDate : null,
+            source_note_id: expense.sourceNoteId?.trim() || null
           })
           .select()
           .single();
@@ -2632,6 +2423,7 @@ export const repository = {
       recurringFrequency: normalizedUiFrequency,
       recurrenceEndDate: isRecurring ? expense.recurrenceEndDate : undefined,
       time: expense.time || currentTime,
+      sourceNoteId: expense.sourceNoteId?.trim() || undefined,
       id: 'e_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
       createdAt: getTodayString()
     };
@@ -2647,12 +2439,6 @@ export const repository = {
     }
 
     const existing = memoryState.expenses.find(e => e.id === id);
-    if (
-      existing?.debtRepaymentId &&
-      memoryState.debtRepayments.some(r => r.id === existing.debtRepaymentId)
-    ) {
-      throw new Error('This expense entry is synced with a Debt Repayment. Delete or manage the repayment in the Debt module instead.');
-    }
     let resolvedRecurrencePayload: {
       is_recurring?: boolean;
       recurrence_frequency?: 'daily' | 'weekly' | 'monthly' | 'yearly' | null;
@@ -2738,14 +2524,6 @@ export const repository = {
   },
 
   async deleteExpense(id: string): Promise<void> {
-    const existing = memoryState.expenses.find(e => e.id === id);
-    if (
-      existing?.debtRepaymentId &&
-      memoryState.debtRepayments.some(r => r.id === existing.debtRepaymentId)
-    ) {
-      throw new Error('This expense entry is synced with a Debt Repayment. Delete the repayment in the Debt module instead.');
-    }
-
     const ctx = await requirePersistenceContext();
 
     if (ctx.mode === 'supabase') {
@@ -3771,747 +3549,11 @@ export const repository = {
     notifyListeners();
   },
 
-  // DEBTS (Backed by public.debts & public.debt_repayments)
-  getDebts(): Debt[] {
-    return getCachedDebts();
-  },
-
-  saveDebts(debts: Debt[]) {
-    memoryState.debts = [...debts];
-    notifyListeners();
-  },
-
-  async addDebt(
-    debt: Omit<Debt, 'id' | 'status' | 'remaining_amount' | 'created_at' | 'updated_at'> & { direction?: DebtDirection }
-  ): Promise<Debt> {
-    if (!debt.person_name || !debt.person_name.trim()) {
-      throw new Error('Person name is required.');
-    }
-    if (!Number.isFinite(debt.original_amount) || debt.original_amount <= 0) {
-      throw new Error('Loan amount must be greater than zero.');
-    }
-
-    const direction = debt.direction || 'receive';
-    const storedDesc = serializeDebtDescription(direction, debt.description);
-    const deserializedDesc = deserializeDebtDescription(storedDesc);
-
-    const ctx = await requirePersistenceContext();
-
-    if (ctx.mode === 'supabase') {
-      const knownIds = new Set(memoryState.debts.map(d => d.id));
-      const trimmedName = debt.person_name.trim();
-      const normalizedDueDate = debt.due_date || null;
-      const normalizedNotes = debt.notes ? debt.notes.trim() : null;
-      const requestStartedMs = Date.now();
-
-      let insertData: any = null;
-      let insertError: any = null;
-
-      try {
-        const res = await ctx.client
-          .from('debts')
-          .insert({
-            user_id: ctx.user.id,
-            person_name: trimmedName,
-            description: storedDesc,
-            original_amount: debt.original_amount,
-            lent_date: debt.lent_date,
-            due_date: normalizedDueDate,
-            notes: normalizedNotes
-          })
-          .select()
-          .single();
-        insertData = res.data;
-        insertError = res.error;
-      } catch (thrown) {
-        insertError = thrown;
-      }
-
-      if (insertError || !insertData) {
-        const errorKind = classifyFetchError(insertError);
-        if (errorKind === 'abort' || errorKind === 'timeout') {
-          // Never auto-retry the insert; first check whether the original insert already committed.
-          try {
-            let checkQuery: any = ctx.client
-              .from('debts')
-              .select('*')
-              .eq('user_id', ctx.user.id)
-              .eq('person_name', trimmedName)
-              .eq('lent_date', debt.lent_date)
-              .order('created_at', { ascending: false });
-
-            if (typeof checkQuery.limit === 'function') {
-              checkQuery = checkQuery.limit(10);
-            }
-
-            const { data: recentRows, error: checkError } = await checkQuery;
-            if (!checkError && Array.isArray(recentRows)) {
-              const matchedRow = recentRows.find((row: any) => {
-                if (!row || !row.id || knownIds.has(row.id)) return false;
-                const amountMatches = Math.abs(Number(row.original_amount) - debt.original_amount) < 0.005;
-                const descMatches = (row.description || '') === storedDesc;
-                const dueMatches = (row.due_date || null) === normalizedDueDate;
-                const notesMatches = (row.notes ? String(row.notes).trim() : null) === normalizedNotes;
-                const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
-                const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 60000;
-                return amountMatches && descMatches && dueMatches && notesMatches && recentEnough;
-              });
-
-              if (matchedRow) {
-                const confirmedDebt = mapDebtRow(matchedRow);
-                memoryState.debts = [
-                  confirmedDebt,
-                  ...memoryState.debts.filter(d => d.id !== confirmedDebt.id)
-                ];
-                notifyListeners();
-                return confirmedDebt;
-              }
-            }
-          } catch {
-            // Reconciliation query also failed; throw explicit abort/timeout error below.
-          }
-
-          throw formatDebtMutationError(insertError, 'Database error: Could not save loan record.');
-        }
-
-        throw formatDebtMutationError(insertError, 'Database error: Could not save loan record.');
-      }
-
-      const confirmedDebt = mapDebtRow(insertData);
-      memoryState.debts = [
-        confirmedDebt,
-        ...memoryState.debts.filter(d => d.id !== confirmedDebt.id)
-      ];
-      notifyListeners();
-      return confirmedDebt;
-    }
-
-    const newDebt: Debt = {
-      ...debt,
-      person_name: debt.person_name.trim(),
-      description: deserializedDesc.description,
-      direction: deserializedDesc.direction,
-      remaining_amount: debt.original_amount,
-      id: 'd_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-      status: 'outstanding',
-      created_at: getTodayString()
-    };
-    memoryState.debts = [newDebt, ...memoryState.debts];
-    notifyListeners();
-    return newDebt;
-  },
-
-  async updateDebt(
-    id: string,
-    updates: Partial<Pick<Debt, 'person_name' | 'original_amount' | 'lent_date' | 'due_date' | 'description' | 'notes' | 'direction'>>
-  ): Promise<void> {
-    if (updates.original_amount !== undefined && (!Number.isFinite(updates.original_amount) || updates.original_amount <= 0)) {
-      throw new Error('Loan amount must be greater than zero.');
-    }
-
-    const targetDebt = memoryState.debts.find(d => d.id === id);
-    if (!targetDebt) {
-      throw new Error('Debt record not found.');
-    }
-
-    const repaid = memoryState.debtRepayments
-      .filter(r => r.debt_id === id)
-      .reduce((sum, r) => sum + r.amount, 0);
-
-    if (updates.original_amount !== undefined && updates.original_amount < repaid - 0.001) {
-      throw new Error(`New amount (${updates.original_amount}) cannot be less than total repayments already recorded (${repaid}).`);
-    }
-
-    const ctx = await requirePersistenceContext();
-    const nextDirection = updates.direction !== undefined ? updates.direction : (targetDebt.direction || 'receive');
-    
-    const currentCleanDesc = targetDebt.description || '';
-    const nextDescInput = updates.description !== undefined ? updates.description : currentCleanDesc;
-    const storedDesc = serializeDebtDescription(nextDirection, nextDescInput);
-    const deserializedDesc = deserializeDebtDescription(storedDesc);
-
-    if (ctx.mode === 'supabase') {
-      const dbPayload: Record<string, any> = {};
-      if (updates.person_name !== undefined) dbPayload.person_name = updates.person_name.trim();
-      if (updates.original_amount !== undefined) {
-        const nextOriginal = updates.original_amount;
-        const nextRemaining = Math.max(0, Number((nextOriginal - repaid).toFixed(2)));
-        const nextStatus: DebtStatus =
-          nextRemaining <= 0.0001 ? 'paid' : repaid > 0 ? 'partially_paid' : 'outstanding';
-        dbPayload.original_amount = nextOriginal;
-        dbPayload.remaining_amount = nextRemaining;
-        dbPayload.status = nextStatus;
-      }
-      if (updates.lent_date !== undefined) dbPayload.lent_date = updates.lent_date;
-      if (updates.due_date !== undefined) dbPayload.due_date = updates.due_date.trim() ? updates.due_date.trim() : null;
-      if (updates.description !== undefined || updates.direction !== undefined) {
-        dbPayload.description = storedDesc;
-      }
-      if (updates.notes !== undefined) dbPayload.notes = updates.notes.trim() ? updates.notes.trim() : null;
-
-      if (Object.keys(dbPayload).length === 0) {
-        return;
-      }
-
-      let data: any = null;
-      let error: any = null;
-      try {
-        const res = await ctx.client
-          .from('debts')
-          .update(dbPayload)
-          .eq('id', id)
-          .eq('user_id', ctx.user.id)
-          .select()
-          .single();
-        data = res.data;
-        error = res.error;
-      } catch (thrown) {
-        error = thrown;
-      }
-
-      if (error || !data) {
-        throw formatDebtMutationError(error, 'Database error: Could not update loan record.');
-      }
-
-      const confirmed = mapDebtRow(data);
-      memoryState.debts = memoryState.debts.map(d => (d.id === id ? confirmed : d));
-      notifyListeners();
-      return;
-    }
-
-    memoryState.debts = memoryState.debts.map(d => {
-      if (d.id !== id) return d;
-      const nextOriginal = updates.original_amount ?? d.original_amount;
-      const nextRemaining = Math.max(0, Number((nextOriginal - repaid).toFixed(2)));
-      const nextStatus: DebtStatus =
-        nextRemaining <= 0.0001 ? 'paid' : repaid > 0 ? 'partially_paid' : 'outstanding';
-      return {
-        ...d,
-        ...updates,
-        person_name: updates.person_name !== undefined ? updates.person_name.trim() : d.person_name,
-        due_date: updates.due_date !== undefined ? (updates.due_date.trim() || undefined) : d.due_date,
-        notes: updates.notes !== undefined ? updates.notes.trim() : d.notes,
-        description: deserializedDesc.description,
-        direction: deserializedDesc.direction,
-        remaining_amount: nextRemaining,
-        status: nextStatus,
-        updated_at: getTodayString()
-      };
-    });
-    notifyListeners();
-  },
-
-  async deleteDebt(id: string): Promise<void> {
-    const ctx = await requirePersistenceContext();
-    const repaymentIds = new Set(
-      memoryState.debtRepayments.filter(r => r.debt_id === id).map(r => r.id)
-    );
-    const linkedExpenses = memoryState.expenses.filter(
-      e => e.debtRepaymentId && repaymentIds.has(e.debtRepaymentId)
-    );
-    // Expenses with database FK debt_repayment_id are deleted automatically via ON DELETE CASCADE.
-    // Only legacy note-marker expenses (where debt_repayment_id IS NULL) require explicit cleanup.
-    const legacyLinkedExpenseIds = linkedExpenses
-      .filter(e => legacyNoteLinkedExpenseIds.has(e.id))
-      .map(e => e.id);
-
-    if (ctx.mode === 'supabase') {
-      let data: any = null;
-      let error: any = null;
-      try {
-        const res = await ctx.client
-          .from('debts')
-          .delete()
-          .eq('id', id)
-          .eq('user_id', ctx.user.id)
-          .select('id');
-        data = res.data;
-        error = res.error;
-      } catch (thrown) {
-        error = thrown;
-      }
-
-      if (error) {
-        throw formatDebtMutationError(error, 'Database error: Could not delete loan record.');
-      }
-      if (!data || data.length === 0) {
-        throw new Error('Loan record not found or could not be deleted.');
-      }
-
-      const deletedLegacyExpenseIds = new Set<string>();
-      for (const expId of legacyLinkedExpenseIds) {
-        const { error: expDelError } = await ctx.client
-          .from('expenses')
-          .delete()
-          .eq('id', expId)
-          .eq('user_id', ctx.user.id)
-          .select('id');
-        if (expDelError) {
-          memoryState.debts = memoryState.debts.filter(d => d.id !== id);
-          memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.debt_id !== id);
-          if (deletedLegacyExpenseIds.size > 0) {
-            memoryState.expenses = memoryState.expenses.filter(e => !deletedLegacyExpenseIds.has(e.id));
-            deletedLegacyExpenseIds.forEach(eid => legacyNoteLinkedExpenseIds.delete(eid));
-            invalidateDashboardPeriodCache(true);
-          }
-          notifyListeners();
-          throw new Error(
-            sanitizeDatabaseErrorMessage(
-              expDelError,
-              'Debt was deleted, but a legacy Debt Repayment expense could not be removed cleanly.'
-            )
-          );
-        }
-        deletedLegacyExpenseIds.add(expId);
-      }
-    }
-
-    memoryState.debts = memoryState.debts.filter(d => d.id !== id);
-    memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.debt_id !== id);
-    if (repaymentIds.size > 0) {
-      linkedExpenses.forEach(e => legacyNoteLinkedExpenseIds.delete(e.id));
-      memoryState.expenses = memoryState.expenses.filter(
-        e => !e.debtRepaymentId || !repaymentIds.has(e.debtRepaymentId)
-      );
-    }
-    if (ctx.mode === 'supabase' || repaymentIds.size > 0) {
-      invalidateDashboardPeriodCache(true);
-    }
-    notifyListeners();
-  },
-
-  // DEBT REPAYMENTS (Backed by public.debt_repayments)
-  getDebtRepayments(): DebtRepayment[] {
-    return getCachedDebtRepayments();
-  },
-
-  saveDebtRepayments(repayments: DebtRepayment[]) {
-    memoryState.debtRepayments = [...repayments];
-    notifyListeners();
-  },
-
-  async addDebtRepayment(repayment: Omit<DebtRepayment, 'id' | 'created_at'>): Promise<DebtRepayment> {
-    if (!Number.isFinite(repayment.amount) || repayment.amount <= 0) {
-      throw new Error('Repayment amount must be greater than zero.');
-    }
-    if (!isValidCalendarDateString(repayment.repayment_date)) {
-      throw new Error('Please select a valid repayment date in YYYY-MM-DD format.');
-    }
-
-    const normalizedNotes = repayment.notes?.trim() || '';
-    const normalizedMethod = (repayment.payment_method?.trim() || 'Bank Transfer') as PaymentMethod;
-    const dedupKey = `debt_repayment:add:${repayment.debt_id}:${Number(repayment.amount).toFixed(2)}:${repayment.repayment_date}:${normalizedMethod}:${normalizedNotes}`;
-
-    return apiOptimization.coalesce(dedupKey, () =>
-      enqueueDebtRepaymentOp(repayment.debt_id, async () => {
-        const targetDebt = memoryState.debts.find(d => d.id === repayment.debt_id);
-        if (!targetDebt) {
-          throw new Error('Associated debt record not found.');
-        }
-
-        const existingRepaid = memoryState.debtRepayments
-          .filter(r => r.debt_id === repayment.debt_id)
-          .reduce((sum, r) => sum + r.amount, 0);
-
-        const remainingDebt =
-          typeof targetDebt.remaining_amount === 'number' && Number.isFinite(targetDebt.remaining_amount)
-            ? Math.max(0, Number(targetDebt.remaining_amount.toFixed(2)))
-            : Math.max(0, Number((targetDebt.original_amount - existingRepaid).toFixed(2)));
-
-        if (repayment.amount > remainingDebt + 0.001) {
-          throw new Error(`Repayment amount exceeds remaining debt balance (${remainingDebt}).`);
-        }
-
-        const isPayDebt = targetDebt.direction === 'pay';
-        const currentTime = new Date().toTimeString().slice(0, 5);
-        const ctx = await requirePersistenceContext();
-
-        if (ctx.mode === 'supabase') {
-          const knownRepaymentIds = new Set(memoryState.debtRepayments.map(r => r.id));
-          const insertPayload: Record<string, any> = {
-            debt_id: repayment.debt_id,
-            user_id: ctx.user.id,
-            amount: repayment.amount,
-            repayment_date: repayment.repayment_date,
-            notes: normalizedNotes || null
-          };
-          if (repayment.payment_method?.trim()) {
-            insertPayload.payment_method = repayment.payment_method.trim();
-          }
-
-          let dbRep: any = null;
-          let repError: any = null;
-          try {
-            const res = await ctx.client
-              .from('debt_repayments')
-              .insert(insertPayload)
-              .select()
-              .single();
-            dbRep = res.data;
-            repError = res.error;
-          } catch (thrown) {
-            repError = thrown;
-          }
-
-          if (repError || !dbRep) {
-            const errKind = classifyFetchError(repError);
-            if (errKind === 'abort' || errKind === 'timeout') {
-              try {
-                const { data: recentReps, error: checkRepErr } = await ctx.client
-                  .from('debt_repayments')
-                  .select('*')
-                  .eq('user_id', ctx.user.id)
-                  .eq('debt_id', repayment.debt_id)
-                  .eq('repayment_date', repayment.repayment_date)
-                  .order('created_at', { ascending: false });
-                if (!checkRepErr && Array.isArray(recentReps)) {
-                  const matchedRep = recentReps.find((row: any) => {
-                    if (!row || !row.id || knownRepaymentIds.has(row.id)) return false;
-                    const amountMatch = Math.abs(Number(row.amount) - repayment.amount) < 0.005;
-                    const noteMatch = (row.notes ? String(row.notes).trim() : '') === normalizedNotes;
-                    return amountMatch && noteMatch;
-                  });
-                  if (matchedRep) {
-                    dbRep = matchedRep;
-                    repError = null;
-                  }
-                }
-              } catch {
-                // Keep original error if reconciliation query fails
-              }
-            }
-          }
-
-          if (repError || !dbRep) {
-            throw new Error(sanitizeDatabaseErrorMessage(repError, 'Database error: Could not record repayment.'));
-          }
-
-          const confirmedRep = mapDebtRepaymentRow(dbRep);
-          let confirmedExpense: Expense | null = null;
-
-          // Only "Money to Pay" debts create a linked Debt Repayment expense
-          if (isPayDebt) {
-            const existingLinkedExpense = memoryState.expenses.find(
-              e => e.debtRepaymentId === confirmedRep.id
-            );
-
-            if (existingLinkedExpense) {
-              confirmedExpense = existingLinkedExpense;
-            } else {
-              const expenseTitle = buildDebtRepaymentExpenseTitle(targetDebt);
-              const humanNotes = buildDebtRepaymentExpenseNotes(targetDebt, confirmedRep);
-              const formattedTime = normalizeDbTime(currentTime);
-              const expenseInsertPayload = {
-                user_id: ctx.user.id,
-                debt_repayment_id: confirmedRep.id,
-                title: expenseTitle,
-                amount: confirmedRep.amount,
-                category: 'Debt Repayment',
-                expense_date: confirmedRep.repayment_date,
-                expense_time: formattedTime,
-                payment_method: confirmedRep.payment_method || normalizedMethod,
-                notes: humanNotes || null,
-                is_recurring: false,
-                recurrence_frequency: null,
-                recurrence_end_date: null
-              };
-
-              let expData: any = null;
-              let expError: any = null;
-              try {
-                const expRes = await ctx.client
-                  .from('expenses')
-                  .insert(expenseInsertPayload)
-                  .select()
-                  .single();
-                expData = expRes.data;
-                expError = expRes.error;
-              } catch (thrown) {
-                expError = thrown;
-              }
-
-              const expErrKind = classifyFetchError(expError);
-              const isUniqueViolation =
-                (expError as any)?.code === '23505' ||
-                /duplicate key|unique constraint/i.test(String((expError as any)?.message || ''));
-
-              if ((expError || !expData) && (expErrKind === 'abort' || expErrKind === 'timeout' || isUniqueViolation)) {
-                try {
-                  // 1) Check authoritative composite FK (debt_repayment_id, user_id) first
-                  const { data: fkMatchedExp, error: fkCheckErr } = await ctx.client
-                    .from('expenses')
-                    .select('*')
-                    .eq('debt_repayment_id', confirmedRep.id)
-                    .eq('user_id', ctx.user.id)
-                    .maybeSingle();
-
-                  if (!fkCheckErr && fkMatchedExp) {
-                    expData = fkMatchedExp;
-                    expError = null;
-                  } else if (expErrKind === 'abort' || expErrKind === 'timeout') {
-                    // 2) Fallback for legacy [xos-repayment:<id>] note-marker rows
-                    const { data: recentExps, error: checkExpErr } = await ctx.client
-                      .from('expenses')
-                      .select('*')
-                      .eq('user_id', ctx.user.id)
-                      .eq('expense_date', confirmedRep.repayment_date)
-                      .order('created_at', { ascending: false });
-                    if (!checkExpErr && Array.isArray(recentExps)) {
-                      const matchedExp = recentExps.find((row: any) => {
-                        if (row?.debt_repayment_id === confirmedRep.id) return true;
-                        const decoded = deserializeExpenseRepaymentNotes(row?.notes, row?.debt_repayment_id);
-                        return decoded.debtRepaymentId === confirmedRep.id;
-                      });
-                      if (matchedExp) {
-                        expData = matchedExp;
-                        expError = null;
-                      }
-                    }
-                  }
-                } catch {
-                  // Reconciliation query failed; proceed to rollback below
-                }
-              }
-
-              if (expError || !expData) {
-                // Atomic consistency: roll back the newly inserted debt_repayment if linked expense creation fails
-                try {
-                  await ctx.client
-                    .from('debt_repayments')
-                    .delete()
-                    .eq('id', confirmedRep.id)
-                    .eq('user_id', ctx.user.id);
-                } catch {
-                  // Best-effort rollback
-                }
-                throw new Error(
-                  sanitizeDatabaseErrorMessage(
-                    expError,
-                    'Database error: Could not record linked Debt Repayment expense. Repayment was rolled back.'
-                  )
-                );
-              }
-
-              confirmedExpense = mapExpenseRow(expData);
-              if (!confirmedExpense.time) {
-                confirmedExpense.time = currentTime;
-              }
-              if (!confirmedExpense.debtRepaymentId) {
-                confirmedExpense.debtRepaymentId = confirmedRep.id;
-              }
-              legacyNoteLinkedExpenseIds.delete(confirmedExpense.id);
-            }
-          }
-
-          memoryState.debtRepayments = [
-            confirmedRep,
-            ...memoryState.debtRepayments.filter(r => r.id !== confirmedRep.id)
-          ];
-
-          if (confirmedExpense) {
-            memoryState.expenses = [
-              confirmedExpense,
-              ...memoryState.expenses.filter(
-                e => e.id !== confirmedExpense!.id && e.debtRepaymentId !== confirmedRep.id
-              )
-            ];
-          }
-
-          // Reconcile parent debt remaining_amount & status maintained by DB trigger
-          const { data: refreshedDebt, error: refreshError } = await ctx.client
-            .from('debts')
-            .select('*')
-            .eq('id', repayment.debt_id)
-            .eq('user_id', ctx.user.id)
-            .single();
-
-          if (!refreshError && refreshedDebt) {
-            const mappedDebt = mapDebtRow(refreshedDebt);
-            memoryState.debts = memoryState.debts.map(d => (d.id === mappedDebt.id ? mappedDebt : d));
-          } else {
-            const nextRemaining = Math.max(0, Number((remainingDebt - repayment.amount).toFixed(2)));
-            const newStatus: DebtStatus = nextRemaining <= 0.0001 ? 'paid' : 'partially_paid';
-            memoryState.debts = memoryState.debts.map(d =>
-              d.id === targetDebt.id ? { ...d, remaining_amount: nextRemaining, status: newStatus } : d
-            );
-          }
-
-          if (confirmedExpense) {
-            invalidateDashboardPeriodCache(true);
-          }
-          notifyListeners();
-          return confirmedRep;
-        }
-
-        const newRepayment: DebtRepayment = {
-          ...repayment,
-          id: 'dr_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-          created_at: getTodayString()
-        };
-        memoryState.debtRepayments = [newRepayment, ...memoryState.debtRepayments];
-
-        if (isPayDebt && !memoryState.expenses.some(e => e.debtRepaymentId === newRepayment.id)) {
-          const newExpense: Expense = {
-            id: 'e_rep_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-            title: buildDebtRepaymentExpenseTitle(targetDebt),
-            amount: newRepayment.amount,
-            category: 'Debt Repayment',
-            date: newRepayment.repayment_date,
-            time: currentTime,
-            paymentMethod: (newRepayment.payment_method as PaymentMethod) || normalizedMethod,
-            notes: buildDebtRepaymentExpenseNotes(targetDebt, newRepayment),
-            isRecurring: false,
-            recurringFrequency: 'None',
-            debtRepaymentId: newRepayment.id,
-            createdAt: getTodayString()
-          };
-          memoryState.expenses = [newExpense, ...memoryState.expenses];
-          invalidateDashboardPeriodCache(true);
-        }
-
-        const totalRepaidNow = existingRepaid + repayment.amount;
-        const nextRemaining = Math.max(0, Number((targetDebt.original_amount - totalRepaidNow).toFixed(2)));
-        const newStatus: DebtStatus = nextRemaining <= 0.0001 ? 'paid' : 'partially_paid';
-        memoryState.debts = memoryState.debts.map(d =>
-          d.id === targetDebt.id ? { ...d, remaining_amount: nextRemaining, status: newStatus } : d
-        );
-
-        notifyListeners();
-        return newRepayment;
-      })
-    );
-  },
-
-  async deleteDebtRepayment(id: string): Promise<void> {
-    const targetRepayment = memoryState.debtRepayments.find(r => r.id === id);
-    if (!targetRepayment) {
-      throw new Error('Repayment record not found.');
-    }
-
-    const linkedExpenses = memoryState.expenses.filter(e => e.debtRepaymentId === id);
-    // FK-linked expenses (expenses.debt_repayment_id) are deleted via ON DELETE CASCADE.
-    // Only legacy note-marker-only expenses require explicit cleanup.
-    const legacyLinkedExpenses = linkedExpenses.filter(e => legacyNoteLinkedExpenseIds.has(e.id));
-    const ctx = await requirePersistenceContext();
-
-    if (ctx.mode === 'supabase') {
-      const { data: deletedRows, error } = await ctx.client
-        .from('debt_repayments')
-        .delete()
-        .eq('id', id)
-        .eq('user_id', ctx.user.id)
-        .select('id');
-
-      if (error) {
-        throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete repayment.'));
-      }
-      if (!deletedRows || deletedRows.length === 0) {
-        throw new Error('Repayment record not found or could not be deleted.');
-      }
-
-      memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.id !== id);
-
-      const { data: refreshedDebt, error: refreshError } = await ctx.client
-        .from('debts')
-        .select('*')
-        .eq('id', targetRepayment.debt_id)
-        .eq('user_id', ctx.user.id)
-        .single();
-
-      if (!refreshError && refreshedDebt) {
-        const mappedDebt = mapDebtRow(refreshedDebt);
-        memoryState.debts = memoryState.debts.map(d => (d.id === mappedDebt.id ? mappedDebt : d));
-      } else {
-        const targetDebt = memoryState.debts.find(d => d.id === targetRepayment.debt_id);
-        if (targetDebt) {
-          const remainingRepayments = memoryState.debtRepayments
-            .filter(r => r.debt_id === targetDebt.id)
-            .reduce((sum, r) => sum + r.amount, 0);
-          const nextRemaining = Math.max(0, Number((targetDebt.original_amount - remainingRepayments).toFixed(2)));
-          const updatedStatus: DebtStatus =
-            nextRemaining <= 0.0001
-              ? 'paid'
-              : remainingRepayments > 0
-                ? 'partially_paid'
-                : 'outstanding';
-          memoryState.debts = memoryState.debts.map(d =>
-            d.id === targetDebt.id
-              ? { ...d, remaining_amount: nextRemaining, status: updatedStatus }
-              : d
-          );
-        }
-      }
-
-      // Clean up any legacy note-marker-only expense rows (ignoring already-deleted/cascaded 0-row results)
-      const deletedLegacyExpenseIds = new Set<string>();
-      for (const linkedExp of legacyLinkedExpenses) {
-        const { error: expDelErr } = await ctx.client
-          .from('expenses')
-          .delete()
-          .eq('id', linkedExp.id)
-          .eq('user_id', ctx.user.id)
-          .select('id');
-
-        if (expDelErr) {
-          if (deletedLegacyExpenseIds.size > 0) {
-            memoryState.expenses = memoryState.expenses.filter(e => !deletedLegacyExpenseIds.has(e.id));
-            deletedLegacyExpenseIds.forEach(eid => legacyNoteLinkedExpenseIds.delete(eid));
-            invalidateDashboardPeriodCache(true);
-          }
-          notifyListeners();
-          throw new Error(
-            sanitizeDatabaseErrorMessage(
-              expDelErr,
-              'Repayment was deleted, but its legacy Debt Repayment expense could not be removed.'
-            )
-          );
-        }
-        deletedLegacyExpenseIds.add(linkedExp.id);
-      }
-
-      linkedExpenses.forEach(e => legacyNoteLinkedExpenseIds.delete(e.id));
-      memoryState.expenses = memoryState.expenses.filter(e => e.debtRepaymentId !== id);
-      invalidateDashboardPeriodCache(true);
-      notifyListeners();
-      return;
-    }
-
-    memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.id !== id);
-    linkedExpenses.forEach(e => legacyNoteLinkedExpenseIds.delete(e.id));
-    memoryState.expenses = memoryState.expenses.filter(e => e.debtRepaymentId !== id);
-    if (linkedExpenses.length > 0) {
-      invalidateDashboardPeriodCache(true);
-    }
-
-    const targetDebt = memoryState.debts.find(d => d.id === targetRepayment.debt_id);
-    if (targetDebt) {
-      const remainingRepayments = memoryState.debtRepayments
-        .filter(r => r.debt_id === targetDebt.id)
-        .reduce((sum, r) => sum + r.amount, 0);
-      const nextRemaining = Math.max(0, Number((targetDebt.original_amount - remainingRepayments).toFixed(2)));
-      const updatedStatus: DebtStatus =
-        nextRemaining <= 0.0001
-          ? 'paid'
-          : remainingRepayments > 0
-            ? 'partially_paid'
-            : 'outstanding';
-
-      memoryState.debts = memoryState.debts.map(d =>
-        d.id === targetDebt.id
-          ? { ...d, remaining_amount: nextRemaining, status: updatedStatus }
-          : d
-      );
-    }
-
-    notifyListeners();
-  },
-
   clearAllData() {
     fetchSequence += 1;
     hydratedUserId = null;
     isHydrating = false;
     inFlightFetchAll = null;
-    legacyNoteLinkedExpenseIds.clear();
     resetDashboardPeriodState();
     memoryState.goals = [];
     memoryState.expenses = [];
@@ -4520,8 +3562,6 @@ export const repository = {
     memoryState.savingsGoals = [];
     memoryState.savingsTransactions = [];
     memoryState.salaryPayouts = [];
-    memoryState.debts = [];
-    memoryState.debtRepayments = [];
     memoryState.fetchErrors = [];
     memoryState.settings = createDefaultSettings();
     notifyListeners();
@@ -4565,7 +3605,6 @@ export const repository = {
       hydratedUserId = null;
       isHydrating = false;
       inFlightFetchAll = null;
-      legacyNoteLinkedExpenseIds.clear();
       resetDashboardPeriodState();
       memoryState.goals = [];
       memoryState.expenses = [];
@@ -4574,8 +3613,6 @@ export const repository = {
       memoryState.savingsGoals = [];
       memoryState.savingsTransactions = [];
       memoryState.salaryPayouts = [];
-      memoryState.debts = [];
-      memoryState.debtRepayments = [];
       memoryState.fetchErrors = [];
       const freshSettings = createDefaultSettings();
       if (preservedEmail) {
@@ -4618,8 +3655,6 @@ export const repository = {
       savingsGoals: this.getSavingsGoals(),
       savingsTransactions: this.getSavingsTransactions(),
       salaryPayouts: this.getSalaryPayouts(),
-      debts: this.getDebts(),
-      debtRepayments: this.getDebtRepayments(),
       exportedAt: new Date().toISOString()
     };
     return JSON.stringify(payload, null, 2);
@@ -4642,8 +3677,6 @@ export const repository = {
       if (Array.isArray(data.savingsGoals)) memoryState.savingsGoals = [...data.savingsGoals];
       if (Array.isArray(data.savingsTransactions)) memoryState.savingsTransactions = [...data.savingsTransactions];
       if (Array.isArray(data.salaryPayouts)) memoryState.salaryPayouts = [...data.salaryPayouts];
-      if (Array.isArray(data.debts)) memoryState.debts = [...data.debts];
-      if (Array.isArray(data.debtRepayments)) memoryState.debtRepayments = [...data.debtRepayments];
       invalidateDashboardPeriodCache(true);
       notifyListeners();
       return true;

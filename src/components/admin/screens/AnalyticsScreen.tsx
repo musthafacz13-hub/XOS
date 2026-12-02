@@ -285,12 +285,6 @@ export const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({
               </span>
             </div>
             <div className="py-2 flex items-center justify-between">
-              <span className="text-[#6e6e73]">Debt Records</span>
-              <span className="font-mono tabular-nums text-[#1d1d1f]">
-                {data.activity.debtsCount.toLocaleString()}
-              </span>
-            </div>
-            <div className="py-2 flex items-center justify-between">
               <span className="text-[#6e6e73]">Attendance Records</span>
               <span className="font-mono tabular-nums text-[#1d1d1f]">
                 {data.activity.attendanceCount.toLocaleString()}

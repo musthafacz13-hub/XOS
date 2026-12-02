@@ -1,29 +1,41 @@
 /**
- * XOS Notes Supabase CRUD Service
- * Persists independent user notes strictly in public.notes under authenticated RLS isolation.
+ * OVELIS Notes & Personal Financial Planner Supabase CRUD Service
+ * Persists planning notes strictly in public.notes under authenticated RLS isolation.
  * Never uses browser-local storage, mock records, or automatic financial ledger mutations.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from './supabase';
-import { Note, NoteFormInput } from '../types/notes';
+import { Note, NoteFormInput, NoteStatus } from '../types/notes';
 import { sanitizeDatabaseErrorMessage } from '../utils/authValidation';
-import { normalizeNoteType, validateNoteInput } from '../utils/noteValidation';
+import {
+  normalizeNoteCategory,
+  normalizeNoteStatus,
+  normalizeNoteType,
+  validateNoteInput
+} from '../utils/noteValidation';
 
 interface DbNoteRow {
   id: string;
   user_id: string;
   title: string;
-  content: string;
+  content: string | null;
   note_type: string;
+  category?: string | null;
   estimated_amount: number | string | null;
   target_date: string | null;
+  planned_year?: number | string | null;
+  planned_month?: number | string | null;
+  status?: string | null;
+  linked_expense_id?: string | null;
+  converted_at?: string | null;
+  migrated_from_debt_id?: string | null;
   additional_details: string | null;
   created_at: string;
   updated_at: string;
 }
 
 const NOTE_SELECT_COLUMNS =
-  'id, user_id, title, content, note_type, estimated_amount, target_date, additional_details, created_at, updated_at';
+  'id, user_id, title, content, note_type, category, estimated_amount, target_date, planned_year, planned_month, status, linked_expense_id, converted_at, migrated_from_debt_id, additional_details, created_at, updated_at';
 
 let activeSupabaseClient: SupabaseClient = supabase;
 let configuredOverride: boolean | null = null;
@@ -38,6 +50,12 @@ export function configureNotesClientForTests(
 
 function isBackendActive(): boolean {
   return configuredOverride !== null ? configuredOverride : isSupabaseConfigured;
+}
+
+function parseOptionalInt(raw: number | string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isInteger(num) ? num : null;
 }
 
 function mapDbRowToNote(row: DbNoteRow): Note {
@@ -55,8 +73,15 @@ function mapDbRowToNote(row: DbNoteRow): Note {
     title: row.title,
     content: row.content ?? '',
     noteType: normalizeNoteType(row.note_type),
+    category: normalizeNoteCategory(row.category),
     estimatedAmount,
     targetDate: row.target_date || null,
+    plannedYear: parseOptionalInt(row.planned_year),
+    plannedMonth: parseOptionalInt(row.planned_month),
+    status: normalizeNoteStatus(row.status),
+    linkedExpenseId: row.linked_expense_id || null,
+    convertedAt: row.converted_at || null,
+    migratedFromDebtId: row.migrated_from_debt_id || null,
     additionalDetails: row.additional_details ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at || row.created_at
@@ -88,7 +113,10 @@ export const notesService = {
       .eq('user_id', userId)
       .order('updated_at', { ascending: false });
 
-    if (signal && typeof (query as unknown as { abortSignal?: (s: AbortSignal) => typeof query }).abortSignal === 'function') {
+    if (
+      signal &&
+      typeof (query as unknown as { abortSignal?: (s: AbortSignal) => typeof query }).abortSignal === 'function'
+    ) {
       query = (query as unknown as { abortSignal: (s: AbortSignal) => typeof query }).abortSignal(signal);
     }
 
@@ -116,8 +144,12 @@ export const notesService = {
         title: payload.title,
         content: payload.content,
         note_type: payload.noteType,
+        category: payload.category,
         estimated_amount: payload.estimatedAmount,
         target_date: payload.targetDate,
+        planned_year: payload.plannedYear,
+        planned_month: payload.plannedMonth,
+        status: payload.status,
         additional_details: payload.additionalDetails
       })
       .select(NOTE_SELECT_COLUMNS)
@@ -149,8 +181,12 @@ export const notesService = {
         title: payload.title,
         content: payload.content,
         note_type: payload.noteType,
+        category: payload.category,
         estimated_amount: payload.estimatedAmount,
         target_date: payload.targetDate,
+        planned_year: payload.plannedYear,
+        planned_month: payload.plannedMonth,
+        status: payload.status,
         additional_details: payload.additionalDetails
       })
       .eq('id', noteId)
@@ -164,6 +200,85 @@ export const notesService = {
 
     if (error) {
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not update note. Please try again.'));
+    }
+    if (!data) {
+      throw new Error('This note was updated or removed elsewhere. Please refresh and try again.');
+    }
+
+    return mapDbRowToNote(data as DbNoteRow);
+  },
+
+  async updateNoteStatus(
+    noteId: string,
+    status: NoteStatus,
+    expectedUpdatedAt?: string
+  ): Promise<Note> {
+    if (!noteId || typeof noteId !== 'string') {
+      throw new Error('Note ID is required.');
+    }
+
+    const normalizedStatus = normalizeNoteStatus(status);
+    const userId = await requireAuthenticatedUserId();
+
+    let query = activeSupabaseClient
+      .from('notes')
+      .update({ status: normalizedStatus })
+      .eq('id', noteId)
+      .eq('user_id', userId);
+
+    if (expectedUpdatedAt) {
+      query = query.eq('updated_at', expectedUpdatedAt);
+    }
+
+    const { data, error } = await query.select(NOTE_SELECT_COLUMNS).maybeSingle();
+
+    if (error) {
+      throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not update note status. Please try again.'));
+    }
+    if (!data) {
+      throw new Error('This note was updated or removed elsewhere. Please refresh and try again.');
+    }
+
+    return mapDbRowToNote(data as DbNoteRow);
+  },
+
+  async markNoteConvertedToExpense(
+    noteId: string,
+    expenseId: string,
+    finalStatus: 'completed' | 'archived' = 'completed',
+    expectedUpdatedAt?: string
+  ): Promise<Note> {
+    if (!noteId || typeof noteId !== 'string') {
+      throw new Error('Note ID is required.');
+    }
+    if (!expenseId || typeof expenseId !== 'string') {
+      throw new Error('Linked expense ID is required.');
+    }
+
+    const userId = await requireAuthenticatedUserId();
+    const safeStatus: 'completed' | 'archived' =
+      finalStatus === 'archived' ? 'archived' : 'completed';
+
+    let query = activeSupabaseClient
+      .from('notes')
+      .update({
+        linked_expense_id: expenseId,
+        converted_at: new Date().toISOString(),
+        status: safeStatus
+      })
+      .eq('id', noteId)
+      .eq('user_id', userId);
+
+    if (expectedUpdatedAt) {
+      query = query.eq('updated_at', expectedUpdatedAt);
+    }
+
+    const { data, error } = await query.select(NOTE_SELECT_COLUMNS).maybeSingle();
+
+    if (error) {
+      throw new Error(
+        sanitizeDatabaseErrorMessage(error, 'Expense was saved, but the note link could not be updated.')
+      );
     }
     if (!data) {
       throw new Error('This note was updated or removed elsewhere. Please refresh and try again.');

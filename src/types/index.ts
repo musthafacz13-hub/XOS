@@ -112,8 +112,7 @@ export type ExpenseCategory =
   | 'Shopping' 
   | 'Health & Fitness' 
   | 'Education' 
-  | 'Debt & Bills' 
-  | 'Debt Repayment'
+  | 'Subscriptions'
   | 'Other'
   | string;
 
@@ -133,7 +132,7 @@ export interface Expense {
   isRecurring?: boolean;
   recurringFrequency?: RecurrenceFrequency; // DB recurrence_frequency
   recurrenceEndDate?: string; // YYYY-MM-DD -> DB recurrence_end_date
-  debtRepaymentId?: string; // Linked DebtRepayment ID for Money-to-Pay repayments
+  sourceNoteId?: string; // Linked public.notes.id when explicitly converted from Notes Planner
   createdAt: string;
 }
 
@@ -233,35 +232,6 @@ export interface DateRangeFilter {
   preset: DateFilterPreset;
   startDate?: string;
   endDate?: string;
-}
-
-// DEBT MANAGEMENT (Receivables — live DB status enum)
-export type DebtStatus = 'outstanding' | 'partially_paid' | 'paid';
-export type DebtDirection = 'receive' | 'pay';
-
-export interface Debt {
-  id: string;
-  person_name: string;
-  original_amount: number;
-  remaining_amount: number; // Trigger-maintained DB remaining_amount
-  lent_date: string; // YYYY-MM-DD -> DB lent_date
-  due_date?: string; // YYYY-MM-DD -> DB due_date
-  description?: string;
-  notes?: string;
-  status: DebtStatus; // Trigger-maintained DB status
-  created_at: string;
-  updated_at?: string;
-  direction?: DebtDirection;
-}
-
-export interface DebtRepayment {
-  id: string;
-  debt_id: string;
-  amount: number;
-  repayment_date: string; // YYYY-MM-DD
-  payment_method?: string;
-  notes?: string;
-  created_at: string;
 }
 
 export * from './notes';

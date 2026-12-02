@@ -17,9 +17,6 @@ export type ValidPaymentMethod = (typeof ALLOWED_PAYMENT_METHODS)[number];
 export type TransactionIntentType =
   | 'create_expense'
   | 'create_income'
-  | 'create_debt_receivable'
-  | 'create_debt_payable'
-  | 'record_debt_repayment'
   | 'create_savings_transaction';
 
 export type AssistantActionType =
@@ -97,41 +94,6 @@ export const CreateIncomeProposalSchema = z.object({
   notes: z.string().trim().max(400).optional()
 });
 
-export const CreateDebtReceivableProposalSchema = z.object({
-  intent: z.literal('create_debt_receivable'),
-  direction: z.literal('receive'),
-  personName: z.string().trim().min(1, 'Person name is required.').max(120),
-  amount: PositiveAmountSchema,
-  date: CalendarDateSchema,
-  dueDate: CalendarDateSchema.optional(),
-  description: z.string().trim().max(200).optional(),
-  notes: z.string().trim().max(400).optional()
-});
-
-export const CreateDebtPayableProposalSchema = z.object({
-  intent: z.literal('create_debt_payable'),
-  direction: z.literal('pay'),
-  personName: z.string().trim().min(1, 'Person or creditor name is required.').max(120),
-  amount: PositiveAmountSchema,
-  date: CalendarDateSchema,
-  dueDate: CalendarDateSchema.optional(),
-  description: z.string().trim().max(200).optional(),
-  notes: z.string().trim().max(400).optional()
-});
-
-export const RecordDebtRepaymentProposalSchema = z.object({
-  intent: z.literal('record_debt_repayment'),
-  debtId: z.string().trim().min(1, 'Target debt ID is required.').max(120),
-  personName: z.string().trim().min(1, 'Person name is required.').max(120),
-  direction: z.enum(['receive', 'pay']),
-  amount: PositiveAmountSchema,
-  remainingBefore: z.number().finite().nonnegative(),
-  remainingAfter: z.number().finite().nonnegative(),
-  date: CalendarDateSchema,
-  paymentMethod: PaymentMethodSchema.default('Bank Transfer'),
-  notes: z.string().trim().max(400).optional()
-});
-
 export const CreateSavingsTransactionProposalSchema = z.object({
   intent: z.literal('create_savings_transaction'),
   savingsGoalId: z.string().trim().min(1, 'Target savings goal ID is required.').max(120),
@@ -147,29 +109,13 @@ export const CreateSavingsTransactionProposalSchema = z.object({
 export const ValidatedTransactionProposalSchema = z.discriminatedUnion('intent', [
   CreateExpenseProposalSchema,
   CreateIncomeProposalSchema,
-  CreateDebtReceivableProposalSchema,
-  CreateDebtPayableProposalSchema,
-  RecordDebtRepaymentProposalSchema,
   CreateSavingsTransactionProposalSchema
 ]);
 
 export type CreateExpenseProposal = z.infer<typeof CreateExpenseProposalSchema>;
 export type CreateIncomeProposal = z.infer<typeof CreateIncomeProposalSchema>;
-export type CreateDebtReceivableProposal = z.infer<typeof CreateDebtReceivableProposalSchema>;
-export type CreateDebtPayableProposal = z.infer<typeof CreateDebtPayableProposalSchema>;
-export type RecordDebtRepaymentProposal = z.infer<typeof RecordDebtRepaymentProposalSchema>;
 export type CreateSavingsTransactionProposal = z.infer<typeof CreateSavingsTransactionProposalSchema>;
 export type ValidatedTransactionProposal = z.infer<typeof ValidatedTransactionProposalSchema>;
-
-export interface EntryDebtSummary {
-  id: string;
-  personName: string;
-  direction: 'receive' | 'pay';
-  originalAmount: number;
-  remainingAmount: number;
-  date: string;
-  description?: string;
-}
 
 export interface EntrySavingsGoalSummary {
   id: string;
@@ -183,7 +129,6 @@ export interface EntryCatalog {
   todayIst: string;
   expenseCategories: string[];
   incomeSources: string[];
-  activeDebts: EntryDebtSummary[];
   activeSavingsGoals: EntrySavingsGoalSummary[];
 }
 
@@ -192,19 +137,6 @@ export const EntryCatalogSchema = z.object({
   todayIst: CalendarDateSchema,
   expenseCategories: z.array(z.string().trim().min(1).max(80)).max(50),
   incomeSources: z.array(z.string().trim().min(1).max(80)).max(50),
-  activeDebts: z
-    .array(
-      z.object({
-        id: z.string().trim().min(1).max(120),
-        personName: z.string().trim().min(1).max(120),
-        direction: z.enum(['receive', 'pay']),
-        originalAmount: z.number().finite().nonnegative(),
-        remainingAmount: z.number().finite().nonnegative(),
-        date: z.string().trim().max(20),
-        description: z.string().trim().max(200).optional()
-      })
-    )
-    .max(50),
   activeSavingsGoals: z
     .array(
       z.object({
@@ -228,32 +160,18 @@ export interface PendingTransactionProposal {
   transaction: ValidatedTransactionProposal;
 }
 
-export type DisambiguationOption =
-  | {
-      kind: 'debt';
-      id: string;
-      label: string;
-      personName: string;
-      direction: 'receive' | 'pay';
-      remainingAmount: number;
-      date: string;
-      proposedAmount: number;
-      proposedDate: string;
-      paymentMethod: ValidPaymentMethod;
-      notes?: string;
-    }
-  | {
-      kind: 'savings_goal';
-      id: string;
-      label: string;
-      name: string;
-      currentAmount: number;
-      targetAmount: number;
-      proposedAmount: number;
-      transactionType: 'deposit' | 'withdrawal';
-      proposedDate: string;
-      note?: string;
-    };
+export type DisambiguationOption = {
+  kind: 'savings_goal';
+  id: string;
+  label: string;
+  name: string;
+  currentAmount: number;
+  targetAmount: number;
+  proposedAmount: number;
+  transactionType: 'deposit' | 'withdrawal';
+  proposedDate: string;
+  note?: string;
+};
 
 export interface ClarificationResult {
   reason:
@@ -262,10 +180,6 @@ export interface ClarificationResult {
     | 'invalid_date'
     | 'unclear_category'
     | 'unclear_source'
-    | 'unclear_person'
-    | 'multiple_debts'
-    | 'debt_not_found'
-    | 'repayment_exceeds_balance'
     | 'unclear_savings_goal'
     | 'withdrawal_exceeds_balance'
     | 'low_confidence'
@@ -282,13 +196,9 @@ export interface RawLlmTransactionCandidate {
   title?: unknown;
   description?: unknown;
   date?: unknown;
-  dueDate?: unknown;
   paymentMethod?: unknown;
   notes?: unknown;
   note?: unknown;
-  personName?: unknown;
-  direction?: unknown;
-  debtId?: unknown;
   savingsGoalId?: unknown;
   savingsGoalName?: unknown;
   transactionType?: unknown;
@@ -438,7 +348,7 @@ const READ_ONLY_QUESTION_PREFIXES = [
   /^what\s+(is|are|was|were|did)\b/i,
   /^when\s+(is|did|was)\b/i,
   /^where\s+(is|did)\b/i,
-  /^who\s+(owes|is)\b/i,
+  /^who\s+is\b/i,
   /^show\s+(me\s+)?(my|the|all)\b/i,
   /^tell\s+me\b/i,
   /^compare\b/i,
@@ -493,13 +403,13 @@ export function hasPotentialTransactionIntent(message: string): boolean {
   const lower = trimmed.toLowerCase();
 
   const hasVerbOrTrigger =
-    /\b(add|create|log|record|save|spent|spend|paid|pay|bought|earned|received|got|income|salary|freelance|lent|owe|owes|borrowed|borrow|debt|loan|repaid|repay|return|returned|deposit|withdraw|savings|expense)\b/i.test(
+    /\b(add|create|log|record|save|spent|spend|paid|pay|bought|earned|received|got|income|salary|freelance|deposit|withdraw|savings|expense)\b/i.test(
       lower
     ) ||
-    /(ചെലവ്|ചെലവായി|ചിലവ്|ചിലവായി|രൂപ|വരവ്|വരുമാനം|ശമ്പളം|കിട്ടി|കടം|തരാൻ|കൊടുത്തു|വാങ്ങി|തിരിച്ചു|സേവിംഗ്സ്|സേവിങ്സ്|സമ്പാദ്യം|നിക്ഷേപ|ചേർക്ക|ആഡ്)/.test(
+    /(ചെലവ്|ചെലവായി|ചിലവ്|ചിലവായി|രൂപ|വരവ്|വരുമാനം|ശമ്പളം|കിട്ടി|കൊടുത്തു|വാങ്ങി|സേവിംഗ്സ്|സേവിങ്സ്|സമ്പാദ്യം|നിക്ഷേപ|ചേർക്ക|ആഡ്)/.test(
       trimmed
     ) ||
-    /\b(rupa|paisa|chelav\w*|chilav\w*|kadam|koduthu|vaangi|thirichu|kitti|shambalam|sambalam|varavu|savings|nooru|aayiram|anjooru|cheyyu|cherkk\w*|adichu)\b/i.test(
+    /\b(rupa|paisa|chelav\w*|chilav\w*|koduthu|vaangi|kitti|shambalam|sambalam|varavu|savings|nooru|aayiram|anjooru|cheyyu|cherkk\w*|adichu)\b/i.test(
       lower
     );
 
@@ -813,7 +723,7 @@ export function resolveNaturalDateInText(
 }
 
 // ============================================================
-// Category, Source, Debt & Savings Goal Matching
+// Category, Source & Savings Goal Matching
 // ============================================================
 
 const EXPENSE_CATEGORY_SYNONYMS: Array<{ patterns: RegExp[]; canonicalTargets: string[] }> = [
@@ -879,10 +789,6 @@ const EXPENSE_CATEGORY_SYNONYMS: Array<{ patterns: RegExp[]; canonicalTargets: s
       /(സബ്സ്ക്രിപ്ഷൻ)/
     ],
     canonicalTargets: ['Subscriptions']
-  },
-  {
-    patterns: [/\b(debt\s*&\s*bills|credit\s*card\s*bill)\b/i],
-    canonicalTargets: ['Debt & Bills']
   },
   {
     patterns: [/\b(other|miscellaneous|misc)\b/i, /(മറ്റുള്ളവ)/],
@@ -1013,59 +919,6 @@ export function normalizePaymentMethod(rawMethod: unknown, fallbackText: string 
   return defaultMethod;
 }
 
-export function matchActiveDebtForRepayment(params: {
-  debtIdHint?: string;
-  personHint?: string;
-  directionHint?: 'receive' | 'pay';
-  activeDebts: EntryDebtSummary[];
-}):
-  | { status: 'matched'; debt: EntryDebtSummary }
-  | { status: 'ambiguous'; candidates: EntryDebtSummary[] }
-  | { status: 'not_found' } {
-  const unpaid = params.activeDebts.filter(d => d.remainingAmount > 0.001);
-  if (unpaid.length === 0) {
-    return { status: 'not_found' };
-  }
-
-  if (params.debtIdHint) {
-    const byId = unpaid.find(d => d.id === params.debtIdHint);
-    if (byId) return { status: 'matched', debt: byId };
-  }
-
-  const personQuery = (params.personHint || '').trim().toLowerCase();
-  let matching = unpaid;
-
-  if (personQuery) {
-    const exact = unpaid.filter(d => d.personName.trim().toLowerCase() === personQuery);
-    const partial =
-      exact.length > 0
-        ? exact
-        : unpaid.filter(
-            d =>
-              d.personName.trim().toLowerCase().includes(personQuery) ||
-              personQuery.includes(d.personName.trim().toLowerCase())
-          );
-    matching = partial;
-  }
-
-  if (matching.length === 0) {
-    return { status: 'not_found' };
-  }
-
-  if (matching.length > 1 && params.directionHint) {
-    const dirFiltered = matching.filter(d => d.direction === params.directionHint);
-    if (dirFiltered.length > 0) {
-      matching = dirFiltered;
-    }
-  }
-
-  if (matching.length === 1) {
-    return { status: 'matched', debt: matching[0] };
-  }
-
-  return { status: 'ambiguous', candidates: matching };
-}
-
 export function matchSavingsGoal(params: {
   savingsGoalIdHint?: string;
   savingsGoalNameHint?: string;
@@ -1148,30 +1001,6 @@ export function buildConfirmationQuestion(
       return isMl
         ? `നിങ്ങൾ ${amt} (${tx.source} — ${tx.title}) വരവായി ചേർക്കാൻ ആഗ്രഹിക്കുന്നുണ്ടോ?`
         : `Do you want to save ${amt} as ${tx.source} income (${tx.title})?`;
-    }
-    case 'create_debt_receivable': {
-      const amt = formatRupeesSimple(tx.amount, currency);
-      return isMl
-        ? `${tx.personName}-ൽ നിന്ന് ${amt} കിട്ടാനുള്ള കടമായി (Money to Receive) ചേർക്കട്ടെ?`
-        : `Record ${amt} owed to you by ${tx.personName} (Money to Receive)?`;
-    }
-    case 'create_debt_payable': {
-      const amt = formatRupeesSimple(tx.amount, currency);
-      return isMl
-        ? `${tx.personName}-ന് ${amt} കൊടുക്കാനുള്ള കടമായി (Money to Pay) ചേർക്കട്ടെ?`
-        : `Record ${amt} you owe to ${tx.personName} (Money to Pay)?`;
-    }
-    case 'record_debt_repayment': {
-      const amt = formatRupeesSimple(tx.amount, currency);
-      const remAfter = formatRupeesSimple(tx.remainingAfter, currency);
-      if (isMl) {
-        return tx.direction === 'pay'
-          ? `${tx.personName}-ന് ${amt} തിരിച്ചടവ് രേഖപ്പെടുത്തട്ടെ? (ബാക്കി കടം: ${remAfter}; Debt Repayment ചെലവും ചേരും)`
-          : `${tx.personName}-ൽ നിന്ന് ${amt} തിരിച്ചുകിട്ടിയതായി രേഖപ്പെടുത്തട്ടെ? (ബാക്കി കിട്ടാനുള്ളത്: ${remAfter})`;
-      }
-      return tx.direction === 'pay'
-        ? `Record ${amt} debt repayment to ${tx.personName}? Remaining balance will be ${remAfter} and a Debt Repayment expense will be logged.`
-        : `Record ${amt} repayment received from ${tx.personName}? Remaining balance will be ${remAfter}.`;
     }
     case 'create_savings_transaction': {
       const amt = formatRupeesSimple(tx.amount, currency);
@@ -1504,173 +1333,6 @@ export function validateAndNormalizeProposal(params: {
       });
     }
 
-    case 'create_debt_receivable':
-    case 'create_debt_payable': {
-      const personName = typeof candidate.personName === 'string' ? candidate.personName.trim() : '';
-      if (!personName) {
-        return {
-          status: 'clarification',
-          clarification: {
-            reason: 'unclear_person',
-            message: localizedMessage(
-              detectedLanguage,
-              'കടം ആരുടെ പേരിലാണ് രേഖപ്പെടുത്തേണ്ടത്? ആളുടെ പേര് പറയാമോ?',
-              'Who is this debt with? Please tell me the person’s name.'
-            )
-          }
-        };
-      }
-
-      const dueDateRaw = typeof candidate.dueDate === 'string' ? candidate.dueDate.trim() : '';
-      if (dueDateRaw && !isValidStrictCalendarDate(dueDateRaw)) {
-        return {
-          status: 'clarification',
-          clarification: {
-            reason: 'invalid_date',
-            message: localizedMessage(
-              detectedLanguage,
-              `Due date "${dueDateRaw}" സാധുവല്ല. ശരിയായ തീയതി നൽകാമോ?`,
-              `Due date "${dueDateRaw}" is not a valid calendar date.`
-            )
-          }
-        };
-      }
-
-      const description =
-        typeof candidate.description === 'string' && candidate.description.trim()
-          ? candidate.description.trim()
-          : typeof candidate.title === 'string' && candidate.title.trim()
-            ? candidate.title.trim()
-            : candidate.intent === 'create_debt_receivable'
-              ? `Loan given to ${personName}`
-              : `Borrowed from ${personName}`;
-
-      const notes =
-        typeof candidate.notes === 'string' && candidate.notes.trim()
-          ? candidate.notes.trim()
-          : undefined;
-
-      if (candidate.intent === 'create_debt_receivable') {
-        return finalizeProposal({
-          intent: 'create_debt_receivable',
-          direction: 'receive',
-          personName,
-          amount: resolvedAmount,
-          date: resolvedDate,
-          ...(dueDateRaw ? { dueDate: dueDateRaw } : {}),
-          description,
-          ...(notes ? { notes } : {})
-        });
-      }
-
-      return finalizeProposal({
-        intent: 'create_debt_payable',
-        direction: 'pay',
-        personName,
-        amount: resolvedAmount,
-        date: resolvedDate,
-        ...(dueDateRaw ? { dueDate: dueDateRaw } : {}),
-        description,
-        ...(notes ? { notes } : {})
-      });
-    }
-
-    case 'record_debt_repayment': {
-      const debtIdHint = typeof candidate.debtId === 'string' ? candidate.debtId.trim() : undefined;
-      const personHint = typeof candidate.personName === 'string' ? candidate.personName.trim() : undefined;
-      const directionHint =
-        candidate.direction === 'pay' || candidate.direction === 'receive'
-          ? candidate.direction
-          : undefined;
-      const paymentMethod = normalizePaymentMethod(candidate.paymentMethod, rawUserText, 'Bank Transfer');
-      const notes =
-        typeof candidate.notes === 'string' && candidate.notes.trim()
-          ? candidate.notes.trim()
-          : undefined;
-
-      const matchResult = matchActiveDebtForRepayment({
-        debtIdHint,
-        personHint,
-        directionHint,
-        activeDebts: catalog.activeDebts
-      });
-
-      if (matchResult.status === 'not_found') {
-        return {
-          status: 'clarification',
-          clarification: {
-            reason: 'debt_not_found',
-            message: localizedMessage(
-              detectedLanguage,
-              personHint
-                ? `${personHint} എന്ന പേരിൽ നിലവിൽ അടയ്ക്കാനുള്ള/കിട്ടാനുള്ള കടം കണ്ടെത്താനായില്ല.`
-                : 'തിരിച്ചടവ് രേഖപ്പെടുത്താൻ നിലവിൽ സജീവമായ കടങ്ങളൊന്നും കണ്ടെത്തിയില്ല.',
-              personHint
-                ? `I could not find an active unpaid debt for ${personHint}.`
-                : 'No active unpaid debts were found to record a repayment against.'
-            )
-          }
-        };
-      }
-
-      if (matchResult.status === 'ambiguous') {
-        const options: DisambiguationOption[] = matchResult.candidates.map(d => ({
-          kind: 'debt',
-          id: d.id,
-          label: `${d.personName} · ${d.direction === 'pay' ? 'Money to Pay' : 'Money to Receive'} (${formatRupeesSimple(d.remainingAmount, catalog.currency)} left · ${d.date})`,
-          personName: d.personName,
-          direction: d.direction,
-          remainingAmount: d.remainingAmount,
-          date: d.date,
-          proposedAmount: resolvedAmount,
-          proposedDate: resolvedDate,
-          paymentMethod,
-          ...(notes ? { notes } : {})
-        }));
-        return {
-          status: 'clarification',
-          clarification: {
-            reason: 'multiple_debts',
-            message: localizedMessage(
-              detectedLanguage,
-              `${personHint || 'നിങ്ങളുടെ അക്കൗണ്ടിൽ'} ഒന്നിലധികം കടങ്ങൾ ഉണ്ട്. ഏത് കടത്തിലേക്കാണ് തിരിച്ചടവ് രേഖപ്പെടുത്തേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:`,
-              `Multiple active debts match${personHint ? ` "${personHint}"` : ''}. Please select which debt this repayment is for:`
-            ),
-            disambiguationOptions: options
-          }
-        };
-      }
-
-      const matchedDebt = matchResult.debt;
-      if (resolvedAmount > matchedDebt.remainingAmount + 0.001) {
-        return {
-          status: 'clarification',
-          clarification: {
-            reason: 'repayment_exceeds_balance',
-            message: localizedMessage(
-              detectedLanguage,
-              `${matchedDebt.personName}-ന്റെ ബാക്കി തുക ${formatRupeesSimple(matchedDebt.remainingAmount, catalog.currency)} മാത്രമാണ്. അതിൽ കൂടുതൽ തിരിച്ചടവ് രേഖപ്പെടുത്താനാവില്ല.`,
-              `Repayment of ${formatRupeesSimple(resolvedAmount, catalog.currency)} exceeds ${matchedDebt.personName}'s remaining debt balance (${formatRupeesSimple(matchedDebt.remainingAmount, catalog.currency)}).`
-            )
-          }
-        };
-      }
-
-      const remainingAfter = Math.max(0, Number((matchedDebt.remainingAmount - resolvedAmount).toFixed(2)));
-      return finalizeProposal({
-        intent: 'record_debt_repayment',
-        debtId: matchedDebt.id,
-        personName: matchedDebt.personName,
-        direction: matchedDebt.direction,
-        amount: resolvedAmount,
-        remainingBefore: matchedDebt.remainingAmount,
-        remainingAfter,
-        date: resolvedDate,
-        paymentMethod,
-        ...(notes ? { notes } : {})
-      });
-    }
-
     case 'create_savings_transaction': {
       const txType: 'deposit' | 'withdrawal' =
         candidate.transactionType === 'withdrawal' ? 'withdrawal' : 'deposit';
@@ -1763,6 +1425,20 @@ export function validateAndNormalizeProposal(params: {
         date: resolvedDate,
         note
       });
+    }
+
+    default: {
+      return {
+        status: 'clarification',
+        clarification: {
+          reason: 'missing_details',
+          message: localizedMessage(
+            detectedLanguage,
+            'ഈ ഇടപാട് തരം ഇപ്പോൾ പിന്തുണയ്ക്കുന്നില്ല. ചെലവ്, വരുമാനം, അല്ലെങ്കിൽ സേവിംഗ്സ് ഇടപാട് വ്യക്തമാക്കാമോ?',
+            'That action is not supported. You can record an expense, income, or savings transaction.'
+          )
+        }
+      };
     }
   }
 }
