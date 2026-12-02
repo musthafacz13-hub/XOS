@@ -242,6 +242,48 @@ export const notesService = {
     return mapDbRowToNote(data as DbNoteRow);
   },
 
+  async convertNoteToExpenseAtomic(
+    noteId: string,
+    expenseInput: {
+      title: string;
+      amount: number;
+      category: string;
+      date: string;
+      payment_method: string;
+      notes?: string;
+    },
+    finalStatus: 'completed' | 'archived' = 'completed'
+  ): Promise<{ expense: Record<string, any>; note: Note }> {
+    if (!noteId || typeof noteId !== 'string') {
+      throw new Error('Note ID is required.');
+    }
+    await requireAuthenticatedUserId();
+
+    const { data, error } = await activeSupabaseClient.rpc('convert_note_to_expense', {
+      p_note_id: noteId,
+      p_title: expenseInput.title,
+      p_amount: expenseInput.amount,
+      p_category: expenseInput.category,
+      p_date: expenseInput.date,
+      p_payment_method: expenseInput.payment_method,
+      p_notes: expenseInput.notes || null,
+      p_final_status: finalStatus
+    });
+
+    if (error) {
+      throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not atomically convert note to expense.'));
+    }
+
+    if (!data || !data.note || !data.expense) {
+      throw new Error('Invalid atomic conversion response from database.');
+    }
+
+    return {
+      expense: data.expense,
+      note: mapDbRowToNote(data.note as DbNoteRow)
+    };
+  },
+
   async markNoteConvertedToExpense(
     noteId: string,
     expenseId: string,

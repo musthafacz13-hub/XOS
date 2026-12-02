@@ -169,40 +169,70 @@ export const NoteToExpenseModal: React.FC<NoteToExpenseModalProps> = ({
     setErrorMsg(null);
 
     try {
-      const savedExpense = await repository.addExpense({
-        title: cleanTitle.slice(0, 160),
-        amount: Number(numericAmount.toFixed(2)),
-        category: category.trim() || 'Other',
-        date,
-        paymentMethod,
-        notes: notesText.trim() || undefined,
-        sourceNoteId: note.id
-      });
-
+      let savedExpense: Expense | null = null;
       let updatedNote: Note | null = null;
+
       try {
-        updatedNote = await notesService.markNoteConvertedToExpense(
+        const atomicResult = await notesService.convertNoteToExpenseAtomic(
           note.id,
-          savedExpense.id,
-          'completed',
-          note.updatedAt
+          {
+            title: cleanTitle.slice(0, 160),
+            amount: Number(numericAmount.toFixed(2)),
+            category: category.trim() || 'Other',
+            date,
+            payment_method: paymentMethod,
+            notes: notesText.trim() || undefined
+          },
+          'completed'
         );
-      } catch {
-        // Retry without optimistic timestamp in case the note metadata was updated concurrently
+
+        savedExpense = {
+          id: atomicResult.expense.id,
+          title: atomicResult.expense.title,
+          amount: Number(atomicResult.expense.amount),
+          category: atomicResult.expense.category,
+          date: atomicResult.expense.date,
+          paymentMethod: atomicResult.expense.payment_method,
+          notes: atomicResult.expense.notes,
+          sourceNoteId: atomicResult.expense.source_note_id,
+          createdAt: atomicResult.expense.created_at
+        };
+        updatedNote = atomicResult.note;
+      } catch (atomicErr) {
+        // Fallback to repository add + note update if atomic RPC is not yet migrated on remote database
+        savedExpense = await repository.addExpense({
+          title: cleanTitle.slice(0, 160),
+          amount: Number(numericAmount.toFixed(2)),
+          category: category.trim() || 'Other',
+          date,
+          paymentMethod,
+          notes: notesText.trim() || undefined,
+          sourceNoteId: note.id
+        });
+
         try {
           updatedNote = await notesService.markNoteConvertedToExpense(
             note.id,
             savedExpense.id,
-            'completed'
+            'completed',
+            note.updatedAt
           );
-        } catch (linkErr) {
-          if (import.meta.env?.DEV) {
-            console.warn('Expense saved, failed to mark note linked:', linkErr);
+        } catch {
+          try {
+            updatedNote = await notesService.markNoteConvertedToExpense(
+              note.id,
+              savedExpense.id,
+              'completed'
+            );
+          } catch (linkErr) {
+            if (import.meta.env?.DEV) {
+              console.warn('Expense saved, failed to mark note linked:', linkErr);
+            }
           }
         }
       }
 
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !savedExpense) return;
 
       if (updatedNote) {
         setConvertedNote(updatedNote);
