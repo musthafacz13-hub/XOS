@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useId } from 'react';
 import { Calculator, Plus, Trash2, Check, AlertCircle, Edit3 } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
 import {
@@ -61,6 +61,10 @@ export const SalaryView: React.FC = () => {
   const [deleteDailyError, setDeleteDailyError] = useState<string | null>(null);
 
   // Add / Edit Day modal state
+  const baseFormId = useId();
+  const [modalSeq, setModalSeq] = useState(0);
+  const dailySalaryFormId = `${baseFormId}-daily-salary-${modalSeq}`;
+
   const [isDailyModalOpen, setIsDailyModalOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null);
   const [dailyDate, setDailyDate] = useState(istTodayStr);
@@ -121,8 +125,10 @@ export const SalaryView: React.FC = () => {
         ? `${selectedMonth}-01`
         : currentIstToday;
     const dateToUse = targetDate || fallbackDate;
+    isSavingDailyRef.current = false;
     loadDayIntoModal(dateToUse, attendanceByDate.get(dateToUse));
     setIsSavingDaily(false);
+    setModalSeq(seq => seq + 1);
     setIsDailyModalOpen(true);
   };
 
@@ -498,7 +504,7 @@ export const SalaryView: React.FC = () => {
             </button>
             <button
               type="submit"
-              form="daily-salary-form"
+              form={dailySalaryFormId}
               disabled={isSavingDaily}
               className={PRIMARY_BUTTON_CLASS}
             >
@@ -507,7 +513,7 @@ export const SalaryView: React.FC = () => {
           </>
         }
       >
-        <form id="daily-salary-form" onSubmit={handleSaveDailyEntry} className="space-y-4">
+        <form id={dailySalaryFormId} onSubmit={handleSaveDailyEntry} className="space-y-4">
           {dailyFormError && (
             <div className="p-3 bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] text-xs rounded-xl flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-[#c92a2a]" />

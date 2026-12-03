@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useId } from 'react';
 import { TrendingUp, Plus, Trash2, Edit3 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
@@ -36,11 +36,14 @@ export const IncomeView: React.FC = () => {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Modal State
+  const baseFormId = useId();
+  const [modalSeq, setModalSeq] = useState(0);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingIncome, setEditingIncome] = useState<Income | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const incomeFormId = `${baseFormId}-income-${modalSeq}`;
 
   // Form Fields
   const [title, setTitle] = useState('');
@@ -51,6 +54,7 @@ export const IncomeView: React.FC = () => {
   const [notes, setNotes] = useState('');
 
   const openCreateModal = () => {
+    isSubmittingRef.current = false;
     setEditingIncome(null);
     setFormError(null);
     setIsSubmitting(false);
@@ -60,10 +64,12 @@ export const IncomeView: React.FC = () => {
     setDate(getTodayString());
     setTime(new Date().toTimeString().slice(0, 5));
     setNotes('');
+    setModalSeq(seq => seq + 1);
     setIsModalOpen(true);
   };
 
   const openEditModal = (inc: Income) => {
+    isSubmittingRef.current = false;
     setEditingIncome(inc);
     setFormError(null);
     setIsSubmitting(false);
@@ -73,6 +79,7 @@ export const IncomeView: React.FC = () => {
     setDate(inc.date);
     setTime(inc.time || '12:00');
     setNotes(inc.notes || '');
+    setModalSeq(seq => seq + 1);
     setIsModalOpen(true);
   };
 
@@ -426,14 +433,16 @@ export const IncomeView: React.FC = () => {
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={() => setIsModalOpen(false)}
+              onClick={() => {
+                if (!isSubmitting) setIsModalOpen(false);
+              }}
               className={SECONDARY_BUTTON_CLASS}
             >
               Cancel
             </button>
             <button
               type="submit"
-              form="income-form"
+              form={incomeFormId}
               disabled={isSubmitting}
               className={PRIMARY_BUTTON_CLASS}
             >
@@ -442,7 +451,7 @@ export const IncomeView: React.FC = () => {
           </>
         }
       >
-        <form id="income-form" onSubmit={handleSubmit} className="space-y-4">
+        <form id={incomeFormId} onSubmit={handleSubmit} className="space-y-4">
           {formError && (
             <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
               {formError}

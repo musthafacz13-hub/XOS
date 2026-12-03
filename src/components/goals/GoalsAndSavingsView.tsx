@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useRef, useId } from 'react';
 import {
   Target,
   Plus,
@@ -39,6 +39,12 @@ export const GoalsAndSavingsView: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'all' | 'active' | 'completed'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const baseFormId = useId();
+  const [goalModalSeq, setGoalModalSeq] = useState(0);
+  const [txModalSeq, setTxModalSeq] = useState(0);
+  const goalFormId = `${baseFormId}-goal-${goalModalSeq}`;
+  const goalTxFormId = `${baseFormId}-goal-tx-${txModalSeq}`;
 
   const [isGoalModalOpen, setIsGoalModalOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
@@ -92,6 +98,8 @@ export const GoalsAndSavingsView: React.FC = () => {
   );
 
   const openCreateModal = () => {
+    isSubmittingGoalRef.current = false;
+    setIsSubmittingGoal(false);
     setEditingGoal(null);
     setGoalFormError(null);
     setTitle('');
@@ -101,10 +109,13 @@ export const GoalsAndSavingsView: React.FC = () => {
     setTargetDate('');
     setPriority('Medium');
     setInitialDeposit('');
+    setGoalModalSeq(seq => seq + 1);
     setIsGoalModalOpen(true);
   };
 
   const openEditModal = (g: Goal) => {
+    isSubmittingGoalRef.current = false;
+    setIsSubmittingGoal(false);
     setEditingGoal(g);
     setGoalFormError(null);
     setTitle(g.title);
@@ -114,6 +125,7 @@ export const GoalsAndSavingsView: React.FC = () => {
     setTargetDate(g.targetDate || '');
     setPriority(g.priority);
     setInitialDeposit('');
+    setGoalModalSeq(seq => seq + 1);
     setIsGoalModalOpen(true);
   };
 
@@ -174,10 +186,13 @@ export const GoalsAndSavingsView: React.FC = () => {
   };
 
   const openTxModal = (type: 'deposit' | 'withdrawal') => {
+    isSubmittingTxRef.current = false;
+    setIsSubmittingTx(false);
     setTxType(type);
     setTxAmount('');
     setTxNote('');
     setTxError(null);
+    setTxModalSeq(seq => seq + 1);
     setIsTxModalOpen(true);
   };
 
@@ -282,7 +297,13 @@ export const GoalsAndSavingsView: React.FC = () => {
     return data.savingsTransactions
       .filter(tx => tx.savingsGoalId === connectedSgId)
       .slice()
-      .sort((a, b) => b.date.localeCompare(a.date));
+      .sort((a, b) => {
+        const dateDiff = (b.date || '').localeCompare(a.date || '');
+        if (dateDiff !== 0) return dateDiff;
+        const createdDiff = (b.createdAt || '').localeCompare(a.createdAt || '');
+        if (createdDiff !== 0) return createdDiff;
+        return (b.id || '').localeCompare(a.id || '');
+      });
   }, [selectedResolvedGoal, data.savingsTransactions]);
 
   const categories = ['Financial', 'Career', 'Health', 'Travel', 'Learning', 'Life', 'Personal'];
@@ -510,7 +531,7 @@ export const GoalsAndSavingsView: React.FC = () => {
             </button>
             <button
               type="submit"
-              form="goal-form"
+              form={goalFormId}
               disabled={isSubmittingGoal}
               className={PRIMARY_BUTTON_CLASS}
             >
@@ -526,7 +547,7 @@ export const GoalsAndSavingsView: React.FC = () => {
           </div>
         )}
 
-        <form id="goal-form" onSubmit={handleSaveGoal} className="space-y-4">
+        <form id={goalFormId} onSubmit={handleSaveGoal} className="space-y-4">
           <div>
             <label className={LABEL_CLASS}>Goal Name *</label>
             <input
@@ -798,7 +819,7 @@ export const GoalsAndSavingsView: React.FC = () => {
             </button>
             <button
               type="submit"
-              form="goal-tx-form"
+              form={goalTxFormId}
               disabled={isSubmittingTx}
               className={PRIMARY_BUTTON_CLASS}
             >
@@ -814,7 +835,7 @@ export const GoalsAndSavingsView: React.FC = () => {
           </div>
         )}
 
-        <form id="goal-tx-form" onSubmit={handleSaveTx} className="space-y-4">
+        <form id={goalTxFormId} onSubmit={handleSaveTx} className="space-y-4">
           <div>
             <label className={LABEL_CLASS}>Amount ({data.settings.currency}) *</label>
             <input

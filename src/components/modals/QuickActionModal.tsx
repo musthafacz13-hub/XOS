@@ -122,19 +122,22 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
     }
   }, [availableSavingsGoals, savingsGoalId]);
 
+  const wasOpenRef = useRef(false);
+
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       const nowToday = getTodayString();
       const nowTime = new Date().toTimeString().slice(0, 5);
       setExpenseTitle('');
       setExpenseAmount('');
-      setExpenseCategory(data.settings.customExpenseCategories[0] || 'Other');
+      setExpenseCategory(expenseCategories[0] || 'Other');
       setExpenseDate(nowToday);
       setExpenseTime(nowTime);
+      setExpensePaymentMethod('Credit Card');
       setExpenseNotes('');
       setIncomeTitle('');
       setIncomeAmount('');
-      setIncomeSource(data.settings.customIncomeSources[0] || 'Other');
+      setIncomeSource(incomeSources[0] || 'Other');
       setIncomeDate(nowToday);
       setIncomeTime(nowTime);
       setIncomeNotes('');
@@ -143,11 +146,29 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
       setAttDayType('full_day');
       setAttNotes('');
       setGoalTitle('');
+      setGoalCategory('Personal');
       setGoalTargetAmount('');
       setGoalTargetDate('');
+      setGoalPriority('Medium');
       setSavingsAmount('');
+      setSavingsType('deposit');
     }
-  }, [isOpen, data.settings.customExpenseCategories, data.settings.customIncomeSources]);
+    wasOpenRef.current = isOpen;
+  }, [isOpen, expenseCategories, incomeSources]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (expenseCategories.length > 0 && !expenseCategories.includes(expenseCategory)) {
+      setExpenseCategory(expenseCategories[0]);
+    }
+  }, [isOpen, expenseCategories, expenseCategory]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (incomeSources.length > 0 && !incomeSources.includes(incomeSource)) {
+      setIncomeSource(incomeSources[0]);
+    }
+  }, [isOpen, incomeSources, incomeSource]);
 
   useEffect(() => {
     setActionError(null);
@@ -339,10 +360,18 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
     { id: 'savings' as const, label: 'Savings', icon: PiggyBank }
   ];
 
+  const handleSafeClose = () => {
+    if (isSubmittingRef.current || isSubmitting) return;
+    isSubmittingRef.current = false;
+    setIsSubmitting(false);
+    setActionError(null);
+    onClose();
+  };
+
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleSafeClose}
       disableClose={isSubmitting}
       title="Log Activity"
       subtitle="Add a transaction, work log, goal, or savings entry"

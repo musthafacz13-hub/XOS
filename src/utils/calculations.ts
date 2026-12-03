@@ -713,3 +713,93 @@ export function calculateGoalStats(goals: Goal[], savingsGoals?: SavingsGoal[]) 
     completionPercentage: visibleGoals.length > 0 ? Math.round((completedGoals.length / visibleGoals.length) * 100) : 0
   };
 }
+
+export type DashboardRecentActivityType =
+  | 'income'
+  | 'expense'
+  | 'savings_deposit'
+  | 'savings_withdrawal';
+
+export interface DashboardRecentActivityItem {
+  id: string;
+  title: string;
+  amount: number;
+  date: string;
+  createdAt?: string;
+  type: DashboardRecentActivityType;
+  category: string;
+}
+
+export function buildDashboardRecentActivity(
+  params: {
+    expenses: Expense[];
+    incomes: Income[];
+    savingsTransactions: SavingsTransaction[];
+    savingsGoals: SavingsGoal[];
+    goals: Goal[];
+  },
+  limit: number = 6
+): DashboardRecentActivityItem[] {
+  const goalNameBySavingsId = new Map<string, string>();
+  for (const sg of params.savingsGoals) {
+    if (sg && sg.id && sg.name && sg.name.trim()) {
+      goalNameBySavingsId.set(sg.id, sg.name.trim());
+    }
+  }
+  for (const g of params.goals) {
+    const sgId = typeof g?.savingsGoalId === 'string' ? g.savingsGoalId.trim() : '';
+    if (sgId && !goalNameBySavingsId.has(sgId) && g.title && g.title.trim()) {
+      goalNameBySavingsId.set(sgId, g.title.trim());
+    }
+  }
+
+  const items: DashboardRecentActivityItem[] = [
+    ...params.expenses.map((e) => ({
+      id: `expense:${e.id}`,
+      title: e.title,
+      amount: -Math.abs(e.amount),
+      date: e.date,
+      createdAt: e.createdAt,
+      type: 'expense' as const,
+      category: e.category
+    })),
+    ...params.incomes.map((i) => ({
+      id: `income:${i.id}`,
+      title: i.title,
+      amount: Math.abs(i.amount),
+      date: i.date,
+      createdAt: i.createdAt,
+      type: 'income' as const,
+      category: i.source
+    })),
+    ...params.savingsTransactions.map((tx) => {
+      const isWithdrawal = tx.type === 'withdrawal';
+      const resolvedName = goalNameBySavingsId.get(tx.savingsGoalId) || 'Saved Goal';
+      const note = tx.note?.trim();
+      return {
+        id: `savings:${tx.id}`,
+        title: isWithdrawal ? `Withdrawn from ${resolvedName}` : `Added to ${resolvedName}`,
+        amount: isWithdrawal ? -Math.abs(tx.amount) : Math.abs(tx.amount),
+        date: tx.date,
+        createdAt: tx.createdAt,
+        type: (isWithdrawal ? 'savings_withdrawal' : 'savings_deposit') as DashboardRecentActivityType,
+        category: note
+          ? `${isWithdrawal ? 'Goal Withdrawal' : 'Goal Contribution'} · ${note}`
+          : isWithdrawal
+            ? 'Goal Withdrawal'
+            : 'Goal Contribution'
+      };
+    })
+  ];
+
+  items.sort((a, b) => {
+    const dateDiff = (b.date || '').localeCompare(a.date || '');
+    if (dateDiff !== 0) return dateDiff;
+    const createdDiff = (b.createdAt || '').localeCompare(a.createdAt || '');
+    if (createdDiff !== 0) return createdDiff;
+    return b.id.localeCompare(a.id);
+  });
+
+  return items.slice(0, Math.max(0, limit));
+}
+

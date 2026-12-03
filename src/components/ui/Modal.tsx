@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { modalBackdropVariants, modalContentVariants } from '../../utils/motion';
@@ -36,7 +36,8 @@ export const Modal: React.FC<ModalProps> = ({
   disableClose = false,
   labelledById
 }) => {
-  const headingId = labelledById || 'xos-modal-title';
+  const generatedHeadingId = useId();
+  const headingId = labelledById || generatedHeadingId;
 
   useEffect(() => {
     if (!isOpen) return;

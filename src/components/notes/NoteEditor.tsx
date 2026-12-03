@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import {
   NOTE_CATEGORY_OPTIONS,
@@ -52,6 +52,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const baseFormId = useId();
+  const [modalSeq, setModalSeq] = useState(0);
+  const noteFormId = `${baseFormId}-note-editor-${modalSeq}`;
+  const noteHeadingId = `${baseFormId}-note-title-${modalSeq}`;
+
   const isSubmittingRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -86,6 +91,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   // Hydrate fields whenever modal opens or target note changes
   useEffect(() => {
     if (!isOpen) return;
+    setModalSeq(seq => seq + 1);
     setFormError(null);
     setIsSubmitting(false);
     isSubmittingRef.current = false;
@@ -186,7 +192,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       subtitle="Plan future bills, budgets, purchases, and reminders without altering your ledgers until converted."
       maxWidth="xl"
       disableClose={isSubmitting}
-      labelledById="note-editor-title"
+      labelledById={noteHeadingId}
       footer={
         <>
           <button
@@ -199,7 +205,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           </button>
           <button
             type="submit"
-            form="note-editor-form"
+            form={noteFormId}
             disabled={isSubmitting}
             className={PRIMARY_BUTTON_CLASS}
           >
@@ -215,7 +221,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         </>
       }
     >
-      <form id="note-editor-form" onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form id={noteFormId} onSubmit={handleSubmit} className="space-y-4" noValidate>
         {formError && (
           <div
             role="alert"

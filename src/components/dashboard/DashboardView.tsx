@@ -4,12 +4,15 @@ import {
   TrendingDown,
   Target,
   CalendarCheck,
-  Plus
+  Plus,
+  ArrowUpRight,
+  ArrowDownLeft
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useXOSData } from '../../hooks/useXOSData';
 import { DateRangeFilter } from '../../types';
 import {
+  buildDashboardRecentActivity,
   calculateAttendanceStats,
   calculateFinancialTotals,
   calculateMonthlySalarySummary,
@@ -151,35 +154,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [data.goals, data.savingsGoals]
   );
 
-  const recentActivity = useMemo(() => {
-    const recentExpenses = [...data.expenses]
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, 5);
-    const recentIncomes = [...data.incomes]
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, 5);
-
-    return [
-      ...recentExpenses.map(e => ({
-        id: e.id,
-        title: e.title,
-        amount: -e.amount,
-        date: e.date,
-        type: 'expense' as const,
-        category: e.category
-      })),
-      ...recentIncomes.map(i => ({
-        id: i.id,
-        title: i.title,
-        amount: i.amount,
-        date: i.date,
-        type: 'income' as const,
-        category: i.source
-      }))
-    ]
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, 6);
-  }, [data.expenses, data.incomes]);
+  const recentActivity = useMemo(
+    () =>
+      buildDashboardRecentActivity({
+        expenses: data.expenses,
+        incomes: data.incomes,
+        savingsTransactions: data.savingsTransactions,
+        savingsGoals: data.savingsGoals,
+        goals: data.goals
+      }),
+    [data.expenses, data.incomes, data.savingsTransactions, data.savingsGoals, data.goals]
+  );
 
   const displayName = data.settings.profile.name.trim();
   const salaryConfigured = isSalaryConfigured(data.settings.salaryConfig);
@@ -521,6 +506,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 Income
               </button>
+              <span className="text-black/20" aria-hidden="true">·</span>
+              <button
+                onClick={() => onNavigateTab('goals')}
+                type="button"
+                className="text-[#6e6e73] hover:text-[#1d1d1f] font-medium cursor-pointer"
+              >
+                Goals
+              </button>
             </div>
           }
         >
@@ -530,31 +523,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-black/[0.06] -my-2">
-              {recentActivity.map((act) => (
-                <div key={act.id} className="py-3 flex items-center justify-between gap-3 text-sm">
-                  <div className="flex items-center gap-3 min-w-0">
-                    {act.type === 'income' ? (
-                      <TrendingUp className="w-4 h-4 text-[#1f7a4c] shrink-0" />
-                    ) : (
-                      <TrendingDown className="w-4 h-4 text-[#86868b] shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <span className="font-medium text-[#1d1d1f] block truncate">{act.title}</span>
-                      <span className="text-xs text-[#6e6e73] block truncate">
-                        {act.category} · {formatHumanDate(act.date)}
-                      </span>
+              {recentActivity.map((act) => {
+                const isPositive = act.type === 'income' || act.type === 'savings_deposit';
+                const toneClass =
+                  act.type === 'income'
+                    ? 'text-[#1f7a4c]'
+                    : act.type === 'savings_deposit'
+                      ? 'text-[#0071e3]'
+                      : act.type === 'savings_withdrawal'
+                        ? 'text-[#a16207]'
+                        : 'text-[#1d1d1f]';
+
+                return (
+                  <div key={act.id} className="py-3 flex items-center justify-between gap-3 text-sm">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {act.type === 'income' ? (
+                        <TrendingUp className="w-4 h-4 text-[#1f7a4c] shrink-0" />
+                      ) : act.type === 'savings_deposit' ? (
+                        <ArrowUpRight className="w-4 h-4 text-[#0071e3] shrink-0" />
+                      ) : act.type === 'savings_withdrawal' ? (
+                        <ArrowDownLeft className="w-4 h-4 text-[#a16207] shrink-0" />
+                      ) : (
+                        <TrendingDown className="w-4 h-4 text-[#86868b] shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <span className="font-medium text-[#1d1d1f] block truncate">{act.title}</span>
+                        <span className="text-xs text-[#6e6e73] block truncate">
+                          {act.category} · {formatHumanDate(act.date)}
+                        </span>
+                      </div>
                     </div>
+                    <span className={`font-mono font-semibold text-[13px] tabular-nums shrink-0 ${toneClass}`}>
+                      {isPositive ? '+' : ''}
+                      {formatCurrency(act.amount, data.settings.currency)}
+                    </span>
                   </div>
-                  <span
-                    className={`font-mono font-semibold text-[13px] tabular-nums shrink-0 ${
-                      act.type === 'income' ? 'text-[#1f7a4c]' : 'text-[#1d1d1f]'
-                    }`}
-                  >
-                    {act.type === 'income' ? '+' : ''}
-                    {formatCurrency(act.amount, data.settings.currency)}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </SectionCard>

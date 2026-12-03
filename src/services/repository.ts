@@ -2386,7 +2386,7 @@ export const repository = {
               const amtMatch = Math.abs(Number(row.amount) - expense.amount) < 0.005;
               const catMatch = row.category === expense.category;
               const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
-              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 60000;
+              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 300000;
               return titleMatch && amtMatch && catMatch && recentEnough;
             });
             if (matched) {
@@ -2616,7 +2616,7 @@ export const repository = {
               const amtMatch = Math.abs(Number(row.amount) - income.amount) < 0.005;
               const srcMatch = row.source === income.source;
               const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
-              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 60000;
+              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 300000;
               return titleMatch && amtMatch && srcMatch && recentEnough;
             });
             if (matched) {
@@ -3227,7 +3227,7 @@ export const repository = {
               const amtMatch = Math.abs(Number(row.amount) - tx.amount) < 0.005;
               const typeMatch = String(row.transaction_type || '').toLowerCase() === normalizedTxType;
               const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
-              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 60000;
+              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 300000;
               return amtMatch && typeMatch && recentEnough;
             });
             if (matched) {
@@ -3593,7 +3593,10 @@ export const repository = {
       validateResetRpcResponse(rpcData);
 
       const preservedEmail = memoryState.settings.profile.email || ctx.user.email || '';
+      const preservedName = memoryState.settings.profile.name || '';
+      const preservedAvatarUrl = memoryState.settings.profile.avatarUrl;
       const fallbackDisplayName =
+        preservedName ||
         (typeof ctx.user.user_metadata?.display_name === 'string' && ctx.user.user_metadata.display_name) ||
         (typeof ctx.user.user_metadata?.full_name === 'string' && ctx.user.user_metadata.full_name) ||
         (ctx.user.email ? ctx.user.email.split('@')[0] : '') ||
@@ -3617,6 +3620,12 @@ export const repository = {
       const freshSettings = createDefaultSettings();
       if (preservedEmail) {
         freshSettings.profile.email = preservedEmail;
+      }
+      if (preservedName) {
+        freshSettings.profile.name = preservedName;
+      }
+      if (preservedAvatarUrl) {
+        freshSettings.profile.avatarUrl = preservedAvatarUrl;
       }
       memoryState.settings = freshSettings;
       notifyListeners();

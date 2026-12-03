@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useId } from 'react';
 import { CreditCard, Plus, Trash2, Edit3 } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
@@ -37,11 +37,14 @@ export const ExpensesView: React.FC = () => {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Modal state
+  const baseFormId = useId();
+  const [modalSeq, setModalSeq] = useState(0);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const expenseFormId = `${baseFormId}-expense-${modalSeq}`;
 
   // Form fields
   const [title, setTitle] = useState('');
@@ -55,6 +58,7 @@ export const ExpensesView: React.FC = () => {
   const [recurringFrequency, setRecurringFrequency] = useState<RecurrenceFrequency>('Monthly');
 
   const openCreateModal = () => {
+    isSubmittingRef.current = false;
     setEditingExpense(null);
     setFormError(null);
     setIsSubmitting(false);
@@ -67,10 +71,12 @@ export const ExpensesView: React.FC = () => {
     setNotes('');
     setIsRecurring(false);
     setRecurringFrequency('Monthly');
+    setModalSeq(seq => seq + 1);
     setIsModalOpen(true);
   };
 
   const openEditModal = (exp: Expense) => {
+    isSubmittingRef.current = false;
     setEditingExpense(exp);
     setFormError(null);
     setIsSubmitting(false);
@@ -85,6 +91,7 @@ export const ExpensesView: React.FC = () => {
     setRecurringFrequency(
       exp.recurringFrequency && exp.recurringFrequency !== 'None' ? exp.recurringFrequency : 'Monthly'
     );
+    setModalSeq(seq => seq + 1);
     setIsModalOpen(true);
   };
 
@@ -453,14 +460,16 @@ export const ExpensesView: React.FC = () => {
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={() => setIsModalOpen(false)}
+              onClick={() => {
+                if (!isSubmitting) setIsModalOpen(false);
+              }}
               className={SECONDARY_BUTTON_CLASS}
             >
               Cancel
             </button>
             <button
               type="submit"
-              form="expense-form"
+              form={expenseFormId}
               disabled={isSubmitting}
               className={PRIMARY_BUTTON_CLASS}
             >
@@ -469,7 +478,7 @@ export const ExpensesView: React.FC = () => {
           </>
         }
       >
-        <form id="expense-form" onSubmit={handleSubmit} className="space-y-4">
+        <form id={expenseFormId} onSubmit={handleSubmit} className="space-y-4">
           {formError && (
             <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
               {formError}

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useId } from 'react';
 import { CalendarCheck, Plus, ChevronLeft, ChevronRight, Trash2, Edit3, AlertCircle } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
 import {
@@ -68,6 +68,10 @@ export const WorkView: React.FC = () => {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
 
+  const baseFormId = useId();
+  const [modalSeq, setModalSeq] = useState(0);
+  const attendanceFormId = `${baseFormId}-attendance-${modalSeq}`;
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -120,10 +124,12 @@ export const WorkView: React.FC = () => {
       setPageError('Attendance cannot be logged for future dates.');
       return;
     }
+    isSubmittingRef.current = false;
     setPageError(null);
     setFormError(null);
     setIsSubmitting(false);
     applyRecordToForm(attendanceByDate.get(dStr) || null, dStr);
+    setModalSeq(seq => seq + 1);
     setIsModalOpen(true);
   };
 
@@ -558,7 +564,7 @@ export const WorkView: React.FC = () => {
             </button>
             <button
               type="submit"
-              form="attendance-form"
+              form={attendanceFormId}
               disabled={isSubmitting}
               className={PRIMARY_BUTTON_CLASS}
             >
@@ -567,7 +573,7 @@ export const WorkView: React.FC = () => {
           </>
         }
       >
-        <form id="attendance-form" onSubmit={handleSubmit} className="space-y-4">
+        <form id={attendanceFormId} onSubmit={handleSubmit} className="space-y-4">
           {formError && (
             <div className="p-3 bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] text-xs rounded-xl flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-[#c92a2a]" />

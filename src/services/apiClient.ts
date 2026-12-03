@@ -386,6 +386,11 @@ class ApiOptimizationService {
             parentSignal.addEventListener('abort', onParentAbort, { once: true });
           }
 
+          if (requestObj && !init) {
+            const clonedReq = new Request(requestObj.clone(), { signal: controller.signal });
+            return await fetch(clonedReq);
+          }
+
           const response = await fetch(input, {
             ...init,
             signal: controller.signal
