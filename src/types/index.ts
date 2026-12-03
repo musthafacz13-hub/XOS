@@ -34,10 +34,8 @@ export interface SalaryConfig {
   dailyBaseSalary?: number; // User-defined Daily Salary -> DB daily_base_salary
   isConfigured?: boolean; // Explicit frontend flag indicating whether Daily Salary has been configured
   currency: CurrencyCode; // DB currency_code
-  /** @deprecated Legacy optional field kept for backward compatibility */
-  addonSalary?: number;
-  /** @deprecated Legacy optional field kept for backward compatibility */
-  addonEnabled?: boolean;
+  addonSalary?: number; // DB addon_salary
+  addonEnabled?: boolean; // DB addon_enabled
   /** @deprecated Legacy optional field kept for backward compatibility */
   standardWorkingHours?: number;
   /** @deprecated Legacy optional field kept for backward compatibility */
@@ -177,10 +175,8 @@ export interface AttendanceRecord {
   calculatedHours?: number;
   /** @deprecated Legacy optional field kept for backward compatibility */
   extraHours?: number;
-  /** @deprecated Legacy optional field kept for backward compatibility */
-  addonSalary?: number;
-  /** @deprecated Legacy optional field kept for backward compatibility */
-  addonEnabled?: boolean;
+  addonSalary?: number; // DB addon_salary
+  addonEnabled?: boolean; // DB addon_enabled
   /** @deprecated Legacy optional field kept for backward compatibility */
   extraHourRate?: number;
   /** @deprecated Legacy optional field kept for backward compatibility */

@@ -798,7 +798,7 @@ function mapAttendanceRow(a: any): AttendanceRecord {
     dailyEarnedSalary:
       a.calculated_salary !== null && a.calculated_salary !== undefined && a.calculated_salary !== ''
         ? Number(a.calculated_salary)
-        : 0,
+        : undefined,
     notes: cleanNotes
   };
 }
@@ -2811,13 +2811,27 @@ export const repository = {
       effectiveOverrideAmount = Number(candidateOverride.toFixed(2));
     }
 
+    const effectiveAddon =
+      normalizedStatus === 'Present'
+        ? record.addonSalary !== undefined
+          ? Number(record.addonSalary)
+          : existingRecord?.addonSalary !== undefined
+            ? existingRecord.addonSalary
+            : 0
+        : 0;
+    if (effectiveAddon < 0 || !Number.isFinite(effectiveAddon)) {
+      throw new Error('Add-on salary cannot be negative.');
+    }
+
     const dailyRes = calculateDailyEarnedSalary(normalizedStatus, effectiveDayType ?? 'full_day', {
       dailyBaseSalary: effectiveDailyBase,
+      addonSalary: effectiveAddon,
+      addonEnabled: effectiveAddon > 0,
       salaryOverrideEnabled: effectiveOverrideEnabled,
       salaryOverrideAmount: effectiveOverrideAmount
     });
 
-    // When editing an existing Present record without changing its status, dayType, rate, or override,
+    // When editing an existing Present record without changing its status, dayType, rate, add-on, or override,
     // preserve its historical calculated_salary snapshot safely.
     const canPreserveExistingSnapshot =
       normalizedStatus === 'Present' &&
@@ -2826,6 +2840,7 @@ export const repository = {
       Number.isFinite(existingRecord.dailyEarnedSalary) &&
       resolveAttendanceDayType(existingRecord) === effectiveDayType &&
       record.dailyBaseSalary === undefined &&
+      record.addonSalary === undefined &&
       record.salaryOverrideEnabled === undefined &&
       record.salaryOverrideAmount === undefined &&
       record.dailyEarnedSalary === undefined;
@@ -2846,6 +2861,8 @@ export const repository = {
       status: normalizedStatus,
       dayType: effectiveDayType,
       dailyBaseSalary: effectiveDailyBase,
+      addonSalary: effectiveAddon,
+      addonEnabled: effectiveAddon > 0,
       dailyEarnedSalary: effectiveEarnedSalary,
       notes: cleanNotes,
       checkInTime: undefined,
@@ -2853,8 +2870,6 @@ export const repository = {
       breakDurationMinutes: 0,
       calculatedHours: 0,
       extraHours: 0,
-      addonSalary: 0,
-      addonEnabled: false,
       extraHourRate: 0,
       overtimeEnabled: false,
       salaryOverrideEnabled: effectiveOverrideEnabled,
@@ -2875,8 +2890,8 @@ export const repository = {
         hours_worked: 0,
         extra_hours: 0,
         daily_base_salary: effectiveDailyBase,
-        addon_salary: 0,
-        addon_enabled: false,
+        addon_salary: effectiveAddon,
+        addon_enabled: effectiveAddon > 0,
         extra_hour_rate: 0,
         overtime_enabled: false,
         salary_override_enabled: effectiveOverrideEnabled,

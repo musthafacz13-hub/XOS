@@ -67,6 +67,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const [attDate, setAttDate] = useState(getIstTodayString());
   const [attStatus, setAttStatus] = useState<SelectableAttendanceStatus>('Present');
   const [attDayType, setAttDayType] = useState<AttendanceDayType>('full_day');
+  const [attAddonSalary, setAttAddonSalary] = useState('0');
   const [attNotes, setAttNotes] = useState('');
 
   // Goal State
@@ -144,6 +145,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
       setAttDate(getIstTodayString());
       setAttStatus('Present');
       setAttDayType('full_day');
+      setAttAddonSalary('0');
       setAttNotes('');
       setGoalTitle('');
       setGoalCategory('Personal');
@@ -268,10 +270,13 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
     setActionError(null);
     setIsSubmitting(true);
     try {
+      const parsedAddon = attStatus === 'Present' ? Math.max(0, parseFloat(attAddonSalary) || 0) : 0;
       await data.upsertAttendanceRecord({
         date: attDate,
         status: attStatus,
         dayType: attStatus === 'Present' ? attDayType : undefined,
+        addonSalary: parsedAddon,
+        addonEnabled: parsedAddon > 0,
         notes: attNotes.trim()
       });
       onClose();
@@ -585,14 +590,17 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
             </div>
 
             {attStatus === 'Present' && (
-              <div className="space-y-2.5 p-3.5 bg-[#f5f5f7] rounded-xl">
+              <div className="space-y-3 p-3.5 bg-[#f5f5f7] rounded-xl">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[#6e6e73]">Day Type</span>
                   <span className="text-xs font-mono font-semibold text-[#1d1d1f] tabular-nums">
                     {isSalaryConfigured(data.settings.salaryConfig)
                       ? formatCurrency(
-                          calculateDailyEarnedSalary('Present', attDayType, data.settings.salaryConfig)
-                            .dailyEarnedSalary,
+                          calculateDailyEarnedSalary('Present', attDayType, {
+                            ...data.settings.salaryConfig,
+                            addonSalary: parseFloat(attAddonSalary) || 0,
+                            addonEnabled: (parseFloat(attAddonSalary) || 0) > 0
+                          }).dailyEarnedSalary,
                           data.settings.currency
                         )
                       : 'Daily Salary unset'}
@@ -609,6 +617,20 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                   fullWidth
                   size="md"
                 />
+
+                <div className="pt-2 border-t border-black/[0.06] space-y-1.5">
+                  <label className={LABEL_CLASS}>Add-on Salary ({data.settings.currency})</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0.00"
+                    value={attAddonSalary}
+                    onChange={(e) => setAttAddonSalary(e.target.value)}
+                    className={MONO_INPUT_CLASS}
+                  />
+                  <p className="text-[11px] text-[#6e6e73]">Extra earnings for this attendance day.</p>
+                </div>
               </div>
             )}
 

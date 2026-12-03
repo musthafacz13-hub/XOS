@@ -22,6 +22,7 @@ import {
   ActionIconButton,
   INPUT_CLASS,
   LABEL_CLASS,
+  MONO_INPUT_CLASS,
   MetricCard,
   Modal,
   PRIMARY_BUTTON_CLASS,
@@ -70,6 +71,7 @@ export const SalaryView: React.FC = () => {
   const [dailyDate, setDailyDate] = useState(istTodayStr);
   const [dailyStatus, setDailyStatus] = useState<SelectableAttendanceStatus>('Present');
   const [dailyDayType, setDailyDayType] = useState<AttendanceDayType>('full_day');
+  const [dailyAddonSalary, setDailyAddonSalary] = useState('0');
   const [dailyNotes, setDailyNotes] = useState('');
   const [isSavingDaily, setIsSavingDaily] = useState(false);
   const isSavingDailyRef = useRef(false);
@@ -109,10 +111,12 @@ export const SalaryView: React.FC = () => {
     if (existing) {
       setDailyStatus(existing.status === 'Leave' ? 'Absent' : existing.status);
       setDailyDayType(resolveAttendanceDayType(existing));
+      setDailyAddonSalary(existing.addonSalary !== undefined && existing.addonSalary !== null ? String(existing.addonSalary) : '0');
       setDailyNotes(existing.notes || '');
     } else {
       setDailyStatus('Present');
       setDailyDayType('full_day');
+      setDailyAddonSalary('0');
       setDailyNotes('');
     }
   };
@@ -140,9 +144,11 @@ export const SalaryView: React.FC = () => {
   const modalPreviewEarned = useMemo(
     () =>
       calculateDailyEarnedSalary(dailyStatus, dailyDayType, {
-        dailyBaseSalary: modalApplicableRate
+        dailyBaseSalary: modalApplicableRate,
+        addonSalary: parseFloat(dailyAddonSalary) || 0,
+        addonEnabled: (parseFloat(dailyAddonSalary) || 0) > 0
       }).dailyEarnedSalary,
-    [dailyStatus, dailyDayType, modalApplicableRate]
+    [dailyStatus, dailyDayType, modalApplicableRate, dailyAddonSalary]
   );
 
   const handleSaveDailyEntry = async (e: React.FormEvent) => {
@@ -164,12 +170,15 @@ export const SalaryView: React.FC = () => {
     setIsSavingDaily(true);
 
     try {
+      const parsedAddon = dailyStatus === 'Present' ? Math.max(0, parseFloat(dailyAddonSalary) || 0) : 0;
       await data.upsertAttendanceRecord({
         id: existing?.id,
         date: dailyDate,
         status: dailyStatus,
         dayType: dailyStatus === 'Present' ? dailyDayType : undefined,
         dailyBaseSalary: existing?.dailyBaseSalary,
+        addonSalary: parsedAddon,
+        addonEnabled: parsedAddon > 0,
         salaryOverrideEnabled: false,
         salaryOverrideAmount: undefined,
         notes: dailyNotes.trim()
@@ -558,7 +567,7 @@ export const SalaryView: React.FC = () => {
           </div>
 
           {dailyStatus === 'Present' && (
-            <div className="p-3.5 bg-[#f5f5f7] rounded-2xl space-y-2.5">
+            <div className="p-3.5 bg-[#f5f5f7] rounded-2xl space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[#6e6e73]">Day Type</span>
                 <span className="text-xs font-mono font-semibold text-[#1d1d1f] tabular-nums">
@@ -575,6 +584,20 @@ export const SalaryView: React.FC = () => {
                 fullWidth
                 size="md"
               />
+
+              <div className="pt-2 border-t border-black/[0.06] space-y-1.5">
+                <label className={LABEL_CLASS}>Add-on Salary ({currency})</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="0.00"
+                  value={dailyAddonSalary}
+                  onChange={(e) => setDailyAddonSalary(e.target.value)}
+                  className={MONO_INPUT_CLASS}
+                />
+                <p className="text-[11px] text-[#6e6e73]">Extra earnings for this attendance day.</p>
+              </div>
             </div>
           )}
 

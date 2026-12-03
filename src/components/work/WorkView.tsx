@@ -22,6 +22,7 @@ import {
   ActionIconButton,
   INPUT_CLASS,
   LABEL_CLASS,
+  MONO_INPUT_CLASS,
   Modal,
   PRIMARY_BUTTON_CLASS,
   PageHeader,
@@ -81,6 +82,7 @@ export const WorkView: React.FC = () => {
   const [date, setDate] = useState(todayStr);
   const [status, setStatus] = useState<SelectableAttendanceStatus>('Present');
   const [dayType, setDayType] = useState<AttendanceDayType>('full_day');
+  const [addonSalary, setAddonSalary] = useState('0');
   const [notes, setNotes] = useState('');
 
   const currentMonthStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
@@ -110,10 +112,12 @@ export const WorkView: React.FC = () => {
     if (existing) {
       setStatus(existing.status === 'Leave' ? 'Absent' : existing.status);
       setDayType(resolveAttendanceDayType(existing));
+      setAddonSalary(existing.addonSalary !== undefined && existing.addonSalary !== null ? String(existing.addonSalary) : '0');
       setNotes(existing.notes || '');
     } else {
       setStatus('Present');
       setDayType('full_day');
+      setAddonSalary('0');
       setNotes('');
     }
   };
@@ -159,9 +163,11 @@ export const WorkView: React.FC = () => {
   const previewEarned = useMemo(
     () =>
       calculateDailyEarnedSalary(status, dayType, {
-        dailyBaseSalary: effectiveDailyRate
+        dailyBaseSalary: effectiveDailyRate,
+        addonSalary: parseFloat(addonSalary) || 0,
+        addonEnabled: (parseFloat(addonSalary) || 0) > 0
       }).dailyEarnedSalary,
-    [status, dayType, effectiveDailyRate]
+    [status, dayType, effectiveDailyRate, addonSalary]
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -178,12 +184,15 @@ export const WorkView: React.FC = () => {
     setFormError(null);
     setIsSubmitting(true);
     try {
+      const parsedAddon = status === 'Present' ? Math.max(0, parseFloat(addonSalary) || 0) : 0;
       await data.upsertAttendanceRecord({
         id: targetExisting?.id,
         date,
         status,
         dayType: status === 'Present' ? dayType : undefined,
         dailyBaseSalary: targetExisting?.dailyBaseSalary,
+        addonSalary: parsedAddon,
+        addonEnabled: parsedAddon > 0,
         salaryOverrideEnabled: false,
         salaryOverrideAmount: undefined,
         notes: notes.trim()
@@ -618,7 +627,7 @@ export const WorkView: React.FC = () => {
           </div>
 
           {status === 'Present' && (
-            <div className="space-y-2.5 p-3.5 bg-[#f5f5f7] rounded-2xl">
+            <div className="space-y-3 p-3.5 bg-[#f5f5f7] rounded-2xl">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[#6e6e73]">Day Type</span>
                 <span className="text-xs font-mono font-semibold text-[#1d1d1f] tabular-nums">
@@ -638,6 +647,20 @@ export const WorkView: React.FC = () => {
               <p className="text-[11px] text-[#6e6e73]">
                 {dayType === 'full_day' ? 'Full Day earns 100% of daily salary.' : 'Half Day earns 50% of daily salary.'}
               </p>
+
+              <div className="pt-2 border-t border-black/[0.06] space-y-1.5">
+                <label className={LABEL_CLASS}>Add-on Salary ({currency})</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="0.00"
+                  value={addonSalary}
+                  onChange={(e) => setAddonSalary(e.target.value)}
+                  className={MONO_INPUT_CLASS}
+                />
+                <p className="text-[11px] text-[#6e6e73]">Extra earnings for this attendance day.</p>
+              </div>
             </div>
           )}
 

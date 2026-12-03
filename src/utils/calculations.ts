@@ -157,7 +157,7 @@ export interface EstimatedSalaryResult {
 export function resolveAttendanceRecordSalary(
   record: AttendanceRecord,
   fallbackConfig: Partial<SalaryConfig> = {}
-): { earnedSalary: number; dayType?: AttendanceDayType; usedSnapshot: boolean } {
+): { earnedSalary: number; baseSalary: number; addonSalary: number; dayType?: AttendanceDayType; usedSnapshot: boolean } {
   if (record.status !== 'Present') {
     const savedNonPresent =
       typeof record.dailyEarnedSalary === 'number' && Number.isFinite(record.dailyEarnedSalary)
@@ -165,15 +165,28 @@ export function resolveAttendanceRecordSalary(
         : 0;
     return {
       earnedSalary: savedNonPresent,
+      baseSalary: 0,
+      addonSalary: 0,
       dayType: undefined,
       usedSnapshot: savedNonPresent > 0
     };
   }
 
   const resolvedDayType = resolveAttendanceDayType(record);
+  const effectiveAddon =
+    typeof record.addonSalary === 'number' && Number.isFinite(record.addonSalary)
+      ? Math.max(0, record.addonSalary)
+      : typeof fallbackConfig.addonSalary === 'number' && Number.isFinite(fallbackConfig.addonSalary)
+        ? Math.max(0, fallbackConfig.addonSalary)
+        : 0;
 
-  // Always preserve saved dailyEarnedSalary snapshot so later Daily Salary edits never rewrite history.
-  if (typeof record.dailyEarnedSalary === 'number' && Number.isFinite(record.dailyEarnedSalary)) {
+  // Use saved snapshot only if it's strictly positive OR if dailyBaseSalary was explicitly 0
+  const hasValidPositiveSnapshot =
+    typeof record.dailyEarnedSalary === 'number' &&
+    Number.isFinite(record.dailyEarnedSalary) &&
+    (record.dailyEarnedSalary > 0 || record.dailyBaseSalary === 0);
+
+  if (hasValidPositiveSnapshot) {
     const cfgBase =
       typeof fallbackConfig.dailyBaseSalary === 'number' && Number.isFinite(fallbackConfig.dailyBaseSalary)
         ? fallbackConfig.dailyBaseSalary
@@ -181,8 +194,12 @@ export function resolveAttendanceRecordSalary(
     const rateDiffers =
       typeof record.dailyBaseSalary === 'number' &&
       (cfgBase === undefined ? record.dailyBaseSalary > 0 : Math.abs(record.dailyBaseSalary - cfgBase) > 0.01);
+    const earned = Math.max(0, Number(record.dailyEarnedSalary!.toFixed(2)));
+    const base = Math.max(0, Number((earned - effectiveAddon).toFixed(2)));
     return {
-      earnedSalary: Math.max(0, Number(record.dailyEarnedSalary.toFixed(2))),
+      earnedSalary: earned,
+      baseSalary: base,
+      addonSalary: effectiveAddon,
       dayType: resolvedDayType,
       usedSnapshot: rateDiffers || Boolean(record.salaryOverrideEnabled)
     };
@@ -195,6 +212,7 @@ export function resolveAttendanceRecordSalary(
 
   const calculated = calculateDailyEarnedSalary('Present', resolvedDayType, {
     dailyBaseSalary: effectiveBase,
+    addonSalary: effectiveAddon,
     salaryOverrideEnabled: Boolean(record.salaryOverrideEnabled),
     salaryOverrideAmount: record.salaryOverrideAmount
   });
@@ -209,6 +227,8 @@ export function resolveAttendanceRecordSalary(
 
   return {
     earnedSalary: calculated.dailyEarnedSalary,
+    baseSalary: calculated.baseSalary,
+    addonSalary: calculated.addonSalary,
     dayType: resolvedDayType,
     usedSnapshot: rateDiffers
   };
@@ -351,6 +371,8 @@ export interface DailySalaryCalculationResult {
   dayType?: AttendanceDayType;
   workingHours: number;
   extraHours: number;
+  baseSalary: number;
+  addonSalary: number;
   dailyEarnedSalary: number;
 }
 
@@ -369,6 +391,8 @@ export function calculateDailyEarnedSalary(
       dayType: undefined,
       workingHours: 0,
       extraHours: 0,
+      baseSalary: 0,
+      addonSalary: 0,
       dailyEarnedSalary: 0
     };
   }
@@ -389,14 +413,25 @@ export function calculateDailyEarnedSalary(
   const multiplier = resolvedDayType === 'half_day' ? 0.5 : 1;
   const formulaSalary = dailyBase * multiplier;
 
-  const dailyEarnedSalary = hasManualOverride
+  const baseSalary = hasManualOverride
     ? Number(Math.max(0, config.salaryOverrideAmount!).toFixed(2))
     : Number(formulaSalary.toFixed(2));
+
+  const addonSalary =
+    config.addonEnabled !== false &&
+    typeof config.addonSalary === 'number' &&
+    Number.isFinite(config.addonSalary)
+      ? Number(Math.max(0, config.addonSalary).toFixed(2))
+      : 0;
+
+  const dailyEarnedSalary = Number((baseSalary + addonSalary).toFixed(2));
 
   return {
     dayType: resolvedDayType,
     workingHours: 0,
     extraHours: 0,
+    baseSalary,
+    addonSalary,
     dailyEarnedSalary
   };
 }
