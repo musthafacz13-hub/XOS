@@ -36,7 +36,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
 
   const isMoneyActive = ['expenses', 'income', 'debt'].includes(activeTab);
   const isWorkActive = ['attendance'].includes(activeTab);
-  const isMoreActive = ['salary', 'savings', 'reports', 'notes', 'ai-agent', 'settings'].includes(activeTab);
+  const isMoreActive = ['salary', 'savings', 'reports', 'notes', 'calculator', 'ai-agent', 'settings'].includes(activeTab);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -83,6 +83,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
     iconName: XOSIconName;
   }> = [
     { tab: 'notes', label: 'Notes', subtitle: 'Memos, A4 documents & personal notes', iconName: 'notes' },
+    { tab: 'calculator', label: 'Calculator', subtitle: 'Addition, subtraction, multiplication & division', iconName: 'calculator' },
     { tab: 'ai-agent', label: 'OVELIS AI', subtitle: 'Personal voice assistant in English & Malayalam', iconName: 'ai-agent' },
     { tab: 'salary', label: 'Salary Management', subtitle: 'Rules, overtime multiplier, allowances & payouts', iconName: 'salary' },
     { tab: 'savings', label: 'Goals & Reserves', subtitle: 'Connected goal funds, deposits & withdrawals', iconName: 'savings' },

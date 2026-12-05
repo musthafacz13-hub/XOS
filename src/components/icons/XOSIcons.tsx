@@ -18,6 +18,7 @@ export type XOSIconName =
   | 'savings'
   | 'reports'
   | 'notes'
+  | 'calculator'
   | 'debt'
   | 'ai-agent'
   | 'settings'
@@ -405,6 +406,44 @@ export const XOSModuleIcon: React.FC<XOSIconProps> = React.memo(({
             animate={reduced ? undefined : { pathLength: engaged ? 1 : 0.78 }}
             transition={transition}
           />
+        </svg>
+      );
+
+    case 'calculator':
+      return (
+        <svg {...sharedSvgProps}>
+          <rect
+            x="3.75"
+            y="2.5"
+            width="12.5"
+            height="15"
+            rx="2.75"
+            stroke="currentColor"
+            strokeWidth={STROKE_WIDTH}
+            fill="currentColor"
+            fillOpacity={fillOpacity}
+          />
+          <rect
+            x="6.25"
+            y="5"
+            width="7.5"
+            height="2.75"
+            rx="0.9"
+            stroke="currentColor"
+            strokeWidth={STROKE_WIDTH}
+          />
+          <motion.g
+            animate={reduced ? undefined : { opacity: engaged ? 1 : 0.85, scale: engaged ? 1.04 : 1 }}
+            style={{ originX: '10px', originY: '13px' }}
+            transition={transition}
+          >
+            <circle cx="7" cy="11" r="0.9" fill="currentColor" />
+            <circle cx="10" cy="11" r="0.9" fill="currentColor" />
+            <circle cx="13" cy="11" r="0.9" fill="currentColor" />
+            <circle cx="7" cy="14" r="0.9" fill="currentColor" />
+            <circle cx="10" cy="14" r="0.9" fill="currentColor" />
+            <circle cx="13" cy="14" r="0.9" fill="currentColor" />
+          </motion.g>
         </svg>
       );
 

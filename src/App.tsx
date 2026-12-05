@@ -49,6 +49,9 @@ const ReportsView = lazy(() =>
 const NotesView = lazy(() =>
   import('./components/notes/NotesView').then(m => ({ default: m.NotesView }))
 );
+const CalculatorView = lazy(() =>
+  import('./components/calculator/CalculatorView').then(m => ({ default: m.CalculatorView }))
+);
 const AiAgentView = lazy(() =>
   import('./components/ai/AiAgentView').then(m => ({ default: m.AiAgentView }))
 );
@@ -406,6 +409,7 @@ function XOSApplication() {
               {activeTab === 'salary' && <SalaryView />}
               {activeTab === 'reports' && <ReportsView />}
               {activeTab === 'notes' && <NotesView />}
+              {activeTab === 'calculator' && <CalculatorView />}
               {activeTab === 'ai-agent' && <AiAgentView onActivityChange={setIsAiActive} />}
               {activeTab === 'settings' && <SettingsView />}
             </motion.div>
