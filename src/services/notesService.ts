@@ -7,6 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from './supabase';
 import { Note, NoteFormInput, NoteStatus } from '../types/notes';
 import { sanitizeDatabaseErrorMessage } from '../utils/authValidation';
+import { isValidCalendarDateString } from '../utils/formatters';
 import {
   normalizeNoteCategory,
   normalizeNoteStatus,
@@ -254,20 +255,36 @@ export const notesService = {
     },
     finalStatus: 'completed' | 'archived' = 'completed'
   ): Promise<{ expense: Record<string, any>; note: Note }> {
-    if (!noteId || typeof noteId !== 'string') {
+    if (!noteId || typeof noteId !== 'string' || !noteId.trim()) {
       throw new Error('Note ID is required.');
+    }
+    const cleanTitle = String(expenseInput?.title || '').trim();
+    if (!cleanTitle) {
+      throw new Error('Expense title is required.');
+    }
+    if (
+      !Number.isFinite(expenseInput?.amount) ||
+      Math.round(expenseInput.amount * 100) <= 0
+    ) {
+      throw new Error('Expense amount must be greater than zero.');
+    }
+    if (!expenseInput?.date || !isValidCalendarDateString(expenseInput.date)) {
+      throw new Error('Please provide a valid expense date.');
     }
     await requireAuthenticatedUserId();
 
+    const safeStatus: 'completed' | 'archived' =
+      finalStatus === 'archived' ? 'archived' : 'completed';
+
     const { data, error } = await activeSupabaseClient.rpc('convert_note_to_expense', {
-      p_note_id: noteId,
-      p_title: expenseInput.title,
-      p_amount: expenseInput.amount,
-      p_category: expenseInput.category,
+      p_note_id: noteId.trim(),
+      p_title: cleanTitle,
+      p_amount: Number(expenseInput.amount.toFixed(2)),
+      p_category: String(expenseInput.category || '').trim() || 'Other',
       p_date: expenseInput.date,
-      p_payment_method: expenseInput.payment_method,
-      p_notes: expenseInput.notes || null,
-      p_final_status: finalStatus
+      p_payment_method: String(expenseInput.payment_method || '').trim() || 'Cash',
+      p_notes: expenseInput.notes?.trim() ? expenseInput.notes.trim() : null,
+      p_final_status: safeStatus
     });
 
     if (error) {

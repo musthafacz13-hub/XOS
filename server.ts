@@ -28,7 +28,56 @@ const KNOWN_SPA_PATHS = new Set([
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '10mb' }));
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    next();
+  });
+  app.use(express.json({ limit: '4.5mb' }));
+
+  // Lightweight sliding-window rate limiter on /api/ai/* (per IP/client key)
+  const aiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const AI_RATE_WINDOW_MS = 60_000;
+  const AI_RATE_MAX_REQUESTS = 90;
+  app.use('/api/ai', (req, res, next) => {
+    if (req.method === 'POST' && !req.is('application/json')) {
+      res.status(415).json({
+        error: 'Content-Type must be application/json.',
+        code: 'invalid_request',
+        category: 'invalid_request',
+        stage: 'validation'
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const clientIp = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+    const bucket = aiRateBuckets.get(clientIp);
+    if (!bucket || now >= bucket.resetAt) {
+      if (aiRateBuckets.size > 5000) {
+        aiRateBuckets.clear();
+      }
+      aiRateBuckets.set(clientIp, { count: 1, resetAt: now + AI_RATE_WINDOW_MS });
+      next();
+      return;
+    }
+
+    if (bucket.count >= AI_RATE_MAX_REQUESTS) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));
+      res.status(429).json({
+        error: 'Too many AI requests. Please wait a moment before trying again.',
+        code: 'rate_limited',
+        category: 'rate_limit',
+        stage: 'validation'
+      });
+      return;
+    }
+
+    bucket.count += 1;
+    next();
+  });
 
   // Lightweight health endpoint (no secret disclosure)
   app.get('/api/health', (_req, res) => {

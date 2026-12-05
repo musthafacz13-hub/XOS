@@ -642,7 +642,7 @@ export async function handleAssistantRequest(
     };
   }
 
-  if (!payload || typeof payload !== 'object') {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     const totalDurationMs = Date.now() - startTime;
     return {
       status: 400,
@@ -1234,7 +1234,7 @@ export async function handleTranscribeRequest(
     };
   }
 
-  if (!payload || typeof payload !== 'object') {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return {
       status: 400,
       body: buildErrorBody({
@@ -1556,7 +1556,7 @@ export async function handleSpeakRequest(
     };
   }
 
-  if (!payload || typeof payload !== 'object') {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return {
       status: 400,
       body: buildErrorBody({

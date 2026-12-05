@@ -2101,14 +2101,19 @@ export const repository = {
     if (goal.targetAmount === undefined || goal.targetAmount === null) {
       throw new Error('Target amount is required and must be greater than zero.');
     }
-    if (!Number.isFinite(goal.targetAmount) || goal.targetAmount <= 0) {
+    if (!Number.isFinite(goal.targetAmount) || Math.round(goal.targetAmount * 100) <= 0) {
       throw new Error('Target amount must be greater than zero.');
     }
     const initialDeposit = goal.initialDeposit === undefined ? 0 : goal.initialDeposit;
     if (!Number.isFinite(initialDeposit) || initialDeposit < 0) {
       throw new Error('Initial deposit cannot be negative.');
     }
+    if (goal.targetDate && !isValidCalendarDateString(goal.targetDate)) {
+      throw new Error('Please provide a valid target date.');
+    }
 
+    const roundedTargetAmount = Number(goal.targetAmount.toFixed(2));
+    const roundedInitialDeposit = Number(initialDeposit.toFixed(2));
     const dbPriority = toDbGoalPriority(goal.priority === undefined ? 'Medium' : goal.priority);
     const uiPriority = fromDbGoalPriority(dbPriority);
 
@@ -2120,10 +2125,10 @@ export const repository = {
         p_title: goal.title.trim(),
         p_description: goal.description?.trim() || '',
         p_category: goal.category,
-        p_target_amount: goal.targetAmount,
+        p_target_amount: roundedTargetAmount,
         p_target_date: goal.targetDate || null,
         p_priority: dbPriority,
-        p_initial_deposit: initialDeposit
+        p_initial_deposit: roundedInitialDeposit
       });
 
       if (rpcError) {
@@ -2239,17 +2244,25 @@ export const repository = {
   },
 
   async updateGoal(id: string, updates: UpdateGoalInput): Promise<void> {
+    if (updates.title !== undefined && !updates.title.trim()) {
+      throw new Error('Goal title is required.');
+    }
     if ('targetAmount' in updates) {
       if (
         updates.targetAmount === undefined ||
         updates.targetAmount === null ||
         !Number.isFinite(updates.targetAmount) ||
-        updates.targetAmount <= 0
+        Math.round(updates.targetAmount * 100) <= 0
       ) {
         throw new Error('Target amount must be greater than zero.');
       }
     }
+    if (updates.targetDate && !isValidCalendarDateString(updates.targetDate)) {
+      throw new Error('Please provide a valid target date.');
+    }
 
+    const roundedTargetAmount =
+      updates.targetAmount !== undefined ? Number(updates.targetAmount.toFixed(2)) : undefined;
     const dbStatus = updates.status !== undefined ? toDbGoalStatus(updates.status) : undefined;
     const dbPriority = updates.priority !== undefined ? toDbGoalPriority(updates.priority) : undefined;
     const ctx = await requirePersistenceContext();
@@ -2261,7 +2274,7 @@ export const repository = {
       if (updates.category !== undefined) dbPayload.category = updates.category;
       if (dbPriority !== undefined) dbPayload.priority = dbPriority;
       if (dbStatus !== undefined) dbPayload.status = dbStatus;
-      if (updates.targetAmount !== undefined) dbPayload.target_amount = updates.targetAmount;
+      if (roundedTargetAmount !== undefined) dbPayload.target_amount = roundedTargetAmount;
       if (updates.targetDate !== undefined) dbPayload.target_date = updates.targetDate || null;
 
       if (Object.keys(dbPayload).length === 0) {
@@ -2443,10 +2456,21 @@ export const repository = {
   },
 
   async addExpense(expense: Omit<Expense, 'id' | 'createdAt'>): Promise<Expense> {
+    const trimmedTitle = String(expense.title || '').trim();
+    if (!trimmedTitle) {
+      throw new Error('Expense title is required.');
+    }
     if (!Number.isFinite(expense.amount) || Math.round(expense.amount * 100) <= 0) {
       throw new Error('Expense amount must be greater than zero.');
     }
+    if (!expense.date || !isValidCalendarDateString(expense.date)) {
+      throw new Error('Please provide a valid expense date.');
+    }
     const isRecurring = Boolean(expense.isRecurring);
+    if (isRecurring && expense.recurrenceEndDate && !isValidCalendarDateString(expense.recurrenceEndDate)) {
+      throw new Error('Please provide a valid recurrence end date.');
+    }
+    const roundedAmount = Number(expense.amount.toFixed(2));
     const dbRecurrenceFrequency = toDbRecurrenceFrequency(isRecurring, expense.recurringFrequency);
     const normalizedUiFrequency: RecurrenceFrequency = isRecurring
       ? fromDbRecurrenceFrequency(true, dbRecurrenceFrequency)
@@ -2458,7 +2482,6 @@ export const repository = {
     if (ctx.mode === 'supabase') {
       const formattedTime = normalizeDbTime(expense.time || currentTime);
       const knownIds = new Set(memoryState.expenses.map(e => e.id));
-      const trimmedTitle = expense.title.trim();
       const trimmedNotes = expense.notes?.trim() ? expense.notes.trim() : null;
       const requestStartedMs = Date.now();
 
@@ -2470,7 +2493,7 @@ export const repository = {
           .insert({
             user_id: ctx.user.id,
             title: trimmedTitle,
-            amount: expense.amount,
+            amount: roundedAmount,
             category: expense.category,
             expense_date: expense.date,
             expense_time: formattedTime,
@@ -2556,9 +2579,20 @@ export const repository = {
   },
 
   async updateExpense(id: string, updates: Partial<Expense>): Promise<void> {
+    if (updates.title !== undefined && !updates.title.trim()) {
+      throw new Error('Expense title is required.');
+    }
     if (updates.amount !== undefined && (!Number.isFinite(updates.amount) || Math.round(updates.amount * 100) <= 0)) {
       throw new Error('Expense amount must be greater than zero.');
     }
+    if (updates.date !== undefined && (!updates.date || !isValidCalendarDateString(updates.date))) {
+      throw new Error('Please provide a valid expense date.');
+    }
+    if (updates.recurrenceEndDate && !isValidCalendarDateString(updates.recurrenceEndDate)) {
+      throw new Error('Please provide a valid recurrence end date.');
+    }
+    const roundedAmount =
+      updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : undefined;
 
     const existing = memoryState.expenses.find(e => e.id === id);
 
@@ -2634,7 +2668,7 @@ export const repository = {
     if (ctx.mode === 'supabase') {
       const dbPayload: Record<string, any> = { ...resolvedRecurrencePayload };
       if (updates.title !== undefined) dbPayload.title = updates.title.trim();
-      if (updates.amount !== undefined) dbPayload.amount = updates.amount;
+      if (roundedAmount !== undefined) dbPayload.amount = roundedAmount;
       if (updates.category !== undefined) dbPayload.category = updates.category;
       if (updates.date !== undefined) dbPayload.expense_date = updates.date;
       if (updates.time !== undefined) {
@@ -2799,6 +2833,10 @@ export const repository = {
     if (!Number.isFinite(income.amount) || Math.round(income.amount * 100) <= 0) {
       throw new Error('Income amount must be greater than zero.');
     }
+    if (!income.date || !isValidCalendarDateString(income.date)) {
+      throw new Error('Please provide a valid income date.');
+    }
+    const roundedAmount = Number(income.amount.toFixed(2));
     const currentTime = new Date().toTimeString().slice(0, 5);
     const ctx = await requirePersistenceContext();
 
@@ -2816,7 +2854,7 @@ export const repository = {
           .insert({
             user_id: ctx.user.id,
             title: trimmedTitle,
-            amount: income.amount,
+            amount: roundedAmount,
             source: income.source,
             income_date: income.date,
             income_time: formattedTime,
@@ -2894,9 +2932,17 @@ export const repository = {
   },
 
   async updateIncome(id: string, updates: Partial<Income>): Promise<void> {
+    if (updates.title !== undefined && !updates.title.trim()) {
+      throw new Error('Income title is required.');
+    }
     if (updates.amount !== undefined && (!Number.isFinite(updates.amount) || Math.round(updates.amount * 100) <= 0)) {
       throw new Error('Income amount must be greater than zero.');
     }
+    if (updates.date !== undefined && (!updates.date || !isValidCalendarDateString(updates.date))) {
+      throw new Error('Please provide a valid income date.');
+    }
+    const roundedAmount =
+      updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : undefined;
 
     const existingIncome = memoryState.incomes.find(i => i.id === id);
 
@@ -2938,7 +2984,7 @@ export const repository = {
     if (ctx.mode === 'supabase') {
       const dbPayload: Record<string, any> = {};
       if (updates.title !== undefined) dbPayload.title = updates.title.trim();
-      if (updates.amount !== undefined) dbPayload.amount = updates.amount;
+      if (roundedAmount !== undefined) dbPayload.amount = roundedAmount;
       if (updates.source !== undefined) dbPayload.source = updates.source;
       if (updates.date !== undefined) dbPayload.income_date = updates.date;
       if (updates.time !== undefined) {
@@ -3357,12 +3403,22 @@ export const repository = {
     if (!goal.name || !goal.name.trim()) {
       throw new Error('Savings fund name is required.');
     }
-    if (goal.targetAmount < 0) {
-      throw new Error('Target amount cannot be negative.');
+    if (!Number.isFinite(goal.targetAmount) || goal.targetAmount < 0) {
+      throw new Error('Target amount must be a valid non-negative number.');
     }
-    if (goal.initialDeposit !== undefined && goal.initialDeposit < 0) {
-      throw new Error('Initial deposit cannot be negative.');
+    if (goal.initialDeposit !== undefined && (!Number.isFinite(goal.initialDeposit) || goal.initialDeposit < 0)) {
+      throw new Error('Initial deposit must be a valid non-negative number.');
     }
+    if (goal.targetDate && !isValidCalendarDateString(goal.targetDate)) {
+      throw new Error('Please provide a valid target date.');
+    }
+    if (goal.initialDepositDate && !isValidCalendarDateString(goal.initialDepositDate)) {
+      throw new Error('Please provide a valid initial deposit date.');
+    }
+
+    const roundedTargetAmount = Number(goal.targetAmount.toFixed(2));
+    const roundedInitialDeposit =
+      goal.initialDeposit !== undefined ? Number(goal.initialDeposit.toFixed(2)) : undefined;
 
     const ctx = await requirePersistenceContext();
 
@@ -3370,7 +3426,7 @@ export const repository = {
       const insertPayload: Record<string, any> = {
         user_id: ctx.user.id,
         name: goal.name.trim(),
-        target_amount: goal.targetAmount,
+        target_amount: roundedTargetAmount,
         target_date: goal.targetDate || null,
         notes: goal.description ? goal.description.trim() : null
       };
@@ -3442,16 +3498,24 @@ export const repository = {
   },
 
   async updateSavingsGoal(id: string, updates: Partial<SavingsGoal>): Promise<void> {
-    if (updates.targetAmount !== undefined && updates.targetAmount < 0) {
-      throw new Error('Target amount cannot be negative.');
+    if (updates.name !== undefined && !updates.name.trim()) {
+      throw new Error('Savings fund name is required.');
     }
+    if (updates.targetAmount !== undefined && (!Number.isFinite(updates.targetAmount) || updates.targetAmount < 0)) {
+      throw new Error('Target amount must be a valid non-negative number.');
+    }
+    if (updates.targetDate && !isValidCalendarDateString(updates.targetDate)) {
+      throw new Error('Please provide a valid target date.');
+    }
+    const roundedTargetAmount =
+      updates.targetAmount !== undefined ? Number(updates.targetAmount.toFixed(2)) : undefined;
 
     const ctx = await requirePersistenceContext();
 
     if (ctx.mode === 'supabase') {
       const dbPayload: Record<string, any> = {};
       if (updates.name !== undefined) dbPayload.name = updates.name.trim();
-      if (updates.targetAmount !== undefined) dbPayload.target_amount = updates.targetAmount;
+      if (roundedTargetAmount !== undefined) dbPayload.target_amount = roundedTargetAmount;
       if (updates.targetDate !== undefined) dbPayload.target_date = updates.targetDate || null;
       if (updates.description !== undefined) dbPayload.notes = updates.description ? updates.description.trim() : null;
       if (updates.color !== undefined) dbPayload.color = updates.color || null;
@@ -3517,9 +3581,13 @@ export const repository = {
   },
 
   async addSavingsTransaction(tx: Omit<SavingsTransaction, 'id' | 'createdAt'>): Promise<SavingsTransaction> {
-    if (!Number.isFinite(tx.amount) || tx.amount <= 0) {
+    if (!Number.isFinite(tx.amount) || Math.round(tx.amount * 100) <= 0) {
       throw new Error('Transaction amount must be greater than zero.');
     }
+    if (!tx.date || !isValidCalendarDateString(tx.date)) {
+      throw new Error('Please provide a valid transaction date.');
+    }
+    const roundedAmount = Number(tx.amount.toFixed(2));
     const normalizedTxType = String(tx.type || '').trim().toLowerCase();
     if (normalizedTxType !== 'deposit' && normalizedTxType !== 'withdrawal') {
       throw new Error(`Unsupported savings transaction type: ${String(tx.type)}`);
@@ -3530,7 +3598,7 @@ export const repository = {
       throw new Error('Savings goal fund not found.');
     }
 
-    if (normalizedTxType === 'withdrawal' && tx.amount > targetGoal.currentAmount + 0.001) {
+    if (normalizedTxType === 'withdrawal' && roundedAmount > targetGoal.currentAmount + 0.001) {
       throw new Error('Withdrawal amount exceeds available balance.');
     }
 
@@ -3550,7 +3618,7 @@ export const repository = {
             savings_goal_id: tx.savingsGoalId,
             user_id: ctx.user.id,
             transaction_type: normalizedTxType,
-            amount: tx.amount,
+            amount: roundedAmount,
             transaction_date: tx.date,
             notes: trimmedNote
           })
@@ -3780,10 +3848,28 @@ export const repository = {
     syncToIncome: boolean = true,
     allowReplace: boolean = false
   ): Promise<SalaryPayout> {
-    if (!Number.isFinite(payout.amountPaid) || payout.amountPaid <= 0) {
+    if (!Number.isFinite(payout.amountPaid) || Math.round(payout.amountPaid * 100) <= 0) {
       throw new Error('Payout amount must be greater than zero.');
     }
+    if (!payout.periodStart || !isValidCalendarDateString(payout.periodStart)) {
+      throw new Error('Please provide a valid payout period start date.');
+    }
+    if (!payout.periodEnd || !isValidCalendarDateString(payout.periodEnd)) {
+      throw new Error('Please provide a valid payout period end date.');
+    }
+    if (payout.periodStart > payout.periodEnd) {
+      throw new Error('Payout period start date cannot be after the end date.');
+    }
+    if (
+      !payout.paidAt ||
+      (/^\d{4}-\d{2}-\d{2}$/.test(payout.paidAt)
+        ? !isValidCalendarDateString(payout.paidAt)
+        : Number.isNaN(Date.parse(payout.paidAt)))
+    ) {
+      throw new Error('Please provide a valid payout date.');
+    }
 
+    const roundedAmountPaid = Number(payout.amountPaid.toFixed(2));
     const matchingPayouts = memoryState.salaryPayouts.filter(
       p => p.periodStart === payout.periodStart && p.periodEnd === payout.periodEnd
     );
@@ -3803,7 +3889,7 @@ export const repository = {
       const { data: rpcResult, error: rpcError } = await ctx.client.rpc('xos_record_salary_payout', {
         p_period_start: payout.periodStart,
         p_period_end: payout.periodEnd,
-        p_amount_paid: payout.amountPaid,
+        p_amount_paid: roundedAmountPaid,
         p_paid_at: paidAtIso,
         p_notes: payout.notes?.trim() ? payout.notes.trim() : null,
         p_sync_to_income: syncToIncome,
@@ -3995,6 +4081,12 @@ export const repository = {
 
     if (updates.personName !== undefined && !updates.personName.trim()) {
       throw new Error('Person or lender/borrower name is required.');
+    }
+    if (updates.date !== undefined && (!updates.date || !isValidCalendarDateString(updates.date))) {
+      throw new Error('Please provide a valid date.');
+    }
+    if (updates.dueDate && !isValidCalendarDateString(updates.dueDate)) {
+      throw new Error('Please provide a valid due date.');
     }
 
     const linkedReps = memoryState.debtRepayments.filter(r => r.debtId === id);
