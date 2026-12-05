@@ -1,224 +1,397 @@
-import React, { useMemo, useState } from 'react';
-import { AlertCircle, RotateCcw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  CALCULATOR_OPERATIONS,
   CalculatorOperation,
-  calculateBinaryOperation,
-  formatCalculatorNumber,
-  parseCalculatorNumber
+  CalculatorState,
+  applyPercent,
+  backspaceDigit,
+  chooseOperator,
+  clearActiveOrAll,
+  clearCalculator,
+  createInitialCalculatorState,
+  evaluateEquals,
+  formatDisplayInput,
+  inputDecimal,
+  inputDigit,
+  shouldShowEntryClear,
+  toggleSign
 } from '../../utils/calculator';
-import {
-  LABEL_CLASS,
-  MONO_INPUT_CLASS,
-  PageHeader,
-  SECONDARY_BUTTON_CLASS,
-  SectionCard
-} from '../ui';
+
+const BASE_KEY_CLASS =
+  'rounded-full flex items-center justify-center font-normal transition-colors duration-100 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black';
+
+const NUMBER_KEY_CLASS = `${BASE_KEY_CLASS} aspect-square w-full bg-[#333333] text-[#FFFFFF] hover:bg-[#424242] active:bg-[#737373] text-[26px] sm:text-[30px]`;
+
+const ZERO_KEY_CLASS = `${BASE_KEY_CLASS} col-span-2 w-full h-full bg-[#333333] text-[#FFFFFF] hover:bg-[#424242] active:bg-[#737373] text-[26px] sm:text-[30px] justify-start`;
+
+const UTILITY_KEY_CLASS = `${BASE_KEY_CLASS} aspect-square w-full bg-[#A5A5A5] text-[#000000] font-medium hover:bg-[#B8B8B8] active:bg-[#D9D9D9] text-[20px] sm:text-[23px]`;
+
+function getOperatorKeyClass(isArmed: boolean): string {
+  if (isArmed) {
+    return `${BASE_KEY_CLASS} aspect-square w-full bg-[#FFFFFF] text-[#FF9F0A] active:bg-[#E5E5EA] text-[28px] sm:text-[32px]`;
+  }
+  return `${BASE_KEY_CLASS} aspect-square w-full bg-[#FF9F0A] text-[#FFFFFF] hover:bg-[#FFB03B] active:bg-[#FBC78D] text-[28px] sm:text-[32px]`;
+}
+
+function getDisplaySizeClass(displayText: string): string {
+  const len = displayText.length;
+  if (len <= 6) {
+    return 'text-[56px] sm:text-[68px]';
+  }
+  if (len <= 9) {
+    return 'text-[44px] sm:text-[54px]';
+  }
+  if (len <= 12) {
+    return 'text-[34px] sm:text-[42px]';
+  }
+  return 'text-[26px] sm:text-[32px]';
+}
 
 export const CalculatorView: React.FC = () => {
-  const [firstInput, setFirstInput] = useState<string>('');
-  const [secondInput, setSecondInput] = useState<string>('');
-  const [selectedOperation, setSelectedOperation] = useState<CalculatorOperation | null>(null);
-  const [showEmptyError, setShowEmptyError] = useState<boolean>(false);
+  const [state, setState] = useState<CalculatorState>(() => createInitialCalculatorState());
 
-  const firstParsed = useMemo(() => parseCalculatorNumber(firstInput), [firstInput]);
-  const secondParsed = useMemo(() => parseCalculatorNumber(secondInput), [secondInput]);
+  const handleDigit = useCallback((digit: string) => {
+    setState(prev => inputDigit(prev, digit));
+  }, []);
 
-  const evaluation = useMemo(() => {
-    if (!selectedOperation) {
-      if (!firstParsed.ok && firstParsed.reason === 'invalid') {
-        return {
-          ok: false as const,
-          code: 'invalid_left' as const,
-          error: 'Enter a valid numeric value for the first number.'
-        };
+  const handleDecimal = useCallback(() => {
+    setState(prev => inputDecimal(prev));
+  }, []);
+
+  const handleClear = useCallback(() => {
+    setState(prev => clearActiveOrAll(prev));
+  }, []);
+
+  const handleAllClear = useCallback(() => {
+    setState(() => clearCalculator());
+  }, []);
+
+  const handleToggleSign = useCallback(() => {
+    setState(prev => toggleSign(prev));
+  }, []);
+
+  const handlePercent = useCallback(() => {
+    setState(prev => applyPercent(prev));
+  }, []);
+
+  const handleOperator = useCallback((op: CalculatorOperation) => {
+    setState(prev => chooseOperator(prev, op));
+  }, []);
+
+  const handleEquals = useCallback(() => {
+    setState(prev => evaluateEquals(prev));
+  }, []);
+
+  const handleBackspace = useCallback(() => {
+    setState(prev => backspaceDigit(prev));
+  }, []);
+
+  // Desktop keyboard shortcuts (non-intrusive on mobile)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
       }
-      if (!secondParsed.ok && secondParsed.reason === 'invalid') {
-        return {
-          ok: false as const,
-          code: 'invalid_right' as const,
-          error: 'Enter a valid numeric value for the second number.'
-        };
+
+      const { key } = event;
+      if (/^[0-9]$/.test(key)) {
+        event.preventDefault();
+        handleDigit(key);
+        return;
       }
-      return null;
-    }
+      if (key === '.') {
+        event.preventDefault();
+        handleDecimal();
+        return;
+      }
+      if (key === '+') {
+        event.preventDefault();
+        handleOperator('add');
+        return;
+      }
+      if (key === '-') {
+        event.preventDefault();
+        handleOperator('subtract');
+        return;
+      }
+      if (key === '*') {
+        event.preventDefault();
+        handleOperator('multiply');
+        return;
+      }
+      if (key === '/') {
+        event.preventDefault();
+        handleOperator('divide');
+        return;
+      }
+      if (key === '%') {
+        event.preventDefault();
+        handlePercent();
+        return;
+      }
+      if (key === 'Enter' || key === '=') {
+        event.preventDefault();
+        handleEquals();
+        return;
+      }
+      if (key === 'Escape') {
+        event.preventDefault();
+        handleAllClear();
+        return;
+      }
+      if (key === 'Backspace') {
+        event.preventDefault();
+        handleBackspace();
+      }
+    };
 
-    return calculateBinaryOperation(firstInput, secondInput, selectedOperation);
-  }, [firstInput, secondInput, selectedOperation, firstParsed, secondParsed]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleDigit,
+    handleDecimal,
+    handleOperator,
+    handlePercent,
+    handleEquals,
+    handleAllClear,
+    handleBackspace
+  ]);
 
-  const handleOperationSelect = (operation: CalculatorOperation) => {
-    setSelectedOperation(operation);
-    const result = calculateBinaryOperation(firstInput, secondInput, operation);
-    setShowEmptyError(!result.ok && result.code === 'empty');
-  };
+  const showClearEntry = shouldShowEntryClear(state);
+  const displayText = useMemo(() => formatDisplayInput(state.currentInput), [state.currentInput]);
+  const displaySizeClass = getDisplaySizeClass(displayText);
 
-  const handleFirstChange = (value: string) => {
-    setFirstInput(value);
-    setShowEmptyError(false);
-  };
-
-  const handleSecondChange = (value: string) => {
-    setSecondInput(value);
-    setShowEmptyError(false);
-  };
-
-  const handleClear = () => {
-    setFirstInput('');
-    setSecondInput('');
-    setSelectedOperation(null);
-    setShowEmptyError(false);
-  };
-
-  const visibleError = useMemo(() => {
-    if (!evaluation || evaluation.ok) return null;
-    if (evaluation.code === 'empty' && !showEmptyError) return null;
-    return evaluation.error;
-  }, [evaluation, showEmptyError]);
-
-  const hasAnyValue =
-    firstInput.trim().length > 0 ||
-    secondInput.trim().length > 0 ||
-    selectedOperation !== null;
+  const isArmed = (op: CalculatorOperation) =>
+    !state.hasError && state.pendingOperator === op && state.shouldResetInput;
 
   return (
-    <div className="space-y-6 pb-8">
-      <PageHeader
-        title="Calculator"
-        description="Simple local arithmetic for addition, subtraction, multiplication, and division."
-      />
-
-      <div className="max-w-xl mx-auto">
-        <SectionCard padding="lg" className="space-y-5">
-          {/* Result Display */}
+    <div className="w-full flex flex-col items-center justify-center sm:py-2">
+      <section
+        aria-label="Calculator"
+        className="w-full max-w-[390px] bg-[#000000] text-[#FFFFFF] rounded-[28px] sm:rounded-[36px] px-3.5 sm:px-5 pt-10 sm:pt-14 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] sm:pb-6 overflow-hidden"
+      >
+        {/* Display Area */}
+        <div
+          aria-live="polite"
+          className="px-1.5 sm:px-2 pb-4 sm:pb-5 min-h-[116px] sm:min-h-[136px] flex flex-col justify-end text-right"
+        >
           <div
-            aria-live="polite"
-            className="rounded-xl bg-[#fbfbfd] border border-black/[0.06] px-4 py-4 sm:px-5 sm:py-5"
+            data-testid="calculator-expression"
+            className="min-h-[22px] text-[15px] sm:text-[17px] font-normal text-white/55 tracking-tight tabular-nums truncate mb-1"
           >
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <span className="text-xs font-medium text-[#6e6e73]">Result</span>
-              {evaluation?.ok && (
-                <span className="text-xs font-mono tabular-nums text-[#86868b] truncate">
-                  {formatCalculatorNumber(evaluation.left)} {evaluation.symbol}{' '}
-                  {formatCalculatorNumber(evaluation.right)} =
-                </span>
-              )}
-            </div>
-
-            {evaluation?.ok ? (
-              <div
-                data-testid="calculator-result"
-                className="text-[28px] sm:text-[34px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1d1d1f] break-all leading-tight"
-              >
-                {evaluation.formatted}
-              </div>
-            ) : (
-              <div
-                data-testid="calculator-result"
-                className="text-[28px] sm:text-[34px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#86868b] leading-tight"
-              >
-                —
-              </div>
-            )}
-
-            {visibleError ? (
-              <div
-                role="alert"
-                className="mt-2.5 flex items-start gap-1.5 text-xs font-medium text-[#c92a2a]"
-              >
-                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{visibleError}</span>
-              </div>
-            ) : (
-              !evaluation?.ok && (
-                <p className="mt-2 text-xs text-[#86868b]">
-                  Enter two numbers and choose an operation below.
-                </p>
-              )
-            )}
+            {state.expression}
           </div>
 
-          {/* Numeric Inputs */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label htmlFor="calc-first-number" className={LABEL_CLASS}>
-                First Number
-              </label>
-              <input
-                id="calc-first-number"
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="e.g. 10 or 12.5"
-                value={firstInput}
-                onChange={(e) => handleFirstChange(e.target.value)}
-                aria-invalid={!firstParsed.ok && firstParsed.reason === 'invalid'}
-                className={MONO_INPUT_CLASS}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="calc-second-number" className={LABEL_CLASS}>
-                Second Number
-              </label>
-              <input
-                id="calc-second-number"
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="e.g. 5 or 2.5"
-                value={secondInput}
-                onChange={(e) => handleSecondChange(e.target.value)}
-                aria-invalid={!secondParsed.ok && secondParsed.reason === 'invalid'}
-                className={MONO_INPUT_CLASS}
-              />
-            </div>
+          <div
+            data-testid="calculator-display"
+            className={`${displaySizeClass} font-light text-[#FFFFFF] tracking-[-0.03em] leading-[1.06] tabular-nums whitespace-nowrap overflow-hidden select-text`}
+          >
+            {displayText}
           </div>
 
-          {/* Four Basic Operations */}
-          <div>
-            <span className={LABEL_CLASS}>Operation</span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {CALCULATOR_OPERATIONS.map((op) => {
-                const isActive = selectedOperation === op.id;
-                return (
-                  <button
-                    key={op.id}
-                    type="button"
-                    onClick={() => handleOperationSelect(op.id)}
-                    aria-pressed={isActive}
-                    aria-label={`${op.label} (${op.symbol})`}
-                    className={`min-h-[48px] sm:min-h-[44px] px-3 py-2 rounded-xl border flex items-center justify-center gap-2 text-sm font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] active:scale-[0.985] ${
-                      isActive
-                        ? 'bg-[#0071e3] border-[#0071e3] text-white shadow-2xs'
-                        : 'bg-white border-black/[0.12] text-[#1d1d1f] hover:bg-[#f5f5f7]'
-                    }`}
-                  >
-                    <span className="text-lg leading-none font-semibold" aria-hidden="true">
-                      {op.symbol}
-                    </span>
-                    <span className="text-xs">{op.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Clear Action */}
-          <div className="pt-1 flex justify-end border-t border-black/[0.06]">
-            <button
-              type="button"
-              onClick={handleClear}
-              disabled={!hasAnyValue}
-              className={`${SECONDARY_BUTTON_CLASS} mt-3`}
+          {state.hasError && state.errorMessage && (
+            <div
+              role="alert"
+              className="mt-1.5 text-[12px] font-normal text-[#FF9F0A] truncate"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Clear</span>
-            </button>
-          </div>
-        </SectionCard>
-      </div>
+              {state.errorMessage}
+            </div>
+          )}
+        </div>
+
+        {/* 4-Column Apple-Style Circular Keypad */}
+        <div className="grid grid-cols-4 gap-2.5 sm:gap-3.5">
+          {/* Row 1: AC / +/− / % / ÷ */}
+          <button
+            type="button"
+            onClick={handleClear}
+            aria-label={showClearEntry ? 'Clear current entry' : 'All clear'}
+            className={UTILITY_KEY_CLASS}
+          >
+            {showClearEntry ? 'C' : 'AC'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleSign}
+            aria-label="Toggle positive or negative sign"
+            className={UTILITY_KEY_CLASS}
+          >
+            +/−
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePercent}
+            aria-label="Percentage"
+            className={UTILITY_KEY_CLASS}
+          >
+            %
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleOperator('divide')}
+            aria-label="Divide"
+            aria-pressed={isArmed('divide')}
+            className={getOperatorKeyClass(isArmed('divide'))}
+          >
+            ÷
+          </button>
+
+          {/* Row 2: 7 / 8 / 9 / × */}
+          <button
+            type="button"
+            onClick={() => handleDigit('7')}
+            aria-label="7"
+            className={NUMBER_KEY_CLASS}
+          >
+            7
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDigit('8')}
+            aria-label="8"
+            className={NUMBER_KEY_CLASS}
+          >
+            8
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDigit('9')}
+            aria-label="9"
+            className={NUMBER_KEY_CLASS}
+          >
+            9
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleOperator('multiply')}
+            aria-label="Multiply"
+            aria-pressed={isArmed('multiply')}
+            className={getOperatorKeyClass(isArmed('multiply'))}
+          >
+            ×
+          </button>
+
+          {/* Row 3: 4 / 5 / 6 / − */}
+          <button
+            type="button"
+            onClick={() => handleDigit('4')}
+            aria-label="4"
+            className={NUMBER_KEY_CLASS}
+          >
+            4
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDigit('5')}
+            aria-label="5"
+            className={NUMBER_KEY_CLASS}
+          >
+            5
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDigit('6')}
+            aria-label="6"
+            className={NUMBER_KEY_CLASS}
+          >
+            6
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleOperator('subtract')}
+            aria-label="Subtract"
+            aria-pressed={isArmed('subtract')}
+            className={getOperatorKeyClass(isArmed('subtract'))}
+          >
+            −
+          </button>
+
+          {/* Row 4: 1 / 2 / 3 / + */}
+          <button
+            type="button"
+            onClick={() => handleDigit('1')}
+            aria-label="1"
+            className={NUMBER_KEY_CLASS}
+          >
+            1
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDigit('2')}
+            aria-label="2"
+            className={NUMBER_KEY_CLASS}
+          >
+            2
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDigit('3')}
+            aria-label="3"
+            className={NUMBER_KEY_CLASS}
+          >
+            3
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleOperator('add')}
+            aria-label="Add"
+            aria-pressed={isArmed('add')}
+            className={getOperatorKeyClass(isArmed('add'))}
+          >
+            +
+          </button>
+
+          {/* Row 5: 0 (wide pill) / . / = */}
+          <button
+            type="button"
+            onClick={() => handleDigit('0')}
+            aria-label="0"
+            className={ZERO_KEY_CLASS}
+          >
+            <span className="w-[calc(50%-5px)] sm:w-[calc(50%-7px)] flex items-center justify-center">
+              0
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDecimal}
+            aria-label="Decimal point"
+            className={NUMBER_KEY_CLASS}
+          >
+            .
+          </button>
+
+          <button
+            type="button"
+            onClick={handleEquals}
+            aria-label="Equals"
+            className={getOperatorKeyClass(false)}
+          >
+            =
+          </button>
+        </div>
+      </section>
     </div>
   );
 };

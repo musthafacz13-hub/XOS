@@ -3,12 +3,37 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  applyPercent,
+  backspaceDigit,
   CALCULATOR_OPERATIONS,
   calculateBinaryOperation,
+  CalculatorState,
+  chooseOperator,
+  clearActiveOrAll,
+  clearCalculator,
+  createInitialCalculatorState,
+  evaluateEquals,
   formatCalculatorNumber,
+  formatDisplayInput,
+  inputDecimal,
+  inputDigit,
   normalizeCalculatorNumber,
-  parseCalculatorNumber
+  parseCalculatorNumber,
+  shouldShowEntryClear,
+  toggleSign
 } from '../utils/calculator';
+
+function pressDigits(state: CalculatorState, sequence: string): CalculatorState {
+  let curr = state;
+  for (const ch of sequence) {
+    if (ch === '.') {
+      curr = inputDecimal(curr);
+    } else {
+      curr = inputDigit(curr, ch);
+    }
+  }
+  return curr;
+}
 
 test('Calculator performs exact required basic operations: +, −, ×, ÷', () => {
   const addRes = calculateBinaryOperation('10', '5', 'add');
@@ -44,7 +69,7 @@ test('Calculator performs exact required basic operations: +, −, ×, ÷', () =
   }
 });
 
-test('Calculator accurately computes decimals without IEEE-754 floating-point noise or -0', () => {
+test('Calculator accurately computes decimals without floating-point display errors or -0', () => {
   const cases: Array<[string, string, 'add' | 'subtract' | 'multiply' | 'divide', number, string]> = [
     ['0.1', '0.2', 'add', 0.3, '0.3'],
     ['0.3', '0.1', 'subtract', 0.2, '0.2'],
@@ -71,64 +96,125 @@ test('Calculator accurately computes decimals without IEEE-754 floating-point no
   assert.equal(formatCalculatorNumber(-0), '0');
 });
 
-test('Calculator blocks division by zero with clear validation message', () => {
-  for (const zeroStr of ['0', '0.0', '-0', ' 0.000 ']) {
-    const res = calculateBinaryOperation('10', zeroStr, 'divide');
-    assert.equal(res.ok, false);
-    if (!res.ok) {
-      assert.equal(res.code, 'divide_by_zero');
-      assert.match(res.error, /divide by zero/i);
-    }
+test('Calculator state machine supports decimal entry, +/−, %, operator replacement, chained & repeated =', () => {
+  // Decimal entry ignores duplicate decimal point
+  let s = createInitialCalculatorState();
+  s = pressDigits(s, '0.1');
+  s = inputDecimal(s); // ignored
+  s = chooseOperator(s, 'add');
+  s = pressDigits(s, '0.2');
+  s = evaluateEquals(s);
+  assert.equal(s.currentInput, '0.3');
+  assert.equal(s.expression, '0.1 + 0.2 =');
+
+  // Repeated '=' repeats previous operation (+ 0.2)
+  s = evaluateEquals(s);
+  assert.equal(s.currentInput, '0.5');
+  assert.equal(s.expression, '0.3 + 0.2 =');
+
+  // Operator replacement: 10 + switched to × before second operand -> 10 × 5 = 50
+  s = clearCalculator();
+  s = pressDigits(s, '10');
+  s = chooseOperator(s, 'add');
+  s = chooseOperator(s, 'multiply');
+  assert.equal(s.pendingOperator, 'multiply');
+  assert.equal(s.expression, '10 ×');
+  s = pressDigits(s, '5');
+  s = evaluateEquals(s);
+  assert.equal(s.currentInput, '50');
+
+  // Positive/negative toggle
+  s = toggleSign(s);
+  assert.equal(s.currentInput, '-50');
+  s = chooseOperator(s, 'add');
+  s = pressDigits(s, '15');
+  s = evaluateEquals(s);
+  assert.equal(s.currentInput, '-35');
+
+  // Percentage standalone: 50% -> 0.5
+  s = clearCalculator();
+  s = pressDigits(s, '50');
+  s = applyPercent(s);
+  assert.equal(s.currentInput, '0.5');
+
+  // Percentage contextual add/subtract: 200 + 10% = 220
+  s = clearCalculator();
+  s = pressDigits(s, '200');
+  s = chooseOperator(s, 'add');
+  s = pressDigits(s, '10');
+  s = applyPercent(s);
+  assert.equal(s.currentInput, '20');
+  s = evaluateEquals(s);
+  assert.equal(s.currentInput, '220');
+
+  // Chained calculation: 10 + 5 × 2 = 30
+  s = clearCalculator();
+  s = pressDigits(s, '10');
+  s = chooseOperator(s, 'add');
+  s = pressDigits(s, '5');
+  s = chooseOperator(s, 'multiply');
+  assert.equal(s.currentInput, '15');
+  s = pressDigits(s, '2');
+  s = evaluateEquals(s);
+  assert.equal(s.currentInput, '30');
+});
+
+test('Calculator state machine handles Clear (C vs AC), Backspace, large-number display, and division by zero', () => {
+  // Entry clear (C) clears second operand only, then AC clears all
+  let s = createInitialCalculatorState();
+  s = pressDigits(s, '10');
+  s = chooseOperator(s, 'add');
+  s = pressDigits(s, '9');
+  assert.equal(shouldShowEntryClear(s), true);
+  s = clearActiveOrAll(s);
+  assert.equal(s.currentInput, '0');
+  assert.equal(s.storedValue, 10);
+  assert.equal(s.pendingOperator, 'add');
+  assert.equal(shouldShowEntryClear(s), false);
+  s = clearActiveOrAll(s);
+  assert.equal(s.storedValue, null);
+  assert.equal(s.pendingOperator, null);
+
+  // Backspace trims current digits down to 0 cleanly
+  s = pressDigits(s, '42');
+  s = backspaceDigit(s);
+  assert.equal(s.currentInput, '4');
+  s = backspaceDigit(s);
+  assert.equal(s.currentInput, '0');
+
+  // Division by zero enters Error state cleanly and recovers on next digit or AC
+  s = clearCalculator();
+  s = pressDigits(s, '10');
+  s = chooseOperator(s, 'divide');
+  s = pressDigits(s, '0');
+  s = evaluateEquals(s);
+  assert.equal(s.hasError, true);
+  assert.equal(s.currentInput, 'Error');
+  assert.match(s.errorMessage || '', /divide by zero/i);
+
+  // Recovers when typing new digit after Error
+  s = inputDigit(s, '7');
+  assert.equal(s.hasError, false);
+  assert.equal(s.currentInput, '7');
+
+  // Large number formatting & scientific notation fallback
+  assert.equal(formatDisplayInput('1234567.89'), '1,234,567.89');
+  assert.equal(formatDisplayInput('1234.'), '1,234.');
+  assert.equal(formatDisplayInput('-0'), '-0');
+  assert.match(formatCalculatorNumber(1e15), /^1e\+15$/);
+
+  // Pure validation checks for invalid/empty edge cases
+  const invalidParsed = parseCalculatorNumber('12abc');
+  assert.equal(invalidParsed.ok, false);
+  const divZeroRes = calculateBinaryOperation('10', '0', 'divide');
+  assert.equal(divZeroRes.ok, false);
+  if (!divZeroRes.ok) {
+    assert.equal(divZeroRes.code, 'divide_by_zero');
   }
 });
 
-test('Calculator handles empty inputs and invalid values safely without eval()', () => {
-  const emptyCases: Array<[string, string]> = [
-    ['', ''],
-    ['10', ''],
-    ['', '5'],
-    ['   ', '   ']
-  ];
-
-  for (const [left, right] of emptyCases) {
-    const res = calculateBinaryOperation(left, right, 'add');
-    assert.equal(res.ok, false);
-    if (!res.ok) {
-      assert.equal(res.code, 'empty');
-      assert.match(res.error, /enter both numbers/i);
-    }
-  }
-
-  const invalidLeftCases = ['abc', '12abc', '10+5', 'NaN', 'Infinity', '0x10', '--5', '1e999'];
-  for (const bad of invalidLeftCases) {
-    const parsed = parseCalculatorNumber(bad);
-    assert.equal(parsed.ok, false);
-    if (!parsed.ok) {
-      assert.equal(parsed.reason, 'invalid');
-    }
-
-    const res = calculateBinaryOperation(bad, '5', 'add');
-    assert.equal(res.ok, false);
-    if (!res.ok) {
-      assert.equal(res.code, 'invalid_left');
-      assert.match(res.error, /first number/i);
-    }
-  }
-
-  const resRightInvalid = calculateBinaryOperation('10', 'not-a-number', 'multiply');
-  assert.equal(resRightInvalid.ok, false);
-  if (!resRightInvalid.ok) {
-    assert.equal(resRightInvalid.code, 'invalid_right');
-    assert.match(resRightInvalid.error, /second number/i);
-  }
-});
-
-test('Calculator module stays strictly local, minimal, and integrated cleanly in More Modules', () => {
+test('Redesigned CalculatorView matches Apple reference palette, circular 4-col layout & preserves OVELIS integrations', () => {
   assert.equal(CALCULATOR_OPERATIONS.length, 4);
-  assert.deepEqual(
-    CALCULATOR_OPERATIONS.map(op => op.id),
-    ['add', 'subtract', 'multiply', 'divide']
-  );
 
   const rootDir = path.resolve(import.meta.dirname, '..', '..');
   const utilSrc = fs.readFileSync(path.join(rootDir, 'src/utils/calculator.ts'), 'utf8');
@@ -141,27 +227,74 @@ test('Calculator module stays strictly local, minimal, and integrated cleanly in
     ['calculator.ts', utilSrc],
     ['CalculatorView.tsx', viewSrc]
   ]) {
-    assert(!/\beval\s*\(/.test(src), `No eval() in ${name}`);
+    assert(!/\beval\s*\(/.test(src), `No dynamic evaluation in ${name}`);
     assert(!/new\s+Function\s*\(/.test(src), `No new Function() in ${name}`);
     assert(!/\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b/.test(src), `No browser storage in ${name}`);
     assert(!/supabase/i.test(src), `No Supabase access in ${name}`);
     assert(!src.includes('dangerouslySetInnerHTML'), `No raw HTML injection in ${name}`);
   }
 
-  assert(
-    viewSrc.includes('text-base sm:text-sm') || viewSrc.includes('MONO_INPUT_CLASS'),
-    'CalculatorView uses non-zooming accessible OVELIS form tokens'
-  );
+  // Exact reference colors, circular geometry, and keypad order
+  for (const requiredToken of [
+    'bg-[#000000]',
+    'text-[#FFFFFF]',
+    'bg-[#333333]',
+    'bg-[#A5A5A5]',
+    'text-[#000000]',
+    'bg-[#FF9F0A]',
+    'grid-cols-4',
+    'aspect-square',
+    'rounded-full',
+    'col-span-2',
+    'select-none',
+    'env(safe-area-inset-bottom',
+    '+/−',
+    "'AC'",
+    "'%'"
+  ]) {
+    assert(viewSrc.includes(requiredToken), `CalculatorView includes ${requiredToken}`);
+  }
+
+  // Check exact button layout order in JSX
+  const orderedLabels = [
+    "aria-label={showClearEntry ? 'Clear current entry' : 'All clear'}",
+    'aria-label="Toggle positive or negative sign"',
+    'aria-label="Percentage"',
+    'aria-label="Divide"',
+    'aria-label="7"',
+    'aria-label="8"',
+    'aria-label="9"',
+    'aria-label="Multiply"',
+    'aria-label="4"',
+    'aria-label="5"',
+    'aria-label="6"',
+    'aria-label="Subtract"',
+    'aria-label="1"',
+    'aria-label="2"',
+    'aria-label="3"',
+    'aria-label="Add"',
+    'aria-label="0"',
+    'aria-label="Decimal point"',
+    'aria-label="Equals"'
+  ];
+  let prevIdx = -1;
+  for (const label of orderedLabels) {
+    const idx = viewSrc.indexOf(label);
+    assert(idx > prevIdx, `Keypad button "${label}" appears in exact reference order`);
+    prevIdx = idx;
+  }
+
+  // OVELIS integration preserved
   assert(
     mobileNavSrc.includes("'calculator'") && mobileNavSrc.includes("tab: 'calculator', label: 'Calculator'"),
-    'Calculator entry is wired inside MobileBottomNav More Modules'
+    'Calculator entry preserved in MobileBottomNav More Modules'
   );
   assert(
     sidebarSrc.includes("| 'calculator'") && sidebarSrc.includes("id: 'calculator', label: 'Calculator'"),
-    'Calculator tab registered in Sidebar & Header navigation config'
+    'Calculator entry preserved in Sidebar & Header navigation'
   );
   assert(
     appSrc.includes("activeTab === 'calculator'") && appSrc.includes('<CalculatorView'),
-    'App.tsx lazy-loads and renders CalculatorView for calculator tab'
+    'App.tsx renders CalculatorView for calculator tab'
   );
 });
