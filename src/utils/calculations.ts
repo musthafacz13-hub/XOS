@@ -2,16 +2,21 @@ import {
   AttendanceDayType,
   AttendanceRecord, 
   AttendanceStatus,
-  DateFilterPreset, 
-  Expense, 
-  Goal, 
-  Income, 
-  SalaryConfig, 
-  SalaryPayout, 
-  SavingsGoal, 
-  SavingsTransaction 
+  DateFilterPreset,
+  DebtRecord,
+  DebtRepayment,
+  DebtStatus,
+  DebtSummary,
+  Expense,
+  Goal,
+  Income,
+  ResolvedDebtItem,
+  SalaryConfig,
+  SalaryPayout,
+  SavingsGoal,
+  SavingsTransaction
 } from '../types';
-import { formatDate, getMonthString, parseCalendarDate } from './formatters';
+import { formatDate, getMonthString, getTodayString, parseCalendarDate } from './formatters';
 
 export function filterRecordsByDateRange<T extends { date: string }>(
   records: T[],
@@ -753,7 +758,9 @@ export type DashboardRecentActivityType =
   | 'income'
   | 'expense'
   | 'savings_deposit'
-  | 'savings_withdrawal';
+  | 'savings_withdrawal'
+  | 'debt_receive'
+  | 'debt_pay';
 
 export interface DashboardRecentActivityItem {
   id: string;
@@ -772,6 +779,7 @@ export function buildDashboardRecentActivity(
     savingsTransactions: SavingsTransaction[];
     savingsGoals: SavingsGoal[];
     goals: Goal[];
+    debts?: DebtRecord[];
   },
   limit: number = 6
 ): DashboardRecentActivityItem[] {
@@ -796,7 +804,7 @@ export function buildDashboardRecentActivity(
       date: e.date,
       createdAt: e.createdAt,
       type: 'expense' as const,
-      category: e.category
+      category: e.debtRepaymentId ? `${e.category} · Repayment` : e.category
     })),
     ...params.incomes.map((i) => ({
       id: `income:${i.id}`,
@@ -805,7 +813,7 @@ export function buildDashboardRecentActivity(
       date: i.date,
       createdAt: i.createdAt,
       type: 'income' as const,
-      category: i.source
+      category: i.debtRepaymentId ? `${i.source} · Collection` : i.source
     })),
     ...params.savingsTransactions.map((tx) => {
       const isWithdrawal = tx.type === 'withdrawal';
@@ -824,7 +832,21 @@ export function buildDashboardRecentActivity(
             ? 'Goal Withdrawal'
             : 'Goal Contribution'
       };
-    })
+    }),
+    ...(params.debts || [])
+      .filter((d) => d && !d.isArchived)
+      .map((d) => ({
+        id: `debt:${d.id}`,
+        title:
+          d.direction === 'receive'
+            ? `To Receive: ${d.personName}`
+            : `To Pay: ${d.personName}`,
+        amount: d.direction === 'receive' ? Math.abs(d.originalAmount) : -Math.abs(d.originalAmount),
+        date: d.date,
+        createdAt: d.createdAt,
+        type: (d.direction === 'receive' ? 'debt_receive' : 'debt_pay') as DashboardRecentActivityType,
+        category: d.direction === 'receive' ? `Receivable · ${d.status}` : `Payable · ${d.status}`
+      }))
   ];
 
   items.sort((a, b) => {
@@ -837,4 +859,118 @@ export function buildDashboardRecentActivity(
 
   return items.slice(0, Math.max(0, limit));
 }
+
+export function deriveDebtStatus(originalAmount: number, totalPaid: number): DebtStatus {
+  const safeOriginal = Number(Math.max(0, originalAmount).toFixed(2));
+  const safePaid = Number(Math.max(0, totalPaid).toFixed(2));
+  if (safeOriginal > 0 && safePaid >= safeOriginal) {
+    return 'Paid';
+  }
+  if (safePaid > 0) {
+    return 'Partially Paid';
+  }
+  return 'Pending';
+}
+
+export function resolveDebtsWithRepayments(
+  debts: DebtRecord[],
+  repayments: DebtRepayment[],
+  referenceDateStr: string = getTodayString()
+): ResolvedDebtItem[] {
+  const byDebtId = new Map<string, DebtRepayment[]>();
+  for (const rep of repayments) {
+    if (!rep || !rep.debtId) continue;
+    const list = byDebtId.get(rep.debtId);
+    if (list) {
+      list.push(rep);
+    } else {
+      byDebtId.set(rep.debtId, [rep]);
+    }
+  }
+
+  return debts.map((debt) => {
+    const linkedReps = [...(byDebtId.get(debt.id) || [])].sort((a, b) => {
+      const dateDiff = (b.date || '').localeCompare(a.date || '');
+      if (dateDiff !== 0) return dateDiff;
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+
+    const originalAmount = Number(Math.max(0, Number(debt.originalAmount) || 0).toFixed(2));
+    const totalPaidRaw = linkedReps.reduce((sum, r) => sum + Math.max(0, Number(r.amount) || 0), 0);
+    const totalPaid = Number(Math.min(originalAmount, totalPaidRaw).toFixed(2));
+    const remainingBalance = Number(Math.max(0, originalAmount - totalPaid).toFixed(2));
+    const progressPercentage =
+      originalAmount > 0 ? Math.min(100, Math.max(0, Math.round((totalPaid / originalAmount) * 100))) : 0;
+    const status = deriveDebtStatus(originalAmount, totalPaid);
+    const isOverdue =
+      !debt.isArchived &&
+      status !== 'Paid' &&
+      Boolean(debt.dueDate) &&
+      String(debt.dueDate) < referenceDateStr;
+
+    return {
+      debt: {
+        ...debt,
+        status
+      },
+      repayments: linkedReps,
+      originalAmount,
+      totalPaid,
+      remainingBalance,
+      progressPercentage,
+      status,
+      isOverdue
+    };
+  });
+}
+
+export function calculateDebtSummary(
+  debts: DebtRecord[],
+  repayments: DebtRepayment[]
+): DebtSummary {
+  const resolved = resolveDebtsWithRepayments(debts, repayments);
+
+  let totalToReceive = 0;
+  let totalCollected = 0;
+  let outstandingReceivables = 0;
+  let totalToPay = 0;
+  let totalPaidOut = 0;
+  let outstandingPayables = 0;
+  let activeReceivableCount = 0;
+  let activePayableCount = 0;
+  let archivedCount = 0;
+
+  for (const item of resolved) {
+    if (item.debt.isArchived) {
+      archivedCount += 1;
+      continue;
+    }
+
+    if (item.debt.direction === 'receive') {
+      activeReceivableCount += 1;
+      totalToReceive += item.originalAmount;
+      totalCollected += item.totalPaid;
+      outstandingReceivables += item.remainingBalance;
+    } else {
+      activePayableCount += 1;
+      totalToPay += item.originalAmount;
+      totalPaidOut += item.totalPaid;
+      outstandingPayables += item.remainingBalance;
+    }
+  }
+
+  return {
+    totalToReceive: Number(totalToReceive.toFixed(2)),
+    totalCollected: Number(totalCollected.toFixed(2)),
+    outstandingReceivables: Number(outstandingReceivables.toFixed(2)),
+    totalToPay: Number(totalToPay.toFixed(2)),
+    totalPaidOut: Number(totalPaidOut.toFixed(2)),
+    outstandingPayables: Number(outstandingPayables.toFixed(2)),
+    netDebtPosition: Number((outstandingReceivables - outstandingPayables).toFixed(2)),
+    activeReceivableCount,
+    activePayableCount,
+    archivedCount
+  };
+}
+
 

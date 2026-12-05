@@ -7,7 +7,8 @@ import {
   CalendarCheck,
   Banknote,
   PiggyBank,
-  Target
+  Target,
+  HandCoins
 } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
 import { generateXOSReportPDF, PDFExportOptions } from '../../services/pdfExport';
@@ -47,6 +48,7 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
   const [includeSalary, setIncludeSalary] = useState(true);
   const [includeSavings, setIncludeSavings] = useState(true);
   const [includeGoals, setIncludeGoals] = useState(true);
+  const [includeDebt, setIncludeDebt] = useState(true);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
@@ -115,7 +117,8 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
         includeAttendance,
         includeSalary,
         includeSavings,
-        includeGoals
+        includeGoals,
+        includeDebt
       };
 
       const pdfBlob = await generateXOSReportPDF(data, options);
@@ -158,6 +161,7 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
       .map(sg => sg.id)
   ).size;
   const totalGoals = resolveGoalsWithSavings(data.goals, data.savingsGoals).length;
+  const totalActiveDebts = data.debts.filter(d => !d.isArchived).length;
 
   return (
     <Modal
@@ -303,6 +307,13 @@ export const PDFExportModal: React.FC<PDFExportModalProps> = ({
                 icon: Target,
                 checked: includeGoals,
                 toggle: () => setIncludeGoals(!includeGoals)
+              },
+              {
+                label: 'Debt & Obligations',
+                count: `${totalActiveDebts} active`,
+                icon: HandCoins,
+                checked: includeDebt,
+                toggle: () => setIncludeDebt(!includeDebt)
               }
             ].map((mod, i) => {
               const Icon = mod.icon;

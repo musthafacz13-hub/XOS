@@ -934,7 +934,7 @@ export const SettingsView: React.FC = () => {
                   Export PDF Report
                 </h4>
                 <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
-                  Download a formatted multi-page PDF statement covering your income, expenses, attendance, savings, and goals.
+                  Download a formatted multi-page PDF statement covering your income, expenses, debt obligations, attendance, savings, and goals.
                 </p>
               </div>
               <button
@@ -956,7 +956,7 @@ export const SettingsView: React.FC = () => {
                   Reset All App Data
                 </h4>
                 <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
-                  Permanently deletes your signed-in OVELIS records (expenses, income, attendance, goals, savings, notes, and payouts) and restores clean settings. Your account, profile, and active sign-in session are preserved.
+                  Permanently deletes your signed-in OVELIS records (expenses, income, debts, attendance, goals, savings, notes, and payouts) and restores clean settings. Your account, profile, and active sign-in session are preserved.
                 </p>
               </div>
               <button
@@ -1070,7 +1070,7 @@ export const SettingsView: React.FC = () => {
       <ConfirmDialog
         isOpen={isResetModalOpen}
         title="Reset All App Data?"
-        message="This will permanently delete all your OVELIS application data (expenses, income, attendance, goals, savings, notes, and payouts) and restore clean settings. Your account, profile, and active sign-in session will remain preserved."
+        message="This will permanently delete all your OVELIS application data (expenses, income, debts, attendance, goals, savings, notes, and payouts) and restore clean settings. Your account, profile, and active sign-in session will remain preserved."
         confirmLabel="Reset All App Data"
         isDestructive={true}
         tone="danger"

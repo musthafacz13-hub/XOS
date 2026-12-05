@@ -18,6 +18,7 @@ export type XOSIconName =
   | 'savings'
   | 'reports'
   | 'notes'
+  | 'debt'
   | 'ai-agent'
   | 'settings'
   | 'money';
@@ -404,6 +405,47 @@ export const XOSModuleIcon: React.FC<XOSIconProps> = React.memo(({
             animate={reduced ? undefined : { pathLength: engaged ? 1 : 0.78 }}
             transition={transition}
           />
+        </svg>
+      );
+
+    case 'debt':
+      return (
+        <svg {...sharedSvgProps}>
+          <rect
+            x="2.75"
+            y="3.5"
+            width="14.5"
+            height="13"
+            rx="2.75"
+            stroke="currentColor"
+            strokeWidth={STROKE_WIDTH}
+            fill="currentColor"
+            fillOpacity={fillOpacity}
+          />
+          <motion.g
+            animate={reduced ? undefined : { x: engaged ? 0.9 : 0 }}
+            transition={transition}
+          >
+            <path
+              d="M6.25 8.25H13.75M13.75 8.25L12 6.5"
+              stroke="currentColor"
+              strokeWidth={STROKE_WIDTH}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </motion.g>
+          <motion.g
+            animate={reduced ? undefined : { x: engaged ? -0.9 : 0 }}
+            transition={transition}
+          >
+            <path
+              d="M13.75 11.75H6.25M6.25 11.75L8 13.5"
+              stroke="currentColor"
+              strokeWidth={STROKE_WIDTH}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </motion.g>
         </svg>
       );
 

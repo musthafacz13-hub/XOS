@@ -132,6 +132,7 @@ export interface Expense {
   recurringFrequency?: RecurrenceFrequency; // DB recurrence_frequency
   recurrenceEndDate?: string; // YYYY-MM-DD -> DB recurrence_end_date
   sourceNoteId?: string; // Linked public.notes.id when explicitly converted from Notes Planner
+  debtRepaymentId?: string; // Linked public.debt_repayments.id when created from a Debt repayment
   createdAt: string;
 }
 
@@ -146,6 +147,7 @@ export interface Income {
   time?: string; // HH:mm -> DB income_time
   notes?: string;
   salaryPayoutId?: string; // DB salary_payout_id
+  debtRepaymentId?: string; // Linked public.debt_repayments.id when created from a Debt collection
   createdAt: string;
 }
 
@@ -232,4 +234,5 @@ export interface DateRangeFilter {
 }
 
 export * from './notes';
+export * from './debt';
 

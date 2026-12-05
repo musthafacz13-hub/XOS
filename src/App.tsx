@@ -34,6 +34,9 @@ const ExpensesView = lazy(() =>
 const IncomeView = lazy(() =>
   import('./components/income/IncomeView').then(m => ({ default: m.IncomeView }))
 );
+const DebtView = lazy(() =>
+  import('./components/debt/DebtView').then(m => ({ default: m.DebtView }))
+);
 const WorkView = lazy(() =>
   import('./components/work/WorkView').then(m => ({ default: m.WorkView }))
 );
@@ -398,6 +401,7 @@ function XOSApplication() {
               {(activeTab === 'goals' || activeTab === 'savings') && <GoalsAndSavingsView />}
               {activeTab === 'expenses' && <ExpensesView />}
               {activeTab === 'income' && <IncomeView />}
+              {activeTab === 'debt' && <DebtView />}
               {activeTab === 'attendance' && <WorkView />}
               {activeTab === 'salary' && <SalaryView />}
               {activeTab === 'reports' && <ReportsView />}

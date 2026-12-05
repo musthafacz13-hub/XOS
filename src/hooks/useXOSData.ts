@@ -31,6 +31,15 @@ const REPOSITORY_ACTIONS = {
   getPayoutByPeriod: (periodMonth: string) => repository.getPayoutByPeriod(periodMonth),
   deleteSalaryPayout: (id: string) => repository.deleteSalaryPayout(id),
 
+  addDebt: (d: Parameters<typeof repository.addDebt>[0]) => repository.addDebt(d),
+  updateDebt: (id: string, u: Parameters<typeof repository.updateDebt>[1]) => repository.updateDebt(id, u),
+  archiveDebt: (id: string) => repository.archiveDebt(id),
+  unarchiveDebt: (id: string) => repository.unarchiveDebt(id),
+  deleteDebt: (id: string) => repository.deleteDebt(id),
+  recordDebtTransaction: (t: Parameters<typeof repository.recordDebtTransaction>[0]) =>
+    repository.recordDebtTransaction(t),
+  deleteDebtRepayment: (id: string) => repository.deleteDebtRepayment(id),
+
   clearAllData: () => repository.clearAllData(),
   resetUserData: () => repository.resetUserData(),
   fetchDashboardPeriodData: (
@@ -60,6 +69,8 @@ export function useXOSData() {
   const savingsGoals = repository.getSavingsGoals();
   const savingsTransactions = repository.getSavingsTransactions();
   const salaryPayouts = repository.getSalaryPayouts();
+  const debts = repository.getDebts();
+  const debtRepayments = repository.getDebtRepayments();
   const backendStatus = repository.getBackendStatus();
   const fetchErrors = repository.getFetchErrors();
   const hydrationState = repository.getHydrationState();
@@ -75,6 +86,8 @@ export function useXOSData() {
       savingsGoals,
       savingsTransactions,
       salaryPayouts,
+      debts,
+      debtRepayments,
       backendStatus,
       fetchErrors,
       hasHydrated: hydrationState.hasHydrated,
@@ -91,6 +104,8 @@ export function useXOSData() {
       savingsGoals,
       savingsTransactions,
       salaryPayouts,
+      debts,
+      debtRepayments,
       backendStatus,
       fetchErrors,
       hydrationState.hasHydrated,

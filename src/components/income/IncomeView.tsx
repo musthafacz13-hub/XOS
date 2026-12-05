@@ -309,6 +309,7 @@ export const IncomeView: React.FC = () => {
                       <span className="text-xs text-[#6e6e73] block truncate mt-0.5">
                         {inc.source}
                         {isSynced ? ' · Payout Synced' : ''}
+                        {inc.debtRepaymentId ? ' · Debt Collection' : ''}
                       </span>
                     </div>
                     <div className="text-right shrink-0">
@@ -374,6 +375,9 @@ export const IncomeView: React.FC = () => {
                           {inc.title}
                           {isSynced && (
                             <span className="ml-2 text-xs font-normal text-[#0071e3]">· Payout Synced</span>
+                          )}
+                          {inc.debtRepaymentId && (
+                            <span className="ml-2 text-xs font-normal text-[#0071e3]">· Debt Collection</span>
                           )}
                         </span>
                         {inc.notes && <span className="text-xs text-[#6e6e73] block mt-0.5">{inc.notes}</span>}
@@ -452,6 +456,12 @@ export const IncomeView: React.FC = () => {
         }
       >
         <form id={incomeFormId} onSubmit={handleSubmit} className="space-y-4">
+          {editingIncome?.debtRepaymentId && (
+            <div className="p-3 text-xs bg-[#e8f2ff] border border-[#0071e3]/20 text-[#004c99] rounded-xl leading-relaxed">
+              This income entry is linked to a Debt collection. Updating the amount or date automatically updates the Debt balance and status.
+            </div>
+          )}
+
           {formError && (
             <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
               {formError}
@@ -533,7 +543,11 @@ export const IncomeView: React.FC = () => {
       <ConfirmDialog
         isOpen={deleteTargetId !== null}
         title="Delete Income Record"
-        message="Are you sure you want to permanently delete this income entry from your records?"
+        message={
+          data.incomes.find(i => i.id === deleteTargetId)?.debtRepaymentId
+            ? 'Deleting this Debt-linked income will also remove the linked collection record and restore the Debt remaining balance. Continue?'
+            : 'Are you sure you want to permanently delete this income entry from your records?'
+        }
         confirmLabel="Delete Income"
         isLoading={isDeleting}
         error={deleteError}

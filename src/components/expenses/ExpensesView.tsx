@@ -345,6 +345,7 @@ export const ExpensesView: React.FC = () => {
                       <span className="text-xs text-[#6e6e73] block truncate mt-0.5">
                         {exp.category} · {exp.paymentMethod}
                         {exp.sourceNoteId ? ' · From Note' : ''}
+                        {exp.debtRepaymentId ? ' · Debt Repayment' : ''}
                       </span>
                     </div>
                     <div className="text-right shrink-0">
@@ -405,6 +406,9 @@ export const ExpensesView: React.FC = () => {
                           {exp.title}
                           {exp.sourceNoteId && (
                             <span className="ml-2 text-xs font-normal text-[#0071e3]">· From Note</span>
+                          )}
+                          {exp.debtRepaymentId && (
+                            <span className="ml-2 text-xs font-normal text-[#0071e3]">· Debt Repayment</span>
                           )}
                         </span>
                         {exp.notes && <span className="text-xs text-[#6e6e73] block mt-0.5">{exp.notes}</span>}
@@ -479,6 +483,12 @@ export const ExpensesView: React.FC = () => {
         }
       >
         <form id={expenseFormId} onSubmit={handleSubmit} className="space-y-4">
+          {editingExpense?.debtRepaymentId && (
+            <div className="p-3 text-xs bg-[#e8f2ff] border border-[#0071e3]/20 text-[#004c99] rounded-xl leading-relaxed">
+              This expense is linked to a Debt repayment. Updating the amount or date automatically updates the Debt balance and status.
+            </div>
+          )}
+
           {formError && (
             <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
               {formError}
@@ -614,7 +624,11 @@ export const ExpensesView: React.FC = () => {
       <ConfirmDialog
         isOpen={deleteTargetId !== null}
         title="Delete Expense Record"
-        message="Are you sure you want to permanently delete this expense from your records?"
+        message={
+          data.expenses.find(e => e.id === deleteTargetId)?.debtRepaymentId
+            ? 'Deleting this Debt-linked expense will also remove the linked repayment record and restore the Debt remaining balance. Continue?'
+            : 'Are you sure you want to permanently delete this expense from your records?'
+        }
         confirmLabel="Delete Expense"
         isLoading={isDeleting}
         error={deleteError}

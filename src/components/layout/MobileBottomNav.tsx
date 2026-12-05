@@ -34,7 +34,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
   const [isSignOutOpen, setIsSignOutOpen] = useState(false);
   const prefersReducedMotion = useReducedMotion();
 
-  const isMoneyActive = ['expenses', 'income'].includes(activeTab);
+  const isMoneyActive = ['expenses', 'income', 'debt'].includes(activeTab);
   const isWorkActive = ['attendance'].includes(activeTab);
   const isMoreActive = ['salary', 'savings', 'reports', 'notes', 'ai-agent', 'settings'].includes(activeTab);
 
@@ -97,7 +97,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
     iconName: XOSIconName;
   }> = [
     { tab: 'expenses', label: 'Expenses', subtitle: 'Daily spending & categories', iconName: 'expenses' },
-    { tab: 'income', label: 'Income', subtitle: 'Earnings & revenue inflows', iconName: 'income' }
+    { tab: 'income', label: 'Income', subtitle: 'Earnings & revenue inflows', iconName: 'income' },
+    { tab: 'debt', label: 'Debt', subtitle: 'Money to receive & money to pay', iconName: 'debt' }
   ];
 
   return (
@@ -318,9 +319,30 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
             },
             {
               key: 'money' as const,
-              label: activeTab === 'expenses' ? 'Expenses' : activeTab === 'income' ? 'Income' : 'Money',
-              ariaLabel: 'Money - Expenses and Income',
-              icon: <XOSModuleIcon name={activeTab === 'expenses' ? 'expenses' : activeTab === 'income' ? 'income' : 'money'} isActive={activeDockKey === 'money'} size={20} />,
+              label:
+                activeTab === 'expenses'
+                  ? 'Expenses'
+                  : activeTab === 'income'
+                    ? 'Income'
+                    : activeTab === 'debt'
+                      ? 'Debt'
+                      : 'Money',
+              ariaLabel: 'Money - Expenses, Income, and Debt',
+              icon: (
+                <XOSModuleIcon
+                  name={
+                    activeTab === 'expenses'
+                      ? 'expenses'
+                      : activeTab === 'income'
+                        ? 'income'
+                        : activeTab === 'debt'
+                          ? 'debt'
+                          : 'money'
+                  }
+                  isActive={activeDockKey === 'money'}
+                  size={20}
+                />
+              ),
               onClick: () => setIsMoneySheetOpen(true)
             },
             {

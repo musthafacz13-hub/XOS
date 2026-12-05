@@ -5,17 +5,20 @@ import { useXOSData } from '../../hooks/useXOSData';
 import { DateFilterPreset } from '../../types';
 import {
   calculateAttendanceStatsForRecords,
+  calculateDebtSummary,
   calculateFinancialTotals,
   calculatePeriodSalarySummary,
   filterRecordsByDateRange,
   isSalaryConfigured,
+  resolveDebtsWithRepayments,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
-import { formatCurrency, getMonthString } from '../../utils/formatters';
+import { formatCurrency, formatHumanDate, getMonthString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { XOSModuleIcon } from '../icons/XOSIcons';
 import {
   INPUT_CLASS,
+  MetricCard,
   PRIMARY_BUTTON_CLASS,
   PageHeader,
   SectionCard,
@@ -158,7 +161,24 @@ export const ReportsView: React.FC = () => {
     [attStats.fullDays, attStats.halfDays, attStats.absentDays, attStats.holidayDays, attStats.leaveDays]
   );
 
-  const hasData = data.incomes.length > 0 || data.expenses.length > 0 || data.attendance.length > 0;
+  const debtSummary = useMemo(
+    () => calculateDebtSummary(data.debts, data.debtRepayments),
+    [data.debts, data.debtRepayments]
+  );
+
+  const activeDebts = useMemo(
+    () =>
+      resolveDebtsWithRepayments(data.debts, data.debtRepayments).filter(
+        item => !item.debt.isArchived
+      ),
+    [data.debts, data.debtRepayments]
+  );
+
+  const hasData =
+    data.incomes.length > 0 ||
+    data.expenses.length > 0 ||
+    data.attendance.length > 0 ||
+    data.debts.length > 0;
   const salaryConfigured = isSalaryConfigured(data.settings.salaryConfig);
 
   const tooltipStyle = {
@@ -406,6 +426,91 @@ export const ReportsView: React.FC = () => {
               )}
             </SectionCard>
           </div>
+
+          {/* Debt & Obligations Summary */}
+          <SectionCard
+            title="Debt & Obligations Summary"
+            subtitle="Active receivables and payables (cash repayments & collections reflect inside Income/Expense cash flow above)"
+          >
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <MetricCard
+                  variant="subtle"
+                  label="Total Money to Receive"
+                  value={formatCurrency(debtSummary.totalToReceive, data.settings.currency)}
+                  sublabel={`Collected ${formatCurrency(debtSummary.totalCollected, data.settings.currency)}`}
+                  tone="positive"
+                />
+                <MetricCard
+                  variant="subtle"
+                  label="Outstanding Receivables"
+                  value={formatCurrency(debtSummary.outstandingReceivables, data.settings.currency)}
+                  sublabel={`${debtSummary.activeReceivableCount} active`}
+                  tone="accent"
+                />
+                <MetricCard
+                  variant="subtle"
+                  label="Total Money to Pay"
+                  value={formatCurrency(debtSummary.totalToPay, data.settings.currency)}
+                  sublabel={`Paid ${formatCurrency(debtSummary.totalPaidOut, data.settings.currency)}`}
+                />
+                <MetricCard
+                  variant="subtle"
+                  label="Outstanding Payables"
+                  value={formatCurrency(debtSummary.outstandingPayables, data.settings.currency)}
+                  sublabel={`${debtSummary.activePayableCount} active`}
+                  tone={debtSummary.outstandingPayables > 0 ? 'negative' : 'default'}
+                />
+              </div>
+
+              {activeDebts.length === 0 ? (
+                <p className="text-xs text-[#86868b]">
+                  No active debts recorded.
+                </p>
+              ) : (
+                <div className="overflow-x-auto border border-black/[0.06] rounded-xl bg-white">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-black/[0.06] text-[#6e6e73]">
+                        <th className="py-2.5 px-3 font-medium">Person</th>
+                        <th className="py-2.5 px-3 font-medium">Direction</th>
+                        <th className="py-2.5 px-3 font-medium">Date</th>
+                        <th className="py-2.5 px-3 font-medium text-right">Original</th>
+                        <th className="py-2.5 px-3 font-medium text-right">Paid / Recv</th>
+                        <th className="py-2.5 px-3 font-medium text-right">Remaining</th>
+                        <th className="py-2.5 px-3 font-medium text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-black/[0.05]">
+                      {activeDebts.slice(0, 8).map(item => (
+                        <tr key={item.debt.id} className="text-[#1d1d1f]">
+                          <td className="py-2.5 px-3 font-medium">{item.debt.personName}</td>
+                          <td className="py-2.5 px-3 text-[#6e6e73]">
+                            {item.debt.direction === 'receive' ? 'Money to Receive' : 'Money to Pay'}
+                          </td>
+                          <td className="py-2.5 px-3 text-[#6e6e73] whitespace-nowrap">
+                            {formatHumanDate(item.debt.date)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            {formatCurrency(item.originalAmount, data.settings.currency)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#6e6e73]">
+                            {formatCurrency(item.totalPaid, data.settings.currency)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
+                            {formatCurrency(item.remainingBalance, data.settings.currency)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-[#6e6e73] whitespace-nowrap">
+                            {item.status}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </SectionCard>
         </>
       )}
 

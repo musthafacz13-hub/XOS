@@ -14,9 +14,11 @@ import { DateRangeFilter } from '../../types';
 import {
   buildDashboardRecentActivity,
   calculateAttendanceStats,
+  calculateDebtSummary,
   calculateFinancialTotals,
   calculateMonthlySalarySummary,
   isSalaryConfigured,
+  resolveDebtsWithRepayments,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getMonthString } from '../../utils/formatters';
@@ -154,6 +156,58 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [data.goals, data.savingsGoals]
   );
 
+  const debtSummary = useMemo(
+    () => calculateDebtSummary(data.debts, data.debtRepayments),
+    [data.debts, data.debtRepayments]
+  );
+
+  const recentDebtActivity = useMemo(() => {
+    const resolvedDebts = resolveDebtsWithRepayments(data.debts, data.debtRepayments);
+    const debtById = new Map(resolvedDebts.map(item => [item.debt.id, item]));
+
+    const txEvents = data.debtRepayments
+      .map(rep => {
+        const parent = debtById.get(rep.debtId);
+        if (!parent || parent.debt.isArchived) return null;
+        return {
+          id: `tx:${rep.id}`,
+          title:
+            parent.debt.direction === 'receive'
+              ? `Collected from ${parent.debt.personName}`
+              : `Repaid ${parent.debt.personName}`,
+          subtitle: `${formatHumanDate(rep.date)} · Remaining ${formatCurrency(parent.remainingBalance, data.settings.currency)}`,
+          amount: rep.amount,
+          direction: parent.debt.direction,
+          sortDate: rep.date,
+          createdAt: rep.createdAt || ''
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+    const createdEvents = resolvedDebts
+      .filter(item => !item.debt.isArchived)
+      .map(item => ({
+        id: `debt:${item.debt.id}`,
+        title:
+          item.debt.direction === 'receive'
+            ? `${item.debt.personName} owes you`
+            : `You owe ${item.debt.personName}`,
+        subtitle: `${formatHumanDate(item.debt.date)} · ${item.status} · Remaining ${formatCurrency(item.remainingBalance, data.settings.currency)}`,
+        amount: item.originalAmount,
+        direction: item.debt.direction,
+        sortDate: item.debt.date,
+        createdAt: item.debt.createdAt || ''
+      }));
+
+    return [...txEvents, ...createdEvents]
+      .sort((a, b) => {
+        const d = (b.sortDate || '').localeCompare(a.sortDate || '');
+        if (d !== 0) return d;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      })
+      .slice(0, 4);
+  }, [data.debts, data.debtRepayments, data.settings.currency]);
+
   const recentActivity = useMemo(
     () =>
       buildDashboardRecentActivity({
@@ -161,9 +215,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         incomes: data.incomes,
         savingsTransactions: data.savingsTransactions,
         savingsGoals: data.savingsGoals,
-        goals: data.goals
+        goals: data.goals,
+        debts: data.debts
       }),
-    [data.expenses, data.incomes, data.savingsTransactions, data.savingsGoals, data.goals]
+    [data.expenses, data.incomes, data.savingsTransactions, data.savingsGoals, data.goals, data.debts]
   );
 
   const displayName = data.settings.profile.name.trim();
@@ -420,6 +475,100 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </SectionCard>
 
+      {/* Debt & Obligations Summary */}
+      <SectionCard
+        title="Debt & Obligations"
+        subtitle="Money to receive and money to pay tracked separately from cash totals"
+        action={
+          <button
+            onClick={() => onNavigateTab('debt')}
+            type="button"
+            className="text-xs font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer"
+          >
+            Manage Debt →
+          </button>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <MetricCard
+              variant="subtle"
+              label="Total Money to Receive"
+              value={formatCurrency(debtSummary.totalToReceive, data.settings.currency)}
+              sublabel={`Collected ${formatCurrency(debtSummary.totalCollected, data.settings.currency)}`}
+              tone="positive"
+            />
+            <MetricCard
+              variant="subtle"
+              label="Outstanding Receivables"
+              value={formatCurrency(debtSummary.outstandingReceivables, data.settings.currency)}
+              sublabel={`${debtSummary.activeReceivableCount} active ${debtSummary.activeReceivableCount === 1 ? 'record' : 'records'}`}
+              tone="accent"
+            />
+            <MetricCard
+              variant="subtle"
+              label="Total Money to Pay"
+              value={formatCurrency(debtSummary.totalToPay, data.settings.currency)}
+              sublabel={`Paid ${formatCurrency(debtSummary.totalPaidOut, data.settings.currency)}`}
+            />
+            <MetricCard
+              variant="subtle"
+              label="Outstanding Payables"
+              value={formatCurrency(debtSummary.outstandingPayables, data.settings.currency)}
+              sublabel={`${debtSummary.activePayableCount} active ${debtSummary.activePayableCount === 1 ? 'record' : 'records'}`}
+              tone={debtSummary.outstandingPayables > 0 ? 'negative' : 'default'}
+            />
+          </div>
+
+          {recentDebtActivity.length > 0 ? (
+            <div className="rounded-xl border border-black/[0.06] bg-white px-4 divide-y divide-black/[0.06]">
+              {recentDebtActivity.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigateTab('debt')}
+                  className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:opacity-80 transition-opacity cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {item.direction === 'receive' ? (
+                      <ArrowDownLeft className="w-4 h-4 text-[#1f7a4c] shrink-0" />
+                    ) : (
+                      <ArrowUpRight className="w-4 h-4 text-[#b45309] shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <span className="text-[13px] font-medium text-[#1d1d1f] block truncate">
+                        {item.title}
+                      </span>
+                      <span className="text-[11px] text-[#6e6e73] block truncate">
+                        {item.subtitle}
+                      </span>
+                    </div>
+                  </div>
+                  <span
+                    className={`font-mono font-semibold text-[13px] tabular-nums shrink-0 ${
+                      item.direction === 'receive' ? 'text-[#1f7a4c]' : 'text-[#1d1d1f]'
+                    }`}
+                  >
+                    {formatCurrency(item.amount, data.settings.currency)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#86868b]">
+              <span>No active receivables or payables tracked yet.</span>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('debt')}
+                className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer"
+              >
+                Open Debt Module →
+              </button>
+            </div>
+          )}
+        </div>
+      </SectionCard>
+
       {/* Goals & Recent Activity Two-Column Split */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <SectionCard
@@ -524,13 +673,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className="divide-y divide-black/[0.06] -my-2">
               {recentActivity.map((act) => {
-                const isPositive = act.type === 'income' || act.type === 'savings_deposit';
+                const isPositive =
+                  act.type === 'income' ||
+                  act.type === 'savings_deposit' ||
+                  act.type === 'debt_receive';
                 const toneClass =
-                  act.type === 'income'
+                  act.type === 'income' || act.type === 'debt_receive'
                     ? 'text-[#1f7a4c]'
                     : act.type === 'savings_deposit'
                       ? 'text-[#0071e3]'
-                      : act.type === 'savings_withdrawal'
+                      : act.type === 'savings_withdrawal' || act.type === 'debt_pay'
                         ? 'text-[#a16207]'
                         : 'text-[#1d1d1f]';
 
@@ -539,10 +691,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div className="flex items-center gap-3 min-w-0">
                       {act.type === 'income' ? (
                         <TrendingUp className="w-4 h-4 text-[#1f7a4c] shrink-0" />
-                      ) : act.type === 'savings_deposit' ? (
-                        <ArrowUpRight className="w-4 h-4 text-[#0071e3] shrink-0" />
-                      ) : act.type === 'savings_withdrawal' ? (
-                        <ArrowDownLeft className="w-4 h-4 text-[#a16207] shrink-0" />
+                      ) : act.type === 'savings_deposit' || act.type === 'debt_pay' ? (
+                        <ArrowUpRight className={`w-4 h-4 shrink-0 ${act.type === 'debt_pay' ? 'text-[#a16207]' : 'text-[#0071e3]'}`} />
+                      ) : act.type === 'savings_withdrawal' || act.type === 'debt_receive' ? (
+                        <ArrowDownLeft className={`w-4 h-4 shrink-0 ${act.type === 'debt_receive' ? 'text-[#1f7a4c]' : 'text-[#a16207]'}`} />
                       ) : (
                         <TrendingDown className="w-4 h-4 text-[#86868b] shrink-0" />
                       )}

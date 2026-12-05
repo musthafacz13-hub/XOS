@@ -9,15 +9,19 @@ import {
   SavingsGoal,
   SavingsTransaction,
   Goal,
+  DebtRecord,
+  DebtRepayment,
   DateFilterPreset,
   CurrencyCode
 } from '../types';
 import { formatCurrency, formatDate, getTodayString } from '../utils/formatters';
 import {
+  calculateDebtSummary,
   calculatePeriodSalarySummary,
   isSalaryConfigured,
   resolveAttendanceDayType,
   resolveAttendanceRecordSalary,
+  resolveDebtsWithRepayments,
   resolveGoalsWithSavings
 } from '../utils/calculations';
 
@@ -30,6 +34,7 @@ export interface PDFExportOptions {
   includeSalary?: boolean;
   includeSavings?: boolean;
   includeGoals?: boolean;
+  includeDebt?: boolean;
 }
 
 export interface PDFExportData {
@@ -41,6 +46,8 @@ export interface PDFExportData {
   savingsGoals: SavingsGoal[];
   savingsTransactions: SavingsTransaction[];
   goals: Goal[];
+  debts?: DebtRecord[];
+  debtRepayments?: DebtRepayment[];
 }
 
 // Color tokens: pure white surface, crisp black ink, subtle grey secondary text & hairlines
@@ -108,6 +115,9 @@ export async function generateXOSReportPDF(
     includeSavings = true,
     includeGoals = true
   } = options;
+  const debtsList = Array.isArray(data.debts) ? data.debts : [];
+  const debtRepaymentsList = Array.isArray(data.debtRepayments) ? data.debtRepayments : [];
+  const includeDebt = options.includeDebt ?? debtsList.length > 0;
 
   const JsPDFClass = (jsPDF as any).default || jsPDF;
   const doc = new JsPDFClass({
@@ -667,6 +677,60 @@ export async function generateXOSReportPDF(
         4: { cellWidth: 18, halign: 'right' },
         5: { cellWidth: 22, halign: 'left' },
         6: { cellWidth: 26, halign: 'right' }
+      }
+    });
+  }
+
+  // ==========================================
+  // SECTION 8: DEBT & OBLIGATIONS
+  // ==========================================
+  if (includeDebt) {
+    renderedAnySection = true;
+    const filteredDebts = filterByDate
+      ? debtsList.filter(d => isDateInRange(d.date, startDate, endDate))
+      : debtsList;
+    const activeResolvedDebts = resolveDebtsWithRepayments(filteredDebts, debtRepaymentsList).filter(
+      item => !item.debt.isArchived
+    );
+    const debtSummary = calculateDebtSummary(filteredDebts, debtRepaymentsList);
+
+    const debtSubtitle = `To Receive: ${formatPdfCurrency(debtSummary.totalToReceive, currencyCode)} (Outstanding ${formatPdfCurrency(debtSummary.outstandingReceivables, currencyCode)})  |  To Pay: ${formatPdfCurrency(debtSummary.totalToPay, currencyCode)} (Outstanding ${formatPdfCurrency(debtSummary.outstandingPayables, currencyCode)})`;
+
+    drawSectionHeader(
+      'Debt & Obligations',
+      `${activeResolvedDebts.length} active`,
+      debtSubtitle
+    );
+
+    const debtRows: any[][] =
+      activeResolvedDebts.length > 0
+        ? activeResolvedDebts.map(item => [
+            sanitizePdfText(item.debt.personName),
+            item.debt.direction === 'receive' ? 'Receive' : 'Pay',
+            sanitizePdfText(formatDate(item.debt.date, dateFormat)),
+            formatPdfCurrency(item.originalAmount, currencyCode),
+            formatPdfCurrency(item.totalPaid, currencyCode),
+            formatPdfCurrency(item.remainingBalance, currencyCode),
+            sanitizePdfText(item.status)
+          ])
+        : [[{
+            content: 'No active debt obligations recorded for this period.',
+            colSpan: 7,
+            styles: { textColor: COLOR_SECONDARY, fontStyle: 'italic' }
+          }]];
+
+    renderStatementTable({
+      head: ['Person', 'Direction', 'Date', 'Original', 'Paid / Recv', 'Remaining', 'Status'],
+      body: debtRows,
+      fontSize: 7.5,
+      columnStyles: {
+        0: { cellWidth: 38, halign: 'left' },
+        1: { cellWidth: 20, halign: 'left' },
+        2: { cellWidth: 22, halign: 'left' },
+        3: { cellWidth: 24, halign: 'right' },
+        4: { cellWidth: 24, halign: 'right' },
+        5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+        6: { cellWidth: 24, halign: 'left' }
       }
     });
   }
