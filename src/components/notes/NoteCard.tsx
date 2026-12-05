@@ -1,95 +1,66 @@
 import React from 'react';
-import { CurrencyCode } from '../../types';
-import { getNoteStatusLabel, getNoteTypeLabel, Note } from '../../types/notes';
+import { Note } from '../../types/notes';
 import { formatHumanDate } from '../../utils/formatters';
-import {
-  formatNoteBudget,
-  formatNotePlannedPeriod,
-  formatNoteTimestamp
-} from '../../utils/noteValidation';
+import { formatNoteTimestamp } from '../../utils/noteValidation';
+import { extractPlainTextFromMarkdown } from '../../utils/memoMarkdown';
 
 interface NoteCardProps {
   note: Note;
-  currency?: CurrencyCode;
   isSelected: boolean;
   onSelect: (note: Note) => void;
 }
 
 export const NoteCard: React.FC<NoteCardProps> = React.memo(({
   note,
-  currency = 'INR',
   isSelected,
   onSelect
 }) => {
-  const budgetText = formatNoteBudget(note.estimatedAmount, currency);
   const updatedText = formatNoteTimestamp(note.updatedAt);
-  const plannedPeriodText = formatNotePlannedPeriod(note);
-  const labelText = note.category || getNoteTypeLabel(note.noteType);
-  const statusColorClass =
-    note.status === 'completed'
-      ? 'text-[#1f7a4c] font-semibold'
-      : note.status === 'archived'
-        ? 'text-[#86868b] font-medium'
-        : 'text-[#0071e3] font-semibold';
+  const plainPreview = extractPlainTextFromMarkdown(note.content);
 
   return (
     <button
       type="button"
       onClick={() => onSelect(note)}
       aria-pressed={isSelected}
-      className={`w-full text-left p-4 rounded-2xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${
+      className={`w-full text-left px-3.5 py-3 rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${
         isSelected
-          ? 'bg-[#e8f2ff]/45 border-[#0071e3]/35'
-          : 'bg-white border-black/[0.08] hover:border-black/[0.16] hover:bg-[#fbfbfd]'
+          ? 'bg-[#e8f2ff]/60 border-[#0071e3]/35'
+          : 'bg-white border-black/[0.08] hover:border-black/[0.15] hover:bg-[#fbfbfd]'
       }`}
     >
-      <div className="flex items-baseline justify-between gap-3">
-        <h3 className="text-sm font-semibold text-[#1d1d1f] tracking-[-0.01em] truncate">
-          {note.title}
+      <div className="flex items-baseline justify-between gap-2.5">
+        <h3 className="text-[14px] font-semibold text-[#1d1d1f] tracking-[-0.01em] truncate">
+          {note.title || 'Untitled Memo'}
         </h3>
-        <span className="text-xs font-medium text-[#6e6e73] whitespace-nowrap shrink-0 tabular-nums">
+        <span className="text-[11px] font-medium text-[#86868b] whitespace-nowrap shrink-0 tabular-nums">
           {updatedText}
         </span>
       </div>
 
-      {note.content.trim() ? (
-        <p className="mt-1.5 text-xs text-[#6e6e73] leading-relaxed line-clamp-2 whitespace-pre-line">
-          {note.content}
+      {plainPreview ? (
+        <p className="mt-1 text-xs text-[#6e6e73] leading-relaxed line-clamp-2 break-words">
+          {plainPreview}
         </p>
       ) : (
-        <p className="mt-1.5 text-xs text-[#86868b] italic">
-          No extra checklist or description
+        <p className="mt-1 text-xs text-[#86868b] italic">
+          Empty document
         </p>
       )}
 
-      <div className="mt-3 pt-2.5 border-t border-black/[0.06] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#6e6e73]">
-        <span className={statusColorClass}>{getNoteStatusLabel(note.status)}</span>
-        <span aria-hidden="true">·</span>
-        <span className="font-medium text-[#1d1d1f]">{labelText}</span>
-        <span aria-hidden="true">·</span>
-        <span className="tabular-nums">
-          Budget:{' '}
-          <span
-            className={
-              note.estimatedAmount !== null
-                ? 'font-semibold text-[#1d1d1f]'
-                : 'text-[#6e6e73]'
-            }
-          >
-            {budgetText}
-          </span>
-        </span>
-        <span aria-hidden="true">·</span>
-        <span className="tabular-nums">
-          {note.targetDate ? `Target: ${formatHumanDate(note.targetDate)}` : `Plan: ${plannedPeriodText}`}
-        </span>
-        {note.linkedExpenseId && (
-          <>
+      {(note.targetDate || note.status === 'archived') && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-2 text-[11px] text-[#86868b] tabular-nums">
+          {note.targetDate && (
+            <span>{formatHumanDate(note.targetDate)}</span>
+          )}
+          {note.targetDate && note.status === 'archived' && (
             <span aria-hidden="true">·</span>
-            <span className="font-medium text-[#0071e3]">Added to Expenses</span>
-          </>
-        )}
-      </div>
+          )}
+          {note.status === 'archived' && (
+            <span>Archived</span>
+          )}
+        </div>
+      )}
     </button>
   );
 });

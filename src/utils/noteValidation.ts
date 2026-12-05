@@ -550,3 +550,65 @@ export function calculateNotesPlannerSummary(notes: Note[]): NotesPlannerSummary
     decidedAmountCount
   };
 }
+
+export function buildMemoCreatePayload(fields: {
+  title: string;
+  content: string;
+  targetDate: string | null;
+}): NoteFormInput {
+  const trimmedTitle = fields.title.trim() || 'Untitled Memo';
+  return {
+    title: trimmedTitle.slice(0, MAX_NOTE_TITLE_LENGTH),
+    content: fields.content,
+    noteType: 'general',
+    category: null,
+    estimatedAmountInput: null,
+    targetDateInput: fields.targetDate || '',
+    plannedYearInput: null,
+    plannedMonthInput: null,
+    status: 'pending',
+    additionalDetailsInput: null
+  };
+}
+
+export function buildMemoUpdatePayload(
+  fields: {
+    title: string;
+    content: string;
+    targetDate: string | null;
+  },
+  existingNote: Note
+): NoteFormInput {
+  const trimmedTitle = fields.title.trim() || existingNote.title || 'Untitled Memo';
+  return {
+    title: trimmedTitle.slice(0, MAX_NOTE_TITLE_LENGTH),
+    content: fields.content,
+    noteType: existingNote.noteType,
+    category: existingNote.category,
+    estimatedAmountInput: existingNote.estimatedAmount,
+    targetDateInput: fields.targetDate || '',
+    plannedYearInput: existingNote.plannedYear,
+    plannedMonthInput: existingNote.plannedMonth,
+    status: existingNote.status,
+    additionalDetailsInput: existingNote.additionalDetails
+  };
+}
+
+export function buildMemoDuplicatePayload(sourceNote: Pick<Note, 'title' | 'content' | 'targetDate'>): NoteFormInput {
+  const baseTitle = (sourceNote.title || 'Untitled Memo').trim() || 'Untitled Memo';
+  const suffix = ' (Copy)';
+  const truncatedBase = baseTitle.slice(0, MAX_NOTE_TITLE_LENGTH - suffix.length).trimEnd();
+  return {
+    title: `${truncatedBase}${suffix}`,
+    content: sourceNote.content || '',
+    noteType: 'general',
+    category: null,
+    estimatedAmountInput: null,
+    targetDateInput: sourceNote.targetDate || '',
+    plannedYearInput: null,
+    plannedMonthInput: null,
+    status: 'pending',
+    additionalDetailsInput: null
+  };
+}
+

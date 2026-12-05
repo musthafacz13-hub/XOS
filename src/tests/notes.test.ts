@@ -20,6 +20,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { configureNotesClientForTests, notesService } from '../services/notesService';
 import {
+  buildMemoCreatePayload,
+  buildMemoDuplicatePayload,
+  buildMemoUpdatePayload,
   calculateNotesPlannerSummary,
   filterAndSortNotes,
   formatNoteBudget,
@@ -28,6 +31,13 @@ import {
   parseOptionalTargetDate,
   validateNoteInput
 } from '../utils/noteValidation';
+import {
+  countMemoWords,
+  extractPlainTextFromMarkdown,
+  parseInlineMarkdown,
+  parseMemoMarkdown
+} from '../utils/memoMarkdown';
+import { buildMemoPdfDocument, buildMemoPdfFilename } from '../services/memoPdfExport';
 import {
   mapPlannerCategoryToExpenseCategory,
   NOTE_CATEGORY_OPTIONS,
@@ -882,7 +892,9 @@ async function runNotesTests() {
   const nonLedgerNotesFiles = [
     'src/types/notes.ts',
     'src/utils/noteValidation.ts',
+    'src/utils/memoMarkdown.ts',
     'src/services/notesService.ts',
+    'src/services/memoPdfExport.ts',
     'src/components/notes/NotesEmptyState.tsx',
     'src/components/notes/DeleteNoteDialog.tsx',
     'src/components/notes/NoteCard.tsx',
@@ -896,6 +908,7 @@ async function runNotesTests() {
     assert(!/\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b/.test(src), `Zero browser storage in ${rel}`);
     assert(!/service_role|SUPABASE_SERVICE_ROLE/i.test(src), `Zero service_role in ${rel}`);
     assert(!src.includes('dangerouslySetInnerHTML'), `Zero dangerouslySetInnerHTML in ${rel}`);
+    assert(!/\binnerHTML\s*=/.test(src), `Zero innerHTML assignment in ${rel}`);
     assert(
       !/\b(addExpense|addIncome|addSavingsTransaction|createGoal|from\(['"](expenses|income|savings|goals|debts)['"]\))\b/.test(src),
       `Notes file ${rel} never creates automatic financial transactions`
@@ -906,49 +919,229 @@ async function runNotesTests() {
   assert(
     !/\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b/.test(convertModalSrc) &&
       !/service_role|SUPABASE_SERVICE_ROLE/i.test(convertModalSrc) &&
-      !convertModalSrc.includes('dangerouslySetInnerHTML') &&
-      convertModalSrc.includes('repository.addExpense') &&
-      convertModalSrc.includes('sourceNoteId: note.id') &&
-      convertModalSrc.includes('markNoteConvertedToExpense') &&
-      convertModalSrc.includes('alreadyConvertedExpense') &&
-      convertModalSrc.includes('Keep Note as Completed') &&
-      convertModalSrc.includes('Archive Note') &&
-      convertModalSrc.includes('Delete Note'),
-    'NoteToExpenseModal safely performs explicit conversion with duplicate blocking and Keep/Archive/Delete choice'
+      !convertModalSrc.includes('dangerouslySetInnerHTML'),
+    'Legacy NoteToExpenseModal remains free of storage leaks, service_role, or raw HTML injection'
   );
 
-  // Verify navigation wiring & mobile responsiveness
+  // Verify navigation wiring, responsive layout, clean Memo & A4 UI (zero financial clutter)
   const sidebarSrc = fs.readFileSync(path.join(rootDir, 'src/components/layout/Sidebar.tsx'), 'utf8');
-  assert(sidebarSrc.includes("| 'notes'") && sidebarSrc.includes("id: 'notes', label: 'Notes'"), 'Sidebar includes Notes tab');
+  assert(
+    sidebarSrc.includes("| 'notes'") && sidebarSrc.includes("id: 'notes', label: 'Notes'") && sidebarSrc.includes('print:hidden'),
+    'Sidebar includes Notes tab and excludes navigation from A4 print output'
+  );
 
   const mobileNavSrc = fs.readFileSync(path.join(rootDir, 'src/components/layout/MobileBottomNav.tsx'), 'utf8');
   assert(
     mobileNavSrc.includes("'notes'") &&
+      mobileNavSrc.includes('print:hidden') &&
       (mobileNavSrc.includes("handleSelectTab('notes')") ||
         (mobileNavSrc.includes("tab: 'notes'") && mobileNavSrc.includes('handleSelectTab(tab)'))),
-    'MobileBottomNav includes Notes navigation'
+    'MobileBottomNav includes Notes navigation and print:hidden'
   );
 
+  const headerSrc = fs.readFileSync(path.join(rootDir, 'src/components/layout/Header.tsx'), 'utf8');
+  assert(headerSrc.includes('print:hidden'), 'Header hides cleanly when printing A4 memos');
+
   const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
-  assert(appSrc.includes("activeTab === 'notes'") && appSrc.includes('<NotesView'), 'App.tsx routes to NotesView');
+  assert(
+    appSrc.includes("activeTab === 'notes'") && appSrc.includes('<NotesView') && appSrc.includes('print:overflow-visible'),
+    'App.tsx routes to NotesView and supports multi-page print overflow'
+  );
 
   const notesViewSrc = fs.readFileSync(path.join(rootDir, 'src/components/notes/NotesView.tsx'), 'utf8');
   assert(
-    notesViewSrc.includes('Financial Planner') && notesViewSrc.includes('mobileReaderOpen') && notesViewSrc.includes('text-base md:text-sm'),
-    'NotesView provides responsive mobile reader drill-down and non-zooming mobile inputs'
+    notesViewSrc.includes('New Memo') &&
+      notesViewSrc.includes('AUTO_SAVE_DELAY_MS') &&
+      notesViewSrc.includes('flushSaveNow') &&
+      notesViewSrc.includes('exportMemoToPDF') &&
+      notesViewSrc.includes('window.print()') &&
+      notesViewSrc.includes('Search memos by title or content') &&
+      notesViewSrc.includes('DeleteNoteDialog') &&
+      notesViewSrc.includes('mobileReaderOpen') &&
+      notesViewSrc.includes('text-base md:text-sm') &&
+      !notesViewSrc.includes('NoteToExpenseModal') &&
+      !notesViewSrc.includes('Estimated budget') &&
+      !notesViewSrc.includes('Planned Total'),
+    'NotesView provides Apple Notes + A4 Memo workflow with auto-save, PDF/Print export, mobile drill-down, and zero financial UI'
   );
 
   const noteEditorSrc = fs.readFileSync(path.join(rootDir, 'src/components/notes/NoteEditor.tsx'), 'utf8');
   assert(
-    noteEditorSrc.includes('min-h-[44px]') &&
+    noteEditorSrc.includes('max-w-[210mm]') &&
+      noteEditorSrc.includes('min-h-[297mm]') &&
+      noteEditorSrc.includes('Heading1') &&
+      noteEditorSrc.includes('Heading2') &&
+      noteEditorSrc.includes('Bold') &&
+      noteEditorSrc.includes('Italic') &&
+      noteEditorSrc.includes('ListOrdered') &&
+      noteEditorSrc.includes('Undo2') &&
+      noteEditorSrc.includes('Redo2') &&
+      noteEditorSrc.includes('xos-memo-print-sheet') &&
       noteEditorSrc.includes('text-base md:text-sm') &&
-      noteEditorSrc.includes('isSubmittingRef'),
-    'NoteEditor enforces >=44px mobile touch targets, iOS zoom safety, and double-submit guard'
+      !noteEditorSrc.includes('Estimated budget') &&
+      !noteEditorSrc.includes('Add to Expenses'),
+    'NoteEditor provides centered 210mm x 297mm A4 paper surface, practical formatting toolbar, print layout, and zero financial UI'
   );
 
-  assert(NOTE_TYPE_OPTIONS.length === 6, 'Supports all 6 required NoteType options');
+  const noteCardSrc = fs.readFileSync(path.join(rootDir, 'src/components/notes/NoteCard.tsx'), 'utf8');
+  assert(
+    noteCardSrc.includes('extractPlainTextFromMarkdown') &&
+      !noteCardSrc.includes('Estimated budget') &&
+      !noteCardSrc.includes('currency'),
+    'NoteCard renders clean Apple Notes-style preview without financial badges or currency clutter'
+  );
 
-  console.log('ALL OVELIS NOTES & FINANCIAL PLANNER TESTS PASSED SUCCESSFULLY!');
+  const indexCssSrc = fs.readFileSync(path.join(rootDir, 'src/index.css'), 'utf8');
+  assert(
+    indexCssSrc.includes('@media print') &&
+      indexCssSrc.includes('size: A4 portrait') &&
+      indexCssSrc.includes('.xos-memo-editor') &&
+      indexCssSrc.includes('.xos-memo-print-body'),
+    'Global CSS defines clean A4 @media print rules and memo typography classes'
+  );
+
+  assert(NOTE_TYPE_OPTIONS.length === 6, 'Supports all 6 legacy NoteType options invisibly');
+
+  // =========================================================================
+  // TEST 14: Memo Markdown Parser, Payload Preservation & Multi-Page A4 PDF
+  // =========================================================================
+  console.log('Test 14: Memo Markdown parsing, legacy-field preservation & multi-page A4 PDF export...');
+
+  const sampleMarkdown = [
+    '# Quarterly Architecture Review',
+    '',
+    '## Executive Summary',
+    '',
+    'This memo outlines **key engineering milestones** and *critical deliverables* for Q4.',
+    '',
+    '- Audit RLS policies across tables',
+    '- Verify ***zero-regression*** migrations',
+    '',
+    '1. Review backup snapshots',
+    '2. Export executive sign-off PDF',
+    '',
+    '<script>alert("xss")</script> stays literal text.'
+  ].join('\n');
+
+  const parsedBlocks = parseMemoMarkdown(sampleMarkdown);
+  assert(parsedBlocks.length === 6, `Parsed 6 Markdown blocks cleanly (got ${parsedBlocks.length})`);
+  assert(parsedBlocks[0].type === 'h1' && parsedBlocks[1].type === 'h2', 'Parsed H1 and H2 blocks');
+  assert(parsedBlocks[2].type === 'p', 'Parsed paragraph block');
+  assert(parsedBlocks[3].type === 'ul' && parsedBlocks[3].items.length === 2, 'Parsed bullet list with 2 items');
+  assert(parsedBlocks[4].type === 'ol' && parsedBlocks[4].items.length === 2, 'Parsed numbered list with 2 items');
+
+  const inlineRuns = parseInlineMarkdown('Normal **bold** and *italic* and ***both*** text');
+  assert(
+    inlineRuns.some(r => r.text === 'bold' && r.bold && !r.italic) &&
+      inlineRuns.some(r => r.text === 'italic' && !r.bold && r.italic) &&
+      inlineRuns.some(r => r.text === 'both' && r.bold && r.italic),
+    'Inline Markdown parser preserves bold, italic, and bold+italic runs'
+  );
+
+  const plainExcerpt = extractPlainTextFromMarkdown(sampleMarkdown);
+  assert(
+    plainExcerpt.includes('Quarterly Architecture Review') &&
+      plainExcerpt.includes('key engineering milestones') &&
+      !plainExcerpt.includes('**') &&
+      !plainExcerpt.includes('## '),
+    'Plain text excerpt strips Markdown syntax cleanly'
+  );
+  assert(countMemoWords('# Title\n\nOne two **three** four') === 5, 'Memo word count counts readable words');
+
+  // Verify buildMemoCreatePayload / buildMemoUpdatePayload / buildMemoDuplicatePayload
+  const newMemoPayload = buildMemoCreatePayload({
+    title: '  Weekly Operations Memo  ',
+    content: '# Agenda\n\n- Sync deliverables',
+    targetDate: '2026-12-15'
+  });
+  assert(
+    newMemoPayload.title === 'Weekly Operations Memo' &&
+      newMemoPayload.noteType === 'general' &&
+      newMemoPayload.targetDateInput === '2026-12-15' &&
+      newMemoPayload.estimatedAmountInput === null &&
+      newMemoPayload.status === 'pending',
+    'buildMemoCreatePayload produces clean non-financial memo defaults'
+  );
+
+  const legacyFinancialNote: Note = {
+    id: 'legacy-note-1',
+    userId: 'user-1',
+    title: 'Old Planner Note',
+    content: 'Initial body',
+    noteType: 'purchase_plan',
+    category: 'Bills',
+    estimatedAmount: 4500,
+    targetDate: '2026-12-20',
+    plannedYear: 2026,
+    plannedMonth: 12,
+    status: 'pending',
+    linkedExpenseId: null,
+    convertedAt: null,
+    migratedFromDebtId: null,
+    additionalDetails: 'Preserve invisible details',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z'
+  };
+
+  const preservedUpdatePayload = buildMemoUpdatePayload(
+    {
+      title: 'Edited Memo Title',
+      content: 'Updated memo paragraph',
+      targetDate: null
+    },
+    legacyFinancialNote
+  );
+  assert(
+    preservedUpdatePayload.title === 'Edited Memo Title' &&
+      preservedUpdatePayload.content === 'Updated memo paragraph' &&
+      preservedUpdatePayload.targetDateInput === '' &&
+      preservedUpdatePayload.noteType === 'purchase_plan' &&
+      preservedUpdatePayload.category === 'Bills' &&
+      preservedUpdatePayload.estimatedAmountInput === 4500 &&
+      preservedUpdatePayload.plannedYearInput === 2026 &&
+      preservedUpdatePayload.plannedMonthInput === 12 &&
+      preservedUpdatePayload.additionalDetailsInput === 'Preserve invisible details' &&
+      preservedUpdatePayload.status === 'pending',
+    'buildMemoUpdatePayload updates memo text/date while preserving all existing DB columns invisibly'
+  );
+
+  const duplicatePayload = buildMemoDuplicatePayload({
+    title: 'Edited Memo Title',
+    content: 'Updated memo paragraph',
+    targetDate: '2026-12-22'
+  });
+  assert(
+    duplicatePayload.title === 'Edited Memo Title (Copy)' &&
+      duplicatePayload.noteType === 'general' &&
+      duplicatePayload.estimatedAmountInput === null &&
+      duplicatePayload.targetDateInput === '2026-12-22' &&
+      duplicatePayload.status === 'pending',
+    'buildMemoDuplicatePayload duplicates clean memo copy without cloning legacy financial amounts'
+  );
+
+  // Multi-page A4 PDF generation check (real jsPDF output)
+  const pdfFilename = buildMemoPdfFilename('Q4 Executive Memo: Engineering & Ops!');
+  assert(pdfFilename.endsWith('.pdf') && !/[:!]/.test(pdfFilename), `Sanitized PDF filename: ${pdfFilename}`);
+
+  const longParagraphs = Array.from({ length: 42 }, (_, idx) =>
+    `Paragraph ${idx + 1}: **OVELIS A4 Document Export** validates natural vertical flow across multiple A4 sheets without fixed-height truncation or overlapping lines in the *production PDF renderer*.`
+  ).join('\n\n');
+
+  const multiPagePdf = buildMemoPdfDocument({
+    title: 'Multi-Page Executive Memo Verification',
+    content: `# Executive Overview\n\n${longParagraphs}`,
+    targetDate: '2026-12-05'
+  });
+  const pageCount = multiPagePdf.getNumberOfPages();
+  const pageWidth = Math.round(multiPagePdf.internal.pageSize.getWidth());
+  const pageHeight = Math.round(multiPagePdf.internal.pageSize.getHeight());
+  const pdfBytes = multiPagePdf.output('arraybuffer');
+  assert(
+    pageWidth === 210 && pageHeight === 297 && pageCount >= 2 && pdfBytes.byteLength > 2000,
+    `Multi-page A4 PDF generated (${pageWidth}mm x ${pageHeight}mm, ${pageCount} pages, ${pdfBytes.byteLength} bytes)`
+  );
+
+  console.log('ALL OVELIS MEMO, A4 DOCUMENT EDITOR & NOTES TESTS PASSED SUCCESSFULLY!');
 }
 
 runNotesTests().catch((err) => {

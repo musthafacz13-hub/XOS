@@ -44,7 +44,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   const showDateFilter = activeTab === 'dashboard';
 
   return (
-    <header className="pt-[env(safe-area-inset-top,0px)] min-h-[calc(4rem+env(safe-area-inset-top,0px))] border-b border-black/[0.06] liquid-glass px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-20">
+    <header className="print:hidden pt-[env(safe-area-inset-top,0px)] min-h-[calc(4rem+env(safe-area-inset-top,0px))] border-b border-black/[0.06] liquid-glass px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-20">
       {/* Title & Section Identity */}
       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
         {isOvelisAi ? (

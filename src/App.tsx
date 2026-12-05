@@ -366,7 +366,7 @@ function XOSApplication() {
       />
 
       {/* Main Workspace Frame */}
-      <div className="flex-1 flex flex-col min-w-0 pb-32 md:pb-8">
+      <div className="flex-1 flex flex-col min-w-0 pb-32 md:pb-8 print:pb-0">
         {/* Top Navigation Header */}
         <Header
           activeTab={activeTab}
@@ -380,7 +380,7 @@ function XOSApplication() {
         />
 
         {/* Workspace Body Content with Instant-Mount GPU-Composited Transitions */}
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto relative overflow-x-clip">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto relative overflow-x-clip print:p-0 print:max-w-none print:overflow-visible">
           <Suspense fallback={<WorkspaceViewFallback />}>
             <motion.div
               key={activeTab}

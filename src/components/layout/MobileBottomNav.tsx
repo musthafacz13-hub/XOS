@@ -82,7 +82,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
     subtitle: string;
     iconName: XOSIconName;
   }> = [
-    { tab: 'notes', label: 'Notes', subtitle: 'Purchase plans, shopping lists & reminders', iconName: 'notes' },
+    { tab: 'notes', label: 'Notes', subtitle: 'Memos, A4 documents & personal notes', iconName: 'notes' },
     { tab: 'ai-agent', label: 'OVELIS AI', subtitle: 'Personal voice assistant in English & Malayalam', iconName: 'ai-agent' },
     { tab: 'salary', label: 'Salary Management', subtitle: 'Rules, overtime multiplier, allowances & payouts', iconName: 'salary' },
     { tab: 'savings', label: 'Goals & Reserves', subtitle: 'Connected goal funds, deposits & withdrawals', iconName: 'savings' },
@@ -298,7 +298,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = React.memo(({
 
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
-        className="fixed bottom-0 left-0 right-0 z-40 md:hidden liquid-glass-dock border-t border-black/[0.08] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
+        className="fixed bottom-0 left-0 right-0 z-40 md:hidden print:hidden liquid-glass-dock border-t border-black/[0.08] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
         aria-label="Mobile Navigation"
       >
         <div className="flex items-center justify-around h-[52px] max-w-md mx-auto gap-1">

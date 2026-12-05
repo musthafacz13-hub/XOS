@@ -96,7 +96,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   return (
     <aside
-      className={`hidden md:flex flex-col bg-[#fbfbfd] border-r border-black/[0.06] transition-[width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 relative z-30 ${
+      className={`hidden md:flex print:hidden flex-col bg-[#fbfbfd] border-r border-black/[0.06] transition-[width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 relative z-30 ${
         collapsed ? 'w-[76px]' : 'w-[248px]'
       }`}
       aria-label="Primary Desktop Navigation"

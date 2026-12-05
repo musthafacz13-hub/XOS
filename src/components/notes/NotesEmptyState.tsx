@@ -1,5 +1,5 @@
 import React from 'react';
-import { StickyNote } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import { EmptyState } from '../common/EmptyState';
 
 interface NotesEmptyStateProps {
@@ -9,11 +9,11 @@ interface NotesEmptyStateProps {
 export const NotesEmptyState: React.FC<NotesEmptyStateProps> = ({ onCreateNote }) => {
   return (
     <EmptyState
-      icon={StickyNote}
+      icon={FileText}
       iconName="notes"
-      title="No financial plans or notes yet"
-      description="Plan upcoming bills, monthly budgets, future purchases, and personal reminders. Convert any item into an expense whenever you are ready."
-      actionLabel="Create First Plan"
+      title="No memos or documents yet"
+      description="Write clean memos and formatted A4 documents with headings, lists, automatic saving, printing, and PDF export."
+      actionLabel="Create First Memo"
       onAction={onCreateNote}
     />
   );
