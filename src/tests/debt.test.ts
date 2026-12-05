@@ -50,19 +50,28 @@ test('Debt Migration SQL defines tables, constraints, RLS, row locks, bidirectio
   assert.match(sql, /idx_debt_repayments_idempotency/);
   assert.match(sql, /ALTER TABLE public\.debts ENABLE ROW LEVEL SECURITY/);
   assert.match(sql, /ALTER TABLE public\.debt_repayments ENABLE ROW LEVEL SECURITY/);
-  assert.match(sql, /user_id\s*=\s*auth\.uid\(\)/);
+  assert.match(sql, /user_id\s*=\s*\(select auth\.uid\(\)\)/);
+  assert.match(sql, /DROP POLICY IF EXISTS debt_repayments_insert_own ON public\.debt_repayments/);
+  assert.match(sql, /DROP POLICY IF EXISTS debt_repayments_update_own ON public\.debt_repayments/);
+  assert.match(sql, /DROP POLICY IF EXISTS debt_repayments_delete_own ON public\.debt_repayments/);
+  assert.match(sql, /<> 'NaN'::numeric/);
+  assert.match(sql, /<> 'Infinity'::numeric/);
   assert.match(sql, /FOR UPDATE/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_guard_debt_update\(\)/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_cleanup_debt_before_delete\(\)/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_guard_debt_repayment_before\(\)/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_guard_linked_ledger_before\(\)/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_sync_debt_from_expense\(\)/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_sync_debt_from_income\(\)/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_record_debt_transaction\(/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_delete_debt_transaction\(/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_delete_debt\(/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.xos_reset_user_data\(\)/);
+  assert.match(sql, /v_prev_sync :=/);
   assert.match(sql, /'Debt'/);
-  assert.match(sql, /REVOKE ALL ON FUNCTION public\.xos_record_debt_transaction/);
-  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.xos_record_debt_transaction/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.xos_record_debt_transaction[\s\S]*FROM PUBLIC, anon/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.xos_record_debt_transaction[\s\S]*TO authenticated/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.xos_guard_linked_ledger_before\(\) FROM PUBLIC, anon, authenticated/);
 });
 
 test('Pay Debt lifecycle: 0 expenses on creation, partial repayments create linked Debt expenses, full repayment marks Paid', async () => {
@@ -263,6 +272,15 @@ test('Editing and deleting linked Expense or Income keeps Debt repayments and ba
     () => repository.updateExpense(payTx.expense!.id, { amount: 11000 }),
     /exceed/i
   );
+  // Reject changing category away from Debt or detaching debtRepaymentId
+  await assert.rejects(
+    () => repository.updateExpense(payTx.expense!.id, { category: 'Food & Dining' }),
+    /must remain Debt/i
+  );
+  await assert.rejects(
+    () => repository.updateExpense(payTx.expense!.id, { debtRepaymentId: undefined }),
+    /attach or detach/i
+  );
   assert.equal(repository.getExpenses()[0].amount, 4000);
 
   // Delete linked expense -> repayment removed & balance restored
@@ -287,6 +305,14 @@ test('Editing and deleting linked Expense or Income keeps Debt repayments and ba
   assert.equal(recvTx.debt.status, 'Paid');
 
   await repository.updateIncome(recvTx.income!.id, { amount: 2500 });
+  await assert.rejects(
+    () => repository.updateIncome(recvTx.income!.id, { source: 'Salary' }),
+    /must remain Debt Collection/i
+  );
+  await assert.rejects(
+    () => repository.updateIncome(recvTx.income!.id, { debtRepaymentId: undefined }),
+    /attach or detach/i
+  );
   let resolvedRecv = resolveDebtsWithRepayments(
     repository.getDebts().filter(d => d.id === recvDebt.id),
     repository.getDebtRepayments()
@@ -781,4 +807,40 @@ test('Mocked Supabase RLS isolation, atomic RPC concurrency, refresh re-hydratio
   assert.equal(repository.getDebtRepayments().length, 0);
   assert.equal(db.debts.length, 1);
   assert.equal(db.debts[0].id, userBDebt.id);
+});
+
+test('Rejects NaN, Infinity, and sub-cent (<0.01) amounts on debts, transactions, and linked entries', async () => {
+  resetLocalWorkspace();
+
+  for (const badAmount of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5, 0.001]) {
+    await assert.rejects(
+      () =>
+        repository.addDebt({
+          personName: 'Bad Amount',
+          direction: 'pay',
+          originalAmount: badAmount,
+          date: '2026-12-01'
+        }),
+      /greater than zero/i
+    );
+  }
+
+  const debt = await repository.addDebt({
+    personName: 'Valid Lender',
+    direction: 'pay',
+    originalAmount: 500,
+    date: '2026-12-01'
+  });
+
+  for (const badAmount of [Number.NaN, Number.POSITIVE_INFINITY, 0, 0.001]) {
+    await assert.rejects(
+      () =>
+        repository.recordDebtTransaction({
+          debtId: debt.id,
+          amount: badAmount,
+          date: '2026-12-02'
+        }),
+      /greater than zero/i
+    );
+  }
 });

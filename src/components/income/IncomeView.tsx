@@ -500,7 +500,9 @@ export const IncomeView: React.FC = () => {
               <select
                 value={source}
                 onChange={(e) => setSource(e.target.value)}
-                className={SELECT_CLASS}
+                disabled={Boolean(editingIncome?.debtRepaymentId)}
+                title={editingIncome?.debtRepaymentId ? 'Debt-linked income source must remain Debt Collection.' : undefined}
+                className={`${SELECT_CLASS} disabled:opacity-60 disabled:cursor-not-allowed`}
               >
                 {modalSourceOptions.map(s => (
                   <option key={s} value={s}>{s}</option>

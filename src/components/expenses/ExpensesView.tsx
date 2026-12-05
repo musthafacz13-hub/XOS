@@ -527,7 +527,9 @@ export const ExpensesView: React.FC = () => {
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className={SELECT_CLASS}
+                disabled={Boolean(editingExpense?.debtRepaymentId)}
+                title={editingExpense?.debtRepaymentId ? 'Debt-linked expense category must remain Debt.' : undefined}
+                className={`${SELECT_CLASS} disabled:opacity-60 disabled:cursor-not-allowed`}
               >
                 {modalCategoryOptions.map(c => (
                   <option key={c} value={c}>{c}</option>

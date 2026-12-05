@@ -2443,7 +2443,7 @@ export const repository = {
   },
 
   async addExpense(expense: Omit<Expense, 'id' | 'createdAt'>): Promise<Expense> {
-    if (!Number.isFinite(expense.amount) || expense.amount <= 0) {
+    if (!Number.isFinite(expense.amount) || Math.round(expense.amount * 100) <= 0) {
       throw new Error('Expense amount must be greater than zero.');
     }
     const isRecurring = Boolean(expense.isRecurring);
@@ -2556,11 +2556,23 @@ export const repository = {
   },
 
   async updateExpense(id: string, updates: Partial<Expense>): Promise<void> {
-    if (updates.amount !== undefined && (!Number.isFinite(updates.amount) || updates.amount <= 0)) {
+    if (updates.amount !== undefined && (!Number.isFinite(updates.amount) || Math.round(updates.amount * 100) <= 0)) {
       throw new Error('Expense amount must be greater than zero.');
     }
 
     const existing = memoryState.expenses.find(e => e.id === id);
+
+    if ('debtRepaymentId' in updates && updates.debtRepaymentId !== existing?.debtRepaymentId) {
+      throw new Error('Cannot manually attach or detach a debt repayment link.');
+    }
+
+    if (
+      existing?.debtRepaymentId &&
+      updates.category !== undefined &&
+      updates.category.trim() !== 'Debt'
+    ) {
+      throw new Error('Debt-linked expense category must remain Debt.');
+    }
 
     // Pre-validate Debt balance ceiling in both modes when editing a debt-linked expense
     if (existing?.debtRepaymentId && updates.amount !== undefined) {
@@ -2784,7 +2796,7 @@ export const repository = {
     if (!income.title || !income.title.trim()) {
       throw new Error('Income title is required.');
     }
-    if (!Number.isFinite(income.amount) || income.amount <= 0) {
+    if (!Number.isFinite(income.amount) || Math.round(income.amount * 100) <= 0) {
       throw new Error('Income amount must be greater than zero.');
     }
     const currentTime = new Date().toTimeString().slice(0, 5);
@@ -2882,11 +2894,23 @@ export const repository = {
   },
 
   async updateIncome(id: string, updates: Partial<Income>): Promise<void> {
-    if (updates.amount !== undefined && (!Number.isFinite(updates.amount) || updates.amount <= 0)) {
+    if (updates.amount !== undefined && (!Number.isFinite(updates.amount) || Math.round(updates.amount * 100) <= 0)) {
       throw new Error('Income amount must be greater than zero.');
     }
 
     const existingIncome = memoryState.incomes.find(i => i.id === id);
+
+    if ('debtRepaymentId' in updates && updates.debtRepaymentId !== existingIncome?.debtRepaymentId) {
+      throw new Error('Cannot manually attach or detach a debt repayment link.');
+    }
+
+    if (
+      existingIncome?.debtRepaymentId &&
+      updates.source !== undefined &&
+      updates.source.trim() !== 'Debt Collection'
+    ) {
+      throw new Error('Debt-linked income source must remain Debt Collection.');
+    }
     if (
       existingIncome?.salaryPayoutId &&
       memoryState.salaryPayouts.some(p => p.id === existingIncome.salaryPayoutId)
@@ -3903,7 +3927,7 @@ export const repository = {
     if (!personName) {
       throw new Error('Person or lender/borrower name is required.');
     }
-    if (!Number.isFinite(input.originalAmount) || input.originalAmount <= 0) {
+    if (!Number.isFinite(input.originalAmount) || Math.round(input.originalAmount * 100) <= 0) {
       throw new Error('Debt amount must be greater than zero.');
     }
     if (!input.date || !isValidCalendarDateString(input.date)) {
@@ -3977,7 +4001,7 @@ export const repository = {
     const totalPaid = linkedReps.reduce((sum, r) => sum + r.amount, 0);
 
     if (updates.originalAmount !== undefined) {
-      if (!Number.isFinite(updates.originalAmount) || updates.originalAmount <= 0) {
+      if (!Number.isFinite(updates.originalAmount) || Math.round(updates.originalAmount * 100) <= 0) {
         throw new Error('Debt amount must be greater than zero.');
       }
       if (Math.round(updates.originalAmount * 100) < Math.round(totalPaid * 100)) {
@@ -4166,7 +4190,7 @@ export const repository = {
     if (!input.debtId) {
       throw new Error('Debt ID is required.');
     }
-    if (!Number.isFinite(input.amount) || input.amount <= 0) {
+    if (!Number.isFinite(input.amount) || Math.round(input.amount * 100) <= 0) {
       throw new Error('Transaction amount must be greater than zero.');
     }
     if (!input.date || !isValidCalendarDateString(input.date)) {
