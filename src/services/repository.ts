@@ -467,7 +467,7 @@ function validateArchiveGoalRpcResponse(rpcData: unknown): void {
   throw new Error('Database error: Invalid goal archive confirmation from server.');
 }
 
-function classifyFetchError(err: unknown): 'abort' | 'timeout' | 'other' {
+function classifyFetchError(err: unknown): 'abort' | 'timeout' | 'network' | 'other' {
   if (!err) return 'other';
   const anyErr = err as { name?: unknown; code?: unknown; message?: unknown };
   const name = typeof anyErr.name === 'string' ? anyErr.name : '';
@@ -486,6 +486,11 @@ function classifyFetchError(err: unknown): 'abort' | 'timeout' | 'other' {
     /AbortError|Fetch is aborted|signal is aborted/i.test(msg)
   ) {
     return 'abort';
+  }
+  if (
+    /Load failed|Failed to fetch|NetworkError|Network request failed|network/i.test(msg)
+  ) {
+    return 'network';
   }
   return 'other';
 }
@@ -2488,31 +2493,33 @@ export const repository = {
       let data: any = null;
       let error: any = null;
       try {
-        const res = await ctx.client
-          .from('expenses')
-          .insert({
-            user_id: ctx.user.id,
-            title: trimmedTitle,
-            amount: roundedAmount,
-            category: expense.category,
-            expense_date: expense.date,
-            expense_time: formattedTime,
-            payment_method: expense.paymentMethod || 'Cash',
-            notes: trimmedNotes,
-            is_recurring: isRecurring,
-            recurrence_frequency: dbRecurrenceFrequency,
-            recurrence_end_date: isRecurring && expense.recurrenceEndDate ? expense.recurrenceEndDate : null,
-            source_note_id: expense.sourceNoteId?.trim() || null
-          })
-          .select()
-          .single();
+        const res = await apiOptimization.withRetry(async () => {
+          return await ctx.client
+            .from('expenses')
+            .insert({
+              user_id: ctx.user.id,
+              title: trimmedTitle,
+              amount: roundedAmount,
+              category: expense.category,
+              expense_date: expense.date,
+              expense_time: formattedTime,
+              payment_method: expense.paymentMethod || 'Cash',
+              notes: trimmedNotes,
+              is_recurring: isRecurring,
+              recurrence_frequency: dbRecurrenceFrequency,
+              recurrence_end_date: isRecurring && expense.recurrenceEndDate ? expense.recurrenceEndDate : null,
+              source_note_id: expense.sourceNoteId?.trim() || null
+            })
+            .select()
+            .single();
+        }, 2, 250);
         data = res.data;
         error = res.error;
       } catch (thrown) {
         error = thrown;
       }
 
-      if ((error || !data) && ['abort', 'timeout'].includes(classifyFetchError(error))) {
+      if ((error || !data) && ['abort', 'timeout', 'network'].includes(classifyFetchError(error))) {
         try {
           let checkQuery: any = ctx.client
             .from('expenses')
@@ -2849,27 +2856,29 @@ export const repository = {
       let data: any = null;
       let error: any = null;
       try {
-        const res = await ctx.client
-          .from('incomes')
-          .insert({
-            user_id: ctx.user.id,
-            title: trimmedTitle,
-            amount: roundedAmount,
-            source: income.source,
-            income_date: income.date,
-            income_time: formattedTime,
-            notes: income.notes?.trim() ? income.notes.trim() : null,
-            salary_payout_id: income.salaryPayoutId || null
-          })
-          .select()
-          .single();
+        const res = await apiOptimization.withRetry(async () => {
+          return await ctx.client
+            .from('incomes')
+            .insert({
+              user_id: ctx.user.id,
+              title: trimmedTitle,
+              amount: roundedAmount,
+              source: income.source,
+              income_date: income.date,
+              income_time: formattedTime,
+              notes: income.notes?.trim() ? income.notes.trim() : null,
+              salary_payout_id: income.salaryPayoutId || null
+            })
+            .select()
+            .single();
+        }, 2, 250);
         data = res.data;
         error = res.error;
       } catch (thrown) {
         error = thrown;
       }
 
-      if ((error || !data) && ['abort', 'timeout'].includes(classifyFetchError(error))) {
+      if ((error || !data) && ['abort', 'timeout', 'network'].includes(classifyFetchError(error))) {
         try {
           let checkQuery: any = ctx.client
             .from('incomes')

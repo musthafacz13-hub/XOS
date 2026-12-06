@@ -213,7 +213,7 @@ test('Calculator state machine handles Clear (C vs AC), Backspace, large-number 
   }
 });
 
-test('Redesigned CalculatorView matches Apple reference palette, circular 4-col layout & preserves OVELIS integrations', () => {
+test('Redesigned CalculatorView matches OVELIS brand palette, 4-col layout & preserves OVELIS integrations', () => {
   assert.equal(CALCULATOR_OPERATIONS.length, 4);
 
   const rootDir = path.resolve(import.meta.dirname, '..', '..');
@@ -234,20 +234,16 @@ test('Redesigned CalculatorView matches Apple reference palette, circular 4-col 
     assert(!src.includes('dangerouslySetInnerHTML'), `No raw HTML injection in ${name}`);
   }
 
-  // Exact reference colors, circular geometry, and keypad order
+  // Exact OVELIS brand palette tokens, grid geometry, and keypad order
   for (const requiredToken of [
-    'bg-[#000000]',
-    'text-[#FFFFFF]',
-    'bg-[#333333]',
-    'bg-[#A5A5A5]',
-    'text-[#000000]',
-    'bg-[#FF9F0A]',
+    'bg-white',
+    'border border-black/[0.08]',
+    'bg-[#0071e3]',
+    'bg-[#f5f5f7]',
     'grid-cols-4',
-    'aspect-square',
-    'rounded-full',
+    'rounded-2xl',
     'col-span-2',
     'select-none',
-    'env(safe-area-inset-bottom',
     '+/−',
     "'AC'",
     "'%'"
