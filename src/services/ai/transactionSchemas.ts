@@ -1000,13 +1000,13 @@ export function buildConfirmationQuestion(
     case 'create_expense': {
       const amt = formatRupeesSimple(tx.amount, currency);
       return isMl
-        ? `നിങ്ങൾ ${amt} (${tx.category} — ${tx.title}) ചെലവായി ചേർക്കാൻ ആഗ്രഹിക്കുന്നുണ്ടോ?`
+        ? `ശരി, ${amt} (${tx.category} — ${tx.title}) ചെലവായി add ചെയ്യട്ടേ?`
         : `Do you want to save ${amt} as a ${tx.category} expense (${tx.title})?`;
     }
     case 'create_income': {
       const amt = formatRupeesSimple(tx.amount, currency);
       return isMl
-        ? `നിങ്ങൾ ${amt} (${tx.source} — ${tx.title}) വരവായി ചേർക്കാൻ ആഗ്രഹിക്കുന്നുണ്ടോ?`
+        ? `ശരി, ${amt} (${tx.source} — ${tx.title}) വരവായി add ചെയ്യട്ടേ?`
         : `Do you want to save ${amt} as ${tx.source} income (${tx.title})?`;
     }
     case 'create_savings_transaction': {
@@ -1014,8 +1014,8 @@ export function buildConfirmationQuestion(
       const balAfter = formatRupeesSimple(tx.balanceAfter, currency);
       if (isMl) {
         return tx.transactionType === 'withdrawal'
-          ? `${tx.savingsGoalName} സേവിങ്സിൽ നിന്ന് ${amt} പിൻവലിക്കാൻ ആഗ്രഹിക്കുന്നുണ്ടോ? (പുതിയ ബാലൻസ്: ${balAfter})`
-          : `${tx.savingsGoalName} സേവിങ്സിലേക്ക് ${amt} ചേർക്കാൻ ആഗ്രഹിക്കുന്നുണ്ടോ? (പുതിയ ബാലൻസ്: ${balAfter})`;
+          ? `${tx.savingsGoalName}-ൽ നിന്ന് ${amt} പിൻവലിക്കട്ടേ? (പുതിയ balance: ${balAfter})`
+          : `${tx.savingsGoalName} സേവിങ്സിലേക്ക് ${amt} add ചെയ്യട്ടേ? (പുതിയ balance: ${balAfter})`;
       }
       return tx.transactionType === 'withdrawal'
         ? `Withdraw ${amt} from ${tx.savingsGoalName}? New balance will be ${balAfter}.`

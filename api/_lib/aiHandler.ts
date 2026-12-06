@@ -1,4 +1,4 @@
-import { XOS_SYSTEM_SPECIFICATION } from '../../src/services/ai/xosKnowledge.js';
+import { OVELIS_AI_SYSTEM_SPECIFICATION } from '../../src/services/ai/xosKnowledge.js';
 import {
   AssistantActionType,
   ClarificationResult,
@@ -350,6 +350,87 @@ function resolveEntryCatalog(rawCatalog: unknown): EntryCatalog {
   return buildDefaultEntryCatalog();
 }
 
+const UNRELIABLE_FIRST_NAMES = new Set([
+  'xos',
+  'xos user',
+  'ovelis',
+  'ovelis user',
+  'my',
+  'my workspace',
+  'workspace',
+  'user',
+  'guest',
+  'admin',
+  'default'
+]);
+
+function extractConversationTurnMetadata(
+  groundedContext: unknown,
+  fallbackTodayIst: string
+): {
+  firstName: string | null;
+  todayIst: string;
+  currentMonth: string;
+  currentMonthInProgress: boolean;
+} {
+  const ws =
+    groundedContext &&
+    typeof groundedContext === 'object' &&
+    !Array.isArray(groundedContext) &&
+    (groundedContext as Record<string, unknown>).workspace &&
+    typeof (groundedContext as Record<string, unknown>).workspace === 'object' &&
+    !Array.isArray((groundedContext as Record<string, unknown>).workspace)
+      ? ((groundedContext as Record<string, unknown>).workspace as Record<string, unknown>)
+      : {};
+
+  const rawCandidate =
+    typeof ws.firstName === 'string' && ws.firstName.trim()
+      ? ws.firstName.trim()
+      : typeof ws.userName === 'string' && ws.userName.trim()
+        ? ws.userName.trim()
+        : '';
+
+  let firstName: string | null = null;
+  if (rawCandidate && !rawCandidate.includes('@') && !UNRELIABLE_FIRST_NAMES.has(rawCandidate.toLowerCase())) {
+    const token = rawCandidate.split(/\s+/)[0]?.replace(/^[^\p{L}]+|[^\p{L}'’-]+$/gu, '') || '';
+    if (
+      token.length >= 2 &&
+      token.length <= 30 &&
+      /\p{L}/u.test(token) &&
+      !UNRELIABLE_FIRST_NAMES.has(token.toLowerCase())
+    ) {
+      firstName = token;
+    }
+  }
+
+  const todayIst =
+    typeof ws.todayIst === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ws.todayIst)
+      ? ws.todayIst
+      : fallbackTodayIst;
+  const currentMonth =
+    typeof ws.currentMonth === 'string' && /^\d{4}-\d{2}$/.test(ws.currentMonth)
+      ? ws.currentMonth
+      : todayIst.slice(0, 7);
+
+  let currentMonthInProgress = true;
+  if (typeof ws.currentMonthInProgress === 'boolean') {
+    currentMonthInProgress = ws.currentMonthInProgress;
+  } else {
+    const [y, m, d] = todayIst.split('-').map(Number);
+    if (Number.isInteger(y) && Number.isInteger(m) && Number.isInteger(d)) {
+      const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      currentMonthInProgress = d < daysInMonth;
+    }
+  }
+
+  return {
+    firstName,
+    todayIst,
+    currentMonth,
+    currentMonthInProgress
+  };
+}
+
 function buildVoiceEntrySystemInstructions(catalog: EntryCatalog): string {
   const catalogJson = JSON.stringify({
     todayIst: catalog.todayIst,
@@ -367,13 +448,13 @@ ${catalogJson}
 
 ALLOWED ACTIONS (respond with ONE valid JSON object and NO extra prose outside JSON):
 1) If the user is asking a read-only question, summary, or calculation (NOT adding a new transaction):
-{"action":"read_only_query","reply":"<concise natural answer grounded in context>"}
+{"action":"read_only_query","reply":"<concise natural OVELIS answer grounded in context>"}
 
 2) If the user asks to delete, edit, update, or reset existing records:
 {"action":"unsupported_mutation","reply":"<politely explain voice assistant only prepares new entries and guide them to edit/delete in the relevant OVELIS module>"}
 
 3) If the user wants to record a NEW transaction, pick the exact matching intent and return:
-{"action":"transaction_proposal","confidence":0.95,"reply":"<short confirmation question in user's language>","transaction":{...}}
+{"action":"transaction_proposal","confidence":0.95,"reply":"<short natural confirmation question in user's language, e.g. '₹250 food expense ആയി ഇന്ന് add ചെയ്യട്ടേ?' or 'Save ₹250 as Food & Dining today?'>","transaction":{...}}
 Supported transaction shapes:
 - create_expense: {"intent":"create_expense","amount":150,"category":"<must be from expenseCategories>","title":"<short description>","date":"YYYY-MM-DD","paymentMethod":"Cash|Credit Card|Debit Card|Bank Transfer|Digital Wallet","notes":"optional"}
 - create_income: {"intent":"create_income","amount":5000,"source":"<must be from incomeSources>","title":"<short description>","date":"YYYY-MM-DD","notes":"optional"}
@@ -384,7 +465,7 @@ Supported transaction shapes:
 
 MALAYALAM / MANGLISH / ENGLISH RULES:
 - Dates: "ഇന്ന്"/"innu"/"today" -> ${catalog.todayIst}; "ഇന്നലെ"/"innale"/"yesterday" -> 1 day before ${catalog.todayIst}.
-- NEVER invent categories or savingsGoalIds not in CATALOG.`;
+- NEVER invent amounts, direction, categories, or savingsGoalIds not in CATALOG.`;
 }
 
 function sanitizeTextForSpeech(raw: string): string {
@@ -711,8 +792,8 @@ export async function handleAssistantRequest(
     const totalDurationMs = Date.now() - startTime;
     const isMl = detectedMsgLang === 'ml' || body.preferredLanguage === 'ml-IN';
     const reply = isMl
-      ? 'വോയ്‌സ് അസിസ്റ്റന്റ് വഴി പുതിയ ഇടപാടുകൾ ചേർക്കാൻ തയ്യാറാക്കാൻ മാത്രമേ കഴിയൂ. നിലവിലുള്ള രേഖകൾ മാറ്റാനോ ഡിലീറ്റ് ചെയ്യാനോ ദയവായി ബന്ധപ്പെട്ട XOS വിഭാഗം ഉപയോഗിക്കൂ.'
-      : 'I can only help prepare new transactions for confirmation. To edit or delete existing records, please open the corresponding XOS module.';
+      ? 'വോയ്‌സ് അസിസ്റ്റന്റ് വഴി പുതിയ ഇടപാടുകൾ ചേർക്കാൻ തയ്യാറാക്കാൻ മാത്രമേ കഴിയൂ. നിലവിലുള്ള രേഖകൾ മാറ്റാനോ ഡിലീറ്റ് ചെയ്യാനോ ദയവായി ബന്ധപ്പെട്ട OVELIS വിഭാഗം ഉപയോഗിക്കൂ.'
+      : 'I can only help prepare new transactions for confirmation. To edit or delete existing records, please open the corresponding OVELIS module.';
     return {
       status: 200,
       body: {
@@ -787,35 +868,47 @@ export async function handleAssistantRequest(
   const geminiContextResult = serializeGroundedContextSafely(body.groundedContext, MAX_CONTEXT_JSON_CHARS);
   let activeContextResult = groqApiKey ? groqContextResult : geminiContextResult;
 
+  const isFirstTurn = sanitizedHistory.length === 0;
+  const turnMeta = extractConversationTurnMetadata(body.groundedContext, resolvedCatalog.todayIst);
+  const turnStateBlock = [
+    `isFirstTurn: ${isFirstTurn}`,
+    `trustedFirstName: ${turnMeta.firstName || 'UNAVAILABLE (do not invent or guess a name)'}`,
+    `todayIst: ${turnMeta.todayIst}`,
+    `currentMonth: ${turnMeta.currentMonth}`,
+    `currentMonthInProgress: ${turnMeta.currentMonthInProgress}`
+  ].join('\n');
+
   const languageDirective =
     body.preferredLanguage === 'ml-IN'
-      ? 'User prefers Malayalam (respond in natural Malayalam unless user explicitly asks in English).'
+      ? 'User selected Malayalam (respond in simple, conversational everyday Malayalam; keep familiar English finance words like expense, income, salary, balance, savings, debt, budget natural; if user writes Manglish or English, adapt naturally).'
       : body.preferredLanguage === 'en-IN'
-        ? 'User prefers English (understand and respond in Malayalam if user speaks/writes Malayalam).'
-        : 'Auto-detect language from user message: natural Malayalam for Malayalam/Manglish, crisp English for English.';
+        ? 'User selected English (respond in warm, crisp everyday English unless user speaks/writes Malayalam or Manglish).'
+        : 'Auto-detect language from user message: natural Malayalam for Malayalam script, warm Malayalam-English mix for Manglish, crisp English for English.';
 
-  const systemInstruction = queryHasTransactionIntent
-    ? `${XOS_SYSTEM_SPECIFICATION}
+  const baseSystemPrompt = `${OVELIS_AI_SYSTEM_SPECIFICATION}
 
-LANGUAGE:
-${languageDirective}
-
-${buildVoiceEntrySystemInstructions(resolvedCatalog)}`
-    : `${XOS_SYSTEM_SPECIFICATION}
+CONVERSATION TURN STATE:
+${turnStateBlock}
 
 LANGUAGE:
 ${languageDirective}`;
 
+  const systemInstruction = queryHasTransactionIntent
+    ? `${baseSystemPrompt}
+
+${buildVoiceEntrySystemInstructions(resolvedCatalog)}`
+    : baseSystemPrompt;
+
   const groqTurnPrompt = `User Question:
 ${message}
 
-XOS GROUNDED DATA CONTEXT (READ-ONLY JSON):
+OVELIS GROUNDED DATA CONTEXT (READ-ONLY JSON):
 ${groqContextResult.json}`;
 
   const geminiTurnPrompt = `User Question:
 ${message}
 
-XOS GROUNDED DATA CONTEXT (READ-ONLY JSON):
+OVELIS GROUNDED DATA CONTEXT (READ-ONLY JSON):
 ${geminiContextResult.json}`;
 
   const buildGroqMessages = () => [
@@ -1606,7 +1699,7 @@ export async function handleSpeakRequest(
             {
               text: cleanSpeechText,
               speechMetadata: {
-                style: 'Calm, composed, warm, articulate personal AI assistant speaking clearly and naturally'
+                style: 'Warm, calm, straight-talking, articulate OVELIS personal AI assistant speaking naturally and concisely'
               }
             }
           ]

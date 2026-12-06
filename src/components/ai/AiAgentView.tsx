@@ -118,7 +118,9 @@ function readCurrentSnapshot(): XOSReadOnlySnapshot {
     attendance: repository.getAttendance(),
     savingsGoals: repository.getSavingsGoals(),
     savingsTransactions: repository.getSavingsTransactions(),
-    salaryPayouts: repository.getSalaryPayouts()
+    salaryPayouts: repository.getSalaryPayouts(),
+    debts: repository.getDebts(),
+    debtRepayments: repository.getDebtRepayments()
   };
 }
 

@@ -70,21 +70,21 @@ export function buildSuccessConfirmationMessage(
     case 'create_expense': {
       const amt = fmt(tx.amount);
       return isMl
-        ? `${amt} ${tx.category} ചെലവ് വിജയകരമായി ചേർത്തു.`
+        ? `ചേർത്തു. ${amt} (${tx.category}) ചെലവായി വിജയകരമായി save ആയി.`
         : `Saved ${amt} under ${tx.category} expenses.`;
     }
     case 'create_income': {
       const amt = fmt(tx.amount);
       return isMl
-        ? `${amt} ${tx.source} വരവ് വിജയകരമായി ചേർത്തു.`
+        ? `ചേർത്തു. ${amt} (${tx.source}) വരവായി വിജയകരമായി save ആയി.`
         : `Saved ${amt} income under ${tx.source}.`;
     }
     case 'create_savings_transaction': {
       const amt = fmt(tx.amount);
       if (isMl) {
         return tx.transactionType === 'withdrawal'
-          ? `${tx.savingsGoalName}-ൽ നിന്ന് ${amt} പിൻവലിക്കൽ വിജയകരമായി രേഖപ്പെടുത്തി.`
-          : `${tx.savingsGoalName} സേവിങ്സിലേക്ക് ${amt} വിജയകരമായി ചേർത്തു.`;
+          ? `രേഖപ്പെടുത്തി. ${tx.savingsGoalName}-ൽ നിന്ന് ${amt} പിൻവലിച്ചത് വിജയകരമായി save ആയി.`
+          : `ചേർത്തു. ${tx.savingsGoalName} സേവിങ്സിലേക്ക് ${amt} വിജയകരമായി save ആയി.`;
       }
       return tx.transactionType === 'withdrawal'
         ? `Recorded ${amt} withdrawal from ${tx.savingsGoalName}.`
