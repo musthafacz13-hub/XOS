@@ -237,19 +237,27 @@ test('Redesigned CalculatorView matches OVELIS brand palette, 4-col layout & pre
   // Exact OVELIS brand palette tokens, grid geometry, and keypad order
   for (const requiredToken of [
     'bg-white',
-    'border border-black/[0.08]',
-    'bg-[#0071e3]',
+    'bg-[#fbfbfd]',
     'bg-[#f5f5f7]',
+    'bg-[#e8f2ff]',
+    'bg-[#0071e3]',
+    'text-[#1d1d1f]',
+    'border border-black/[0.08]',
+    'min-h-[54px]',
     'grid-cols-4',
     'rounded-2xl',
     'col-span-2',
     'select-none',
     '+/−',
     "'AC'",
-    "'%'"
+    "'%'",
+    'aria-label="Delete last digit"'
   ]) {
     assert(viewSrc.includes(requiredToken), `CalculatorView includes ${requiredToken}`);
   }
+
+  // Ensure legacy orange/silver/black iPhone calculator palette is completely absent
+  assert(!/#ff9f0a|#a5a5a5|#d4d4d2|orange-|amber-|silver/i.test(viewSrc), 'CalculatorView removes orange and silver colors');
 
   // Check exact button layout order in JSX
   const orderedLabels = [

@@ -4,17 +4,17 @@ import { NoteCard } from './NoteCard';
 
 interface NotesListProps {
   notes: Note[];
-  selectedNoteId: string | null;
+  selectedNoteId?: string | null;
   onSelectNote: (note: Note) => void;
 }
 
 export const NotesList: React.FC<NotesListProps> = React.memo(({
   notes,
-  selectedNoteId,
+  selectedNoteId = null,
   onSelectNote
 }) => {
   return (
-    <div className="space-y-2" role="list" aria-label="Saved memos">
+    <div className="space-y-2.5" role="list" aria-label="Saved notes">
       {notes.map((note) => (
         <div key={note.id} role="listitem">
           <NoteCard

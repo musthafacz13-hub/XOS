@@ -11,9 +11,9 @@ export const NotesEmptyState: React.FC<NotesEmptyStateProps> = ({ onCreateNote }
     <EmptyState
       icon={FileText}
       iconName="notes"
-      title="No memos or documents yet"
-      description="Write clean memos and formatted A4 documents with headings, lists, automatic saving, printing, and PDF export."
-      actionLabel="Create First Memo"
+      title="No notes yet"
+      description="Create a clean note and save it securely to your account."
+      actionLabel="New Note"
       onAction={onCreateNote}
     />
   );

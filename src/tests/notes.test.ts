@@ -857,36 +857,14 @@ async function runNotesTests() {
   }
   assert(!/SECURITY DEFINER/i.test(migrationSql), 'Notes trigger avoids unnecessary SECURITY DEFINER');
 
-  const upgradeSql = fs.readFileSync(
-    path.join(rootDir, 'supabase/migrations/20261202_remove_debt_upgrade_notes_planner.sql'),
-    'utf8'
-  );
-  for (const requiredUpgradeSql of [
-    'ADD COLUMN IF NOT EXISTS category TEXT NULL',
-    'ADD COLUMN IF NOT EXISTS planned_year INTEGER NULL',
-    'ADD COLUMN IF NOT EXISTS planned_month INTEGER NULL',
-    "ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'",
-    'ADD COLUMN IF NOT EXISTS linked_expense_id UUID NULL',
-    'ADD COLUMN IF NOT EXISTS converted_at TIMESTAMPTZ NULL',
-    'ADD COLUMN IF NOT EXISTS migrated_from_debt_id UUID NULL',
-    'CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_source_note_unique',
-    'INSERT INTO public.notes',
-    'ALTER TABLE public.expenses DROP COLUMN IF EXISTS debt_repayment_id;',
-    'DROP TABLE IF EXISTS public.debt_repayments;',
-    'DROP TABLE IF EXISTS public.debts;'
-  ]) {
-    assert(upgradeSql.includes(requiredUpgradeSql), `Upgrade migration SQL includes ${requiredUpgradeSql}`);
-  }
-  const detachPos = upgradeSql.indexOf('ALTER TABLE public.expenses DROP COLUMN IF EXISTS debt_repayment_id;');
-  const dropRepayPos = upgradeSql.indexOf('DROP TABLE IF EXISTS public.debt_repayments;');
-  const dropDebtsPos = upgradeSql.indexOf('DROP TABLE IF EXISTS public.debts;');
   assert(
-    detachPos > 0 && dropRepayPos > detachPos && dropDebtsPos > dropRepayPos,
-    'Upgrade migration safely detaches expenses.debt_repayment_id BEFORE dropping debt_repayments and debts'
+    !fs.existsSync(path.join(rootDir, 'supabase/migrations/20261202_remove_debt_upgrade_notes_planner.sql')) &&
+      fs.existsSync(path.join(rootDir, 'supabase/quarantine/20261202_remove_debt_upgrade_notes_planner.sql')),
+    'Dangerous 20261202_remove_debt_upgrade_notes_planner.sql remains safely quarantined outside supabase/migrations/'
   );
   assert(
-    !/INSERT\s+INTO\s+public\.(expenses|incomes)/i.test(upgradeSql),
-    'Upgrade migration never auto-creates expenses or incomes from migrated debts'
+    fs.existsSync(path.join(rootDir, 'supabase/migrations/20261202_atomic_convert_note_to_expense_rpc.sql')),
+    'Notes atomic conversion migration remains present in supabase/migrations/'
   );
 
   const nonLedgerNotesFiles = [
@@ -950,45 +928,48 @@ async function runNotesTests() {
 
   const notesViewSrc = fs.readFileSync(path.join(rootDir, 'src/components/notes/NotesView.tsx'), 'utf8');
   assert(
-    notesViewSrc.includes('New Memo') &&
-      notesViewSrc.includes('AUTO_SAVE_DELAY_MS') &&
-      notesViewSrc.includes('flushSaveNow') &&
-      notesViewSrc.includes('exportMemoToPDF') &&
+    notesViewSrc.includes('New Note') &&
+      notesViewSrc.includes('handleSaveNote') &&
+      notesViewSrc.includes('notesService.createNote') &&
+      notesViewSrc.includes('notesService.updateNote') &&
+      notesViewSrc.includes('setIsEditorOpen(false)') &&
       notesViewSrc.includes('window.print()') &&
-      notesViewSrc.includes('Search memos by title or content') &&
+      notesViewSrc.includes('Search notes by title or content') &&
       notesViewSrc.includes('DeleteNoteDialog') &&
-      notesViewSrc.includes('mobileReaderOpen') &&
       notesViewSrc.includes('text-base md:text-sm') &&
+      !notesViewSrc.includes('AUTO_SAVE_DELAY_MS') &&
+      !notesViewSrc.includes('exportMemoToPDF') &&
       !notesViewSrc.includes('NoteToExpenseModal') &&
       !notesViewSrc.includes('Estimated budget') &&
       !notesViewSrc.includes('Planned Total'),
-    'NotesView provides Apple Notes + A4 Memo workflow with auto-save, PDF/Print export, mobile drill-down, and zero financial UI'
+    'NotesView provides Overview <-> White Paper Editor workflow with explicit Save & Return, Print, Search, Delete confirmation, and zero clutter'
   );
 
   const noteEditorSrc = fs.readFileSync(path.join(rootDir, 'src/components/notes/NoteEditor.tsx'), 'utf8');
   assert(
-    noteEditorSrc.includes('max-w-[210mm]') &&
-      noteEditorSrc.includes('min-h-[297mm]') &&
-      noteEditorSrc.includes('Heading1') &&
-      noteEditorSrc.includes('Heading2') &&
-      noteEditorSrc.includes('Bold') &&
-      noteEditorSrc.includes('Italic') &&
-      noteEditorSrc.includes('ListOrdered') &&
-      noteEditorSrc.includes('Undo2') &&
-      noteEditorSrc.includes('Redo2') &&
+    noteEditorSrc.includes('bg-white border border-black/[0.08]') &&
+      noteEditorSrc.includes('aria-label="Note title"') &&
+      noteEditorSrc.includes('aria-label="Note content"') &&
       noteEditorSrc.includes('xos-memo-print-sheet') &&
-      noteEditorSrc.includes('text-base md:text-sm') &&
+      noteEditorSrc.includes('text-base md:text-[15px]') &&
+      !noteEditorSrc.includes('role="toolbar"') &&
+      !noteEditorSrc.includes('Heading1') &&
+      !noteEditorSrc.includes('Heading2') &&
+      !noteEditorSrc.includes('execCommand') &&
       !noteEditorSrc.includes('Estimated budget') &&
       !noteEditorSrc.includes('Add to Expenses'),
-    'NoteEditor provides centered 210mm x 297mm A4 paper surface, practical formatting toolbar, print layout, and zero financial UI'
+    'NoteEditor provides clean white paper title + writing area, printable A4 view, and removes heavy formatting toolbar'
   );
 
   const noteCardSrc = fs.readFileSync(path.join(rootDir, 'src/components/notes/NoteCard.tsx'), 'utf8');
   assert(
-    noteCardSrc.includes('extractPlainTextFromMarkdown') &&
+    noteCardSrc.includes('{note.title}') &&
+      noteCardSrc.includes('extractPlainTextFromMarkdown') &&
+      noteCardSrc.includes('formatNoteTimestamp') &&
+      !noteCardSrc.includes('Untitled Memo') &&
       !noteCardSrc.includes('Estimated budget') &&
       !noteCardSrc.includes('currency'),
-    'NoteCard renders clean Apple Notes-style preview without financial badges or currency clutter'
+    'NoteCard displays actual note title, preview, and date metadata cleanly without generic fallbacks or financial clutter'
   );
 
   const indexCssSrc = fs.readFileSync(path.join(rootDir, 'src/index.css'), 'utf8');

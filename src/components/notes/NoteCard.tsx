@@ -6,45 +6,43 @@ import { extractPlainTextFromMarkdown } from '../../utils/memoMarkdown';
 
 interface NoteCardProps {
   note: Note;
-  isSelected: boolean;
+  isSelected?: boolean;
   onSelect: (note: Note) => void;
 }
 
 export const NoteCard: React.FC<NoteCardProps> = React.memo(({
   note,
-  isSelected,
+  isSelected = false,
   onSelect
 }) => {
-  const updatedText = formatNoteTimestamp(note.updatedAt);
+  const updatedText = formatNoteTimestamp(note.updatedAt || note.createdAt);
   const plainPreview = extractPlainTextFromMarkdown(note.content);
 
   return (
     <button
       type="button"
       onClick={() => onSelect(note)}
-      aria-pressed={isSelected}
-      className={`w-full text-left px-3.5 py-3 rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${
+      aria-pressed={isSelected || undefined}
+      className={`w-full text-left px-4 py-3.5 rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${
         isSelected
-          ? 'bg-[#e8f2ff]/60 border-[#0071e3]/35'
-          : 'bg-white border-black/[0.08] hover:border-black/[0.15] hover:bg-[#fbfbfd]'
+          ? 'bg-[#e8f2ff]/55 border-[#0071e3]/35'
+          : 'bg-white border-black/[0.08] hover:border-[#0071e3]/35 hover:bg-[#fbfbfd]'
       }`}
     >
-      <div className="flex items-baseline justify-between gap-2.5">
-        <h3 className="text-[14px] font-semibold text-[#1d1d1f] tracking-[-0.01em] truncate">
-          {note.title || 'Untitled Memo'}
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="text-[15px] font-semibold text-[#1d1d1f] tracking-[-0.01em] truncate">
+          {note.title}
         </h3>
-        <span className="text-[11px] font-medium text-[#86868b] whitespace-nowrap shrink-0 tabular-nums">
-          {updatedText}
-        </span>
+        {updatedText && (
+          <span className="text-xs font-normal text-[#86868b] whitespace-nowrap shrink-0 tabular-nums">
+            {updatedText}
+          </span>
+        )}
       </div>
 
-      {plainPreview ? (
-        <p className="mt-1 text-xs text-[#6e6e73] leading-relaxed line-clamp-2 break-words">
+      {plainPreview && (
+        <p className="mt-1 text-[13px] text-[#6e6e73] leading-relaxed line-clamp-2 break-words">
           {plainPreview}
-        </p>
-      ) : (
-        <p className="mt-1 text-xs text-[#86868b] italic">
-          Empty document
         </p>
       )}
 
