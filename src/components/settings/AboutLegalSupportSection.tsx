@@ -31,17 +31,17 @@ export const ABOUT_LEGAL_SUPPORT_ITEMS: readonly AboutLegalSupportItem[] = [
   {
     id: 'privacy',
     title: 'Privacy Policy',
-    subtitle: 'RLS isolation, cookies & data exports',
+    subtitle: 'RLS isolation, AI processing & data resets',
     modalTitle: 'Privacy Policy',
-    modalSubtitle: 'How your private records and session credentials are handled',
+    modalSubtitle: 'How your account, database records, and AI requests are handled',
     icon: ShieldCheck
   },
   {
     id: 'terms',
     title: 'Terms & Conditions',
-    subtitle: 'Open-source license & user terms',
+    subtitle: 'Usage rules, disclaimers & liability',
     modalTitle: 'Terms & Conditions',
-    modalSubtitle: 'License terms, user responsibilities, and availability',
+    modalSubtitle: 'User responsibilities, financial disclaimers, and service terms',
     icon: FileText
   },
   {

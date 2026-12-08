@@ -9,6 +9,7 @@ import {
   AboutLegalSupportSection,
   SettingsInfoModalType
 } from '../components/settings/AboutLegalSupportSection';
+import { SettingsInfoModalContent } from '../components/settings/SettingsInfoModalContent';
 
 function collectButtons(node: React.ReactNode): React.ReactElement<Record<string, unknown>>[] {
   const results: React.ReactElement<Record<string, unknown>>[] = [];
@@ -46,11 +47,9 @@ test('Settings About, Legal & Support section renders Apple-style compact naviga
     assert.ok(html.includes('Terms &amp; Conditions'));
     assert.ok(html.includes('FAQs'));
 
-    // Inset hairline separators between rows (3 dividers for 4 rows)
     const dividerMatches = html.match(/ml-\[60px\] sm:ml-\[64px\]/g) || [];
     assert.strictEqual(dividerMatches.length, 3);
 
-    // OVELIS white, black, neutral grey, sky-blue accent & >=44px touch target
     assert.ok(html.includes('bg-white'));
     assert.ok(html.includes('text-[#1d1d1f]'));
     assert.ok(html.includes('text-[#6e6e73]'));
@@ -59,11 +58,9 @@ test('Settings About, Legal & Support section renders Apple-style compact naviga
     assert.ok(html.includes('min-h-[56px]'));
     assert.ok(html.includes('aria-haspopup="dialog"'));
 
-    // 4 chevron SVG indicators + 4 icon SVGs = 8 SVGs total
     const svgMatches = html.match(/<svg\b/g) || [];
     assert.strictEqual(svgMatches.length, 8);
 
-    // Ensure old oversized "View ..." buttons are removed
     assert.ok(!html.includes('View About'));
     assert.ok(!html.includes('View Privacy Policy'));
     assert.ok(!html.includes('View Terms'));
@@ -92,25 +89,60 @@ test('Settings About, Legal & Support section renders Apple-style compact naviga
     );
   });
 
-  await t.test('SettingsView preserves all existing legal content, FAQ answers, and GitHub link', () => {
+  await t.test('About, Privacy Policy, Terms & Conditions, and FAQ modals render verified project details', () => {
+    const aboutHtml = renderToStaticMarkup(
+      React.createElement(SettingsInfoModalContent, { modalType: 'about' })
+    );
+    assert.ok(aboutHtml.includes('OVELIS (XOS)'));
+    assert.ok(aboutHtml.includes('Musthafa CZ'));
+    assert.ok(aboutHtml.includes('React 19, TypeScript, Vite PWA, Tailwind CSS'));
+    assert.ok(aboutHtml.includes('Supabase Auth (PKCE) &amp; PostgreSQL Row-Level Security'));
+    assert.ok(aboutHtml.includes('Groq &amp; Google Gemini'));
+    assert.ok(aboutHtml.includes('https://github.com/musthafacz13-hub/XOS'));
+    assert.ok(aboutHtml.includes('View GitHub Repository'));
+
+    const privacyHtml = renderToStaticMarkup(
+      React.createElement(SettingsInfoModalContent, { modalType: 'privacy' })
+    );
+    assert.ok(privacyHtml.includes('1. Information We Process'));
+    assert.ok(privacyHtml.includes('2. Supabase Storage &amp; Access Isolation'));
+    assert.ok(privacyHtml.includes('3. Browser Storage, Sessions &amp; PWA Caching'));
+    assert.ok(privacyHtml.includes('4. Server-Side AI &amp; Voice Processing'));
+    assert.ok(privacyHtml.includes('5. Security Boundaries &amp; Third-Party Disclosures'));
+    assert.ok(privacyHtml.includes('6. Data Export, Reset &amp; Account Deletion'));
+    assert.ok(privacyHtml.includes('auth.uid()'));
+    assert.ok(privacyHtml.includes('xos_auth_session'));
+    assert.ok(privacyHtml.includes('/api/ai/assistant'));
+    assert.ok(privacyHtml.includes('no self-service authentication account deletion button'));
+
+    const termsHtml = renderToStaticMarkup(
+      React.createElement(SettingsInfoModalContent, { modalType: 'terms' })
+    );
+    assert.ok(termsHtml.includes('1. Acceptance &amp; Intended Scope'));
+    assert.ok(termsHtml.includes('2. Account &amp; Data Responsibility'));
+    assert.ok(termsHtml.includes('3. Acceptable Use'));
+    assert.ok(termsHtml.includes('4. Financial &amp; AI Calculation Disclaimers'));
+    assert.ok(termsHtml.includes('5. Service Availability &amp; Limitations'));
+    assert.ok(termsHtml.includes('6. Intellectual Property'));
+    assert.ok(termsHtml.includes('7. Disclaimer of Warranties &amp; Limitation of Liability'));
+    assert.ok(termsHtml.includes('https://github.com/musthafacz13-hub/XOS'));
+
+    const faqHtml = renderToStaticMarkup(
+      React.createElement(SettingsInfoModalContent, { modalType: 'faq' })
+    );
+    assert.ok(faqHtml.includes('How does OVELIS protect my financial and personal data?'));
+    assert.ok(faqHtml.includes('How does OVELIS calculate my earned salary?'));
+    assert.ok(faqHtml.includes('Can I export my data or install OVELIS as an app?'));
+    assert.ok(faqHtml.includes('How do I reset my account data if needed?'));
+  });
+
+  await t.test('SettingsView integrates AboutLegalSupportSection and SettingsInfoModalContent cleanly', () => {
     const settingsSrc = fs.readFileSync(
       path.join(process.cwd(), 'src/components/settings/SettingsView.tsx'),
       'utf8'
     );
 
     assert.ok(settingsSrc.includes('<AboutLegalSupportSection onSelect={setActiveInfoModal} />'));
-    assert.ok(settingsSrc.includes('https://github.com/musthafacz13-hub/XOS'));
-    assert.ok(settingsSrc.includes('1. Information We Process'));
-    assert.ok(settingsSrc.includes('2. Data Storage &amp; Security'));
-    assert.ok(settingsSrc.includes('3. Cookies &amp; Sessions'));
-    assert.ok(settingsSrc.includes('4. Data Export &amp; Deletion'));
-    assert.ok(settingsSrc.includes('1. Acceptance of Terms'));
-    assert.ok(settingsSrc.includes('2. Open-Source Software'));
-    assert.ok(settingsSrc.includes('3. User Responsibility'));
-    assert.ok(settingsSrc.includes('4. Availability'));
-    assert.ok(settingsSrc.includes('How does OVELIS protect my financial and personal data?'));
-    assert.ok(settingsSrc.includes('How does OVELIS calculate my earned salary?'));
-    assert.ok(settingsSrc.includes('Can I export my data or install OVELIS as an app?'));
-    assert.ok(settingsSrc.includes('How do I reset my account data if needed?'));
+    assert.ok(settingsSrc.includes('<SettingsInfoModalContent modalType={activeInfoModal} />'));
   });
 });

@@ -5,8 +5,7 @@ import {
   Loader2,
   ChevronDown,
   X,
-  ShieldCheck,
-  ExternalLink
+  ShieldCheck
 } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
 import { CURRENCIES, formatCurrency } from '../../utils/formatters';
@@ -23,6 +22,7 @@ import {
   AboutLegalSupportSection,
   SettingsInfoModalType
 } from './AboutLegalSupportSection';
+import { SettingsInfoModalContent } from './SettingsInfoModalContent';
 import {
   INPUT_CLASS,
   LABEL_CLASS,
@@ -1063,7 +1063,7 @@ export const SettingsView: React.FC = () => {
         onClose={() => setActiveInfoModal(null)}
         title={activeInfoMeta?.modalTitle ?? 'Frequently Asked Questions'}
         subtitle={activeInfoMeta?.modalSubtitle}
-        maxWidth="lg"
+        maxWidth="xl"
         footer={
           <button
             onClick={() => setActiveInfoModal(null)}
@@ -1074,92 +1074,7 @@ export const SettingsView: React.FC = () => {
           </button>
         }
       >
-        <div className="text-xs sm:text-sm text-[#6e6e73] leading-relaxed space-y-4">
-          {activeInfoModal === 'about' && (
-            <>
-              <p>
-                <strong className="text-[#1d1d1f]">OVELIS</strong> is a private Personal Life Operating System designed to help you manage everyday finances, work records, salary calculations, savings reserves, and milestone goals in a unified workspace.
-              </p>
-              <p>
-                Developed by Musthafa CZ. Built with React 19, TypeScript, Vite, and Supabase with Row-Level Security.
-              </p>
-              <div className="pt-2">
-                <a
-                  href="https://github.com/musthafacz13-hub/XOS"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={SECONDARY_BUTTON_CLASS}
-                >
-                  <span>View GitHub Repository</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-            </>
-          )}
-
-          {activeInfoModal === 'privacy' && (
-            <>
-              <h4 className="font-semibold text-[#1d1d1f]">1. Information We Process</h4>
-              <p>
-                OVELIS operates entirely within your private user account secured by Supabase Authentication. We process only the financial records, attendance entries, goals, savings, and settings you explicitly enter.
-              </p>
-              <h4 className="font-semibold text-[#1d1d1f]">2. Data Storage &amp; Security</h4>
-              <p>
-                All application data is stored securely in your private Supabase database instance protected by PostgreSQL Row-Level Security (RLS), ensuring that only authenticated owners can access their records.
-              </p>
-              <h4 className="font-semibold text-[#1d1d1f]">3. Cookies &amp; Sessions</h4>
-              <p>
-                We use standard session tokens solely for authentication and keeping you signed in. We do not use third-party advertising cookies or trackers.
-              </p>
-              <h4 className="font-semibold text-[#1d1d1f]">4. Data Export &amp; Deletion</h4>
-              <p>
-                You retain full ownership of your data. You can export complete multi-page PDF reports or JSON backups at any time from Settings, or permanently reset your transactional data using the account reset utility.
-              </p>
-            </>
-          )}
-
-          {activeInfoModal === 'terms' && (
-            <>
-              <h4 className="font-semibold text-[#1d1d1f]">1. Acceptance of Terms</h4>
-              <p>
-                By accessing or using OVELIS, you agree to these terms for personal, non-commercial productivity use.
-              </p>
-              <h4 className="font-semibold text-[#1d1d1f]">2. Open-Source Software</h4>
-              <p>
-                OVELIS is provided as open-source software under standard licensing. It is provided &ldquo;as is&rdquo; without warranty of any kind, express or implied.
-              </p>
-              <h4 className="font-semibold text-[#1d1d1f]">3. User Responsibility</h4>
-              <p>
-                You are solely responsible for maintaining the confidentiality of your account credentials and the accuracy of the financial and attendance data you record.
-              </p>
-              <h4 className="font-semibold text-[#1d1d1f]">4. Availability</h4>
-              <p>
-                While OVELIS is designed for reliable daily performance, we do not guarantee uninterrupted uptime or permanent offline data retention beyond your browser and database storage state.
-              </p>
-            </>
-          )}
-
-          {activeInfoModal === 'faq' && (
-            <div className="space-y-4">
-              <div>
-                <h5 className="font-semibold text-[#1d1d1f]">How does OVELIS protect my financial and personal data?</h5>
-                <p className="mt-1">OVELIS uses Supabase authentication and strict PostgreSQL Row-Level Security (RLS) policies. Your records are isolated to your account and never shared or exposed publicly.</p>
-              </div>
-              <div>
-                <h5 className="font-semibold text-[#1d1d1f]">How does OVELIS calculate my earned salary?</h5>
-                <p className="mt-1">Set your Daily Salary in Finance Settings. Each Present Full Day earns 100%, Present Half Day earns 50%, and Absent or Holiday earns ₹0.</p>
-              </div>
-              <div>
-                <h5 className="font-semibold text-[#1d1d1f]">Can I export my data or install OVELIS as an app?</h5>
-                <p className="mt-1">Yes. You can export comprehensive PDF reports or JSON backups from Settings, and install OVELIS as a Progressive Web App (PWA) on your desktop or mobile device.</p>
-              </div>
-              <div>
-                <h5 className="font-semibold text-[#1d1d1f]">How do I reset my account data if needed?</h5>
-                <p className="mt-1">You can permanently delete all transactional records (expenses, income, attendance, goals, savings, and notes) while preserving your account and settings using the &ldquo;Reset All App Data&rdquo; option in Settings.</p>
-              </div>
-            </div>
-          )}
-        </div>
+        {activeInfoModal && <SettingsInfoModalContent modalType={activeInfoModal} />}
       </Modal>
     </div>
   );
