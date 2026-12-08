@@ -17,6 +17,7 @@ import {
   calculateDebtSummary,
   calculateFinancialTotals,
   calculateMonthlySalarySummary,
+  filterTransactionsByDateBounds,
   isSalaryConfigured,
   resolveDebtsWithRepayments,
   resolveGoalsWithSavings
@@ -123,9 +124,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [data.savingsGoals, archivedGoalSavingsIds]
   );
 
+  const filteredSavingsTransactions = useMemo(() => {
+    if (!periodDataMatchesActiveFilter || !dashboardPeriod.data) {
+      return [];
+    }
+    return filterTransactionsByDateBounds(
+      data.savingsTransactions,
+      dashboardPeriod.data.startDate,
+      dashboardPeriod.data.endDate
+    );
+  }, [periodDataMatchesActiveFilter, dashboardPeriod.data, data.savingsTransactions]);
+
   const financialTotals = useMemo(
-    () => calculateFinancialTotals(filteredIncomes, filteredExpenses, activeSavingsGoals, data.savingsTransactions),
-    [filteredIncomes, filteredExpenses, activeSavingsGoals, data.savingsTransactions]
+    () =>
+      calculateFinancialTotals(
+        filteredIncomes,
+        filteredExpenses,
+        activeSavingsGoals,
+        filteredSavingsTransactions
+      ),
+    [filteredIncomes, filteredExpenses, activeSavingsGoals, filteredSavingsTransactions]
   );
 
   const globalTotals = useMemo(
@@ -303,19 +321,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-          {/* Focal Liquid Balance Anchor */}
-          <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#6e6e73]">Available Money</span>
-              <span className="text-[#0071e3]">
-                <XOSModuleIcon name="dashboard" isActive size={16} />
-              </span>
-            </div>
-            <div>
-              <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1d1d1f] leading-tight">
-                {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+          {/* Focal Liquid Balance & Total Outflow Anchor */}
+          <div className="lg:col-span-4 flex flex-col gap-3">
+            <div className="flex-1 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#6e6e73]">Available Money</span>
+                <span className="text-[#0071e3]">
+                  <XOSModuleIcon name="dashboard" isActive size={16} />
+                </span>
               </div>
-              <p className="mt-1.5 text-xs text-[#86868b]">Total liquid cash balance across accounts</p>
+              <div>
+                <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1d1d1f] leading-tight">
+                  {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+                </div>
+                <p className="mt-1.5 text-xs text-[#86868b]">Total liquid cash balance across accounts</p>
+              </div>
+            </div>
+
+            <div
+              aria-busy={isPeriodLoading}
+              className="rounded-2xl bg-white border border-black/[0.06] p-5 flex flex-col justify-between gap-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#6e6e73]">Total Outflow</span>
+                <span className="text-[11px] text-[#86868b] truncate">{periodLabel}</span>
+              </div>
+              <div
+                className={`text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#1d1d1f] transition-opacity ${
+                  isPeriodLoading ? 'opacity-60' : 'opacity-100'
+                }`}
+              >
+                {isPeriodLoading && !periodDataMatchesActiveFilter ? (
+                  <span className="text-base font-medium text-[#6e6e73] font-sans">Loading...</span>
+                ) : (
+                  formatCurrency(financialTotals.totalOutflow, data.settings.currency)
+                )}
+              </div>
+              <span className="text-xs text-[#86868b] font-mono tabular-nums">
+                {financialTotals.goalAllocations > 0
+                  ? `Expenses ${formatCurrency(financialTotals.totalExpenses, data.settings.currency)} + Goal allocations ${formatCurrency(financialTotals.goalAllocations, data.settings.currency)}`
+                  : `Expenses + Goal allocations · ${periodLabel}`}
+              </span>
             </div>
           </div>
 

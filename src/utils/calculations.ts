@@ -60,6 +60,21 @@ export function filterRecordsByDateRange<T extends { date: string }>(
   });
 }
 
+export function filterTransactionsByDateBounds<T extends { date?: string }>(
+  records: T[],
+  startDate?: string,
+  endDate?: string
+): T[] {
+  if (!startDate && !endDate) return records;
+  return records.filter(record => {
+    const rawDate = typeof record?.date === 'string' ? record.date.trim().slice(0, 10) : '';
+    if (!rawDate) return false;
+    if (startDate && rawDate < startDate) return false;
+    if (endDate && rawDate > endDate) return false;
+    return true;
+  });
+}
+
 export function resolveAttendanceDayType(
   recordOrDayType?: AttendanceDayType | Pick<AttendanceRecord, 'status' | 'dayType'> | null
 ): AttendanceDayType {
@@ -348,13 +363,20 @@ export function calculateFinancialTotals(
   // Current balance in savings
   const currentSavingsBalance = savingsGoals.reduce((sum, g) => sum + (g.currentAmount || 0), 0);
 
-  // Available cash balance = Total Income - Total Expenses - Net transferred to Savings
+  // Net Goal/Savings Allocations & Total Outflow (Expenses + Goal/Savings Allocations)
   const netSavingsTransfer = Math.max(0, totalSavingsDeposits - totalSavingsWithdrawals);
+  const totalOutflow = totalExpenses + netSavingsTransfer;
+  // Available cash balance = Total Income - Total Expenses - Net transferred to Savings
   const availableBalance = totalIncome - totalExpenses - netSavingsTransfer;
 
   return {
     totalIncome: Number(totalIncome.toFixed(2)),
     totalExpenses: Number(totalExpenses.toFixed(2)),
+    totalSavingsDeposits: Number(totalSavingsDeposits.toFixed(2)),
+    totalSavingsWithdrawals: Number(totalSavingsWithdrawals.toFixed(2)),
+    netSavingsTransfer: Number(netSavingsTransfer.toFixed(2)),
+    goalAllocations: Number(netSavingsTransfer.toFixed(2)),
+    totalOutflow: Number(totalOutflow.toFixed(2)),
     availableBalance: Number(availableBalance.toFixed(2)),
     currentSavingsBalance: Number(currentSavingsBalance.toFixed(2)),
     netCashFlow: Number((totalIncome - totalExpenses).toFixed(2))

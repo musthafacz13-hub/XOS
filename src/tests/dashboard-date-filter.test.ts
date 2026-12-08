@@ -17,7 +17,8 @@ import {
   calculateAttendanceStats,
   calculateFinancialTotals,
   calculateMonthlySalarySummary,
-  filterRecordsByDateRange
+  filterRecordsByDateRange,
+  filterTransactionsByDateBounds
 } from '../utils/calculations';
 import { formatHumanDate } from '../utils/formatters';
 import type {
@@ -334,27 +335,34 @@ function runDashboardDateFilterTests() {
   const globalTotals = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions);
   // (1000 + 2500 + 300) - (400 + 600 + 50) - 500 = 3800 - 1050 - 500 = 2250
   assert(globalTotals.availableBalance === 2250, `Global Available Money stays 2250 (got ${globalTotals.availableBalance})`);
+  assert(globalTotals.totalOutflow === 1550, `Global Total Outflow = Expenses (1050) + Goal Allocation (500) = 1550 (got ${globalTotals.totalOutflow})`);
 
-  // Custom range (2026-11-12 .. 2026-11-18) -> includes i2 (2500) and e2 (600)
+  // Custom range (2026-11-12 .. 2026-11-18) -> includes i2 (2500) and e2 (600); st1 (2026-11-05) excluded
   const customIncomes = filterRecordsByDateRange(incomes, 'custom', '2026-11-12', '2026-11-18', refToday);
   const customExpenses = filterRecordsByDateRange(expenses, 'custom', '2026-11-12', '2026-11-18', refToday);
-  const customTotals = calculateFinancialTotals(customIncomes, customExpenses, savingsGoals, savingsTransactions);
+  const customSavingsTx = filterTransactionsByDateBounds(savingsTransactions, '2026-11-12', '2026-11-18');
+  const customTotals = calculateFinancialTotals(customIncomes, customExpenses, savingsGoals, customSavingsTx);
   assert(customIncomes.length === 1 && customTotals.totalIncome === 2500, 'Custom range Income Summary & count accurate');
   assert(customExpenses.length === 1 && customTotals.totalExpenses === 600, 'Custom range Expense Summary & count accurate');
+  assert(customTotals.goalAllocations === 0 && customTotals.totalOutflow === 600, 'Custom range Total Outflow excludes Nov 5 goal deposit');
 
   // Today -> includes i3 (300) and e3 (50)
   const todayIncomes = filterRecordsByDateRange(incomes, 'today', undefined, undefined, refToday);
   const todayExpenses = filterRecordsByDateRange(expenses, 'today', undefined, undefined, refToday);
-  const todayTotals = calculateFinancialTotals(todayIncomes, todayExpenses, savingsGoals, savingsTransactions);
+  const todaySavingsTx = filterTransactionsByDateBounds(savingsTransactions, '2026-11-29', '2026-11-29');
+  const todayTotals = calculateFinancialTotals(todayIncomes, todayExpenses, savingsGoals, todaySavingsTx);
   assert(todayIncomes.length === 1 && todayTotals.totalIncome === 300, 'Today Income Summary & count accurate');
   assert(todayExpenses.length === 1 && todayTotals.totalExpenses === 50, 'Today Expense Summary & count accurate');
+  assert(todayTotals.totalOutflow === 50, 'Today Total Outflow matches today expenses');
 
-  // This Month (2026-11) -> includes i2+i3 (2800) and e2+e3 (650)
+  // This Month (2026-11) -> includes i2+i3 (2800), e2+e3 (650), and st1 (500 on 2026-11-05)
   const monthIncomes = filterRecordsByDateRange(incomes, 'this_month', undefined, undefined, refToday);
   const monthExpenses = filterRecordsByDateRange(expenses, 'this_month', undefined, undefined, refToday);
-  const monthTotals = calculateFinancialTotals(monthIncomes, monthExpenses, savingsGoals, savingsTransactions);
+  const monthSavingsTx = filterTransactionsByDateBounds(savingsTransactions, '2026-11-01', '2026-11-29');
+  const monthTotals = calculateFinancialTotals(monthIncomes, monthExpenses, savingsGoals, monthSavingsTx);
   assert(monthIncomes.length === 2 && monthTotals.totalIncome === 2800, 'This Month Income Summary & count accurate');
-  assert(monthExpenses.length === 2 && monthTotals.totalExpenses === 650, 'This Month Expense Summary & count accurate');
+  assert(monthExpenses.length === 2 && monthTotals.totalExpenses === 650, 'This Month Expense Summary keeps expenses separate (650)');
+  assert(monthTotals.goalAllocations === 500 && monthTotals.totalOutflow === 1150, 'This Month Total Outflow = Expenses (650) + Goal Allocation (500) = 1150');
 
   // Monthly salary & attendance stats remain strictly scoped to the current month (2026-11)
   const salaryConfig: SalaryConfig = { dailyBaseSalary: 600, isConfigured: true, currency: 'INR' };
