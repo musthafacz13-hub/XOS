@@ -31,7 +31,7 @@ function resolveSiteOrigin(): string | null {
       // Ignore malformed candidate
     }
   }
-  return null;
+  return 'https://xos-chi.vercel.app';
 }
 
 function buildStatic404Html(): string {
@@ -93,6 +93,7 @@ export default defineConfig(() => {
             /^\/manifest\.webmanifest$/,
             /^\/robots\.txt$/,
             /^\/sitemap\.xml$/,
+            /^\/llms\.txt$/,
             /^\/404\.html$/,
           ],
           runtimeCaching: [
@@ -175,6 +176,8 @@ export default defineConfig(() => {
           const robotsLines = [
             'User-agent: *',
             'Allow: /',
+            'Allow: /llms.txt',
+            'Allow: /sitemap.xml',
             'Disallow: /auth/',
             'Disallow: /login',
             'Disallow: /signup',
@@ -247,6 +250,11 @@ export default defineConfig(() => {
               {
                 name: 'vendor-pdf',
                 test: /[\\/]node_modules[\\/](jspdf|jspdf-autotable|fflate)[\\/]/,
+                priority: 15,
+              },
+              {
+                name: 'vendor-zod',
+                test: /[\\/]node_modules[\\/]zod[\\/]/,
                 priority: 15,
               },
             ],

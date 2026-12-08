@@ -2490,11 +2490,56 @@ export const repository = {
       const trimmedNotes = expense.notes?.trim() ? expense.notes.trim() : null;
       const requestStartedMs = Date.now();
 
+      const reconciledIds = new Set<string>();
+      const tryFindExistingExpense = async (): Promise<any | null> => {
+        try {
+          let checkQuery: any = ctx.client
+            .from('expenses')
+            .select('*')
+            .eq('user_id', ctx.user.id)
+            .eq('expense_date', expense.date)
+            .order('created_at', { ascending: false });
+          if (typeof checkQuery.limit === 'function') {
+            checkQuery = checkQuery.limit(10);
+          }
+          const { data: recentRows, error: checkErr } = await checkQuery;
+          if (!checkErr && Array.isArray(recentRows)) {
+            const matched = recentRows.find((row: any) => {
+              if (!row || !row.id) return false;
+              if (
+                knownIds.has(row.id) ||
+                reconciledIds.has(row.id) ||
+                memoryState.expenses.some(e => e.id === row.id)
+              ) {
+                return false;
+              }
+              const titleMatch = String(row.title || '').trim() === trimmedTitle;
+              const amtMatch = Math.abs(Number(row.amount) - roundedAmount) < 0.005;
+              const catMatch = row.category === expense.category;
+              const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
+              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 300000;
+              return titleMatch && amtMatch && catMatch && recentEnough;
+            });
+            if (matched) {
+              reconciledIds.add(matched.id);
+              return matched;
+            }
+          }
+        } catch {
+          // Ignore reconciliation lookup failure and fall back to original error
+        }
+        return null;
+      };
+
+      const maxRetries = 2;
       let data: any = null;
       let error: any = null;
-      try {
-        const res = await apiOptimization.withRetry(async () => {
-          return await ctx.client
+
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        data = null;
+        error = null;
+        try {
+          const res = await ctx.client
             .from('expenses')
             .insert({
               user_id: ctx.user.id,
@@ -2512,43 +2557,40 @@ export const repository = {
             })
             .select()
             .single();
-        }, 2, 250);
-        data = res.data;
-        error = res.error;
-      } catch (thrown) {
-        error = thrown;
-      }
-
-      if ((error || !data) && ['abort', 'timeout', 'network'].includes(classifyFetchError(error))) {
-        try {
-          let checkQuery: any = ctx.client
-            .from('expenses')
-            .select('*')
-            .eq('user_id', ctx.user.id)
-            .eq('expense_date', expense.date)
-            .order('created_at', { ascending: false });
-          if (typeof checkQuery.limit === 'function') {
-            checkQuery = checkQuery.limit(10);
-          }
-          const { data: recentRows, error: checkErr } = await checkQuery;
-          if (!checkErr && Array.isArray(recentRows)) {
-            const matched = recentRows.find((row: any) => {
-              if (!row || !row.id || knownIds.has(row.id)) return false;
-              const titleMatch = String(row.title || '').trim() === trimmedTitle;
-              const amtMatch = Math.abs(Number(row.amount) - expense.amount) < 0.005;
-              const catMatch = row.category === expense.category;
-              const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
-              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 300000;
-              return titleMatch && amtMatch && catMatch && recentEnough;
-            });
-            if (matched) {
-              data = matched;
-              error = null;
-            }
-          }
-        } catch {
-          // Keep original abort/timeout error
+          data = res.data;
+          error = res.error;
+        } catch (thrown) {
+          error = thrown;
         }
+
+        if (data && !error) {
+          break;
+        }
+
+        const kind = classifyFetchError(error);
+        const status = Number((error as any)?.status || (error as any)?.statusCode || 0);
+        const isTransient =
+          kind === 'abort' ||
+          kind === 'timeout' ||
+          kind === 'network' ||
+          status === 429 ||
+          status >= 500;
+
+        if (kind === 'abort' || kind === 'timeout' || kind === 'network') {
+          const matched = await tryFindExistingExpense();
+          if (matched) {
+            data = matched;
+            error = null;
+            break;
+          }
+        }
+
+        if (!isTransient || attempt === maxRetries) {
+          break;
+        }
+
+        const delayMs = 250 * Math.pow(2, attempt) + Math.random() * 100;
+        await new Promise(resolve => setTimeout(resolve, delayMs));
       }
 
       if (error || !data) {
@@ -2853,32 +2895,8 @@ export const repository = {
       const trimmedTitle = income.title.trim();
       const requestStartedMs = Date.now();
 
-      let data: any = null;
-      let error: any = null;
-      try {
-        const res = await apiOptimization.withRetry(async () => {
-          return await ctx.client
-            .from('incomes')
-            .insert({
-              user_id: ctx.user.id,
-              title: trimmedTitle,
-              amount: roundedAmount,
-              source: income.source,
-              income_date: income.date,
-              income_time: formattedTime,
-              notes: income.notes?.trim() ? income.notes.trim() : null,
-              salary_payout_id: income.salaryPayoutId || null
-            })
-            .select()
-            .single();
-        }, 2, 250);
-        data = res.data;
-        error = res.error;
-      } catch (thrown) {
-        error = thrown;
-      }
-
-      if ((error || !data) && ['abort', 'timeout', 'network'].includes(classifyFetchError(error))) {
+      const reconciledIds = new Set<string>();
+      const tryFindExistingIncome = async (): Promise<any | null> => {
         try {
           let checkQuery: any = ctx.client
             .from('incomes')
@@ -2892,22 +2910,88 @@ export const repository = {
           const { data: recentRows, error: checkErr } = await checkQuery;
           if (!checkErr && Array.isArray(recentRows)) {
             const matched = recentRows.find((row: any) => {
-              if (!row || !row.id || knownIds.has(row.id)) return false;
+              if (!row || !row.id) return false;
+              if (
+                knownIds.has(row.id) ||
+                reconciledIds.has(row.id) ||
+                memoryState.incomes.some(i => i.id === row.id)
+              ) {
+                return false;
+              }
               const titleMatch = String(row.title || '').trim() === trimmedTitle;
-              const amtMatch = Math.abs(Number(row.amount) - income.amount) < 0.005;
+              const amtMatch = Math.abs(Number(row.amount) - roundedAmount) < 0.005;
               const srcMatch = row.source === income.source;
               const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
               const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 300000;
               return titleMatch && amtMatch && srcMatch && recentEnough;
             });
             if (matched) {
-              data = matched;
-              error = null;
+              reconciledIds.add(matched.id);
+              return matched;
             }
           }
         } catch {
-          // Keep original abort/timeout error
+          // Ignore reconciliation lookup failure and fall back to original error
         }
+        return null;
+      };
+
+      const maxRetries = 2;
+      let data: any = null;
+      let error: any = null;
+
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        data = null;
+        error = null;
+        try {
+          const res = await ctx.client
+            .from('incomes')
+            .insert({
+              user_id: ctx.user.id,
+              title: trimmedTitle,
+              amount: roundedAmount,
+              source: income.source,
+              income_date: income.date,
+              income_time: formattedTime,
+              notes: income.notes?.trim() ? income.notes.trim() : null,
+              salary_payout_id: income.salaryPayoutId || null
+            })
+            .select()
+            .single();
+          data = res.data;
+          error = res.error;
+        } catch (thrown) {
+          error = thrown;
+        }
+
+        if (data && !error) {
+          break;
+        }
+
+        const kind = classifyFetchError(error);
+        const status = Number((error as any)?.status || (error as any)?.statusCode || 0);
+        const isTransient =
+          kind === 'abort' ||
+          kind === 'timeout' ||
+          kind === 'network' ||
+          status === 429 ||
+          status >= 500;
+
+        if (kind === 'abort' || kind === 'timeout' || kind === 'network') {
+          const matched = await tryFindExistingIncome();
+          if (matched) {
+            data = matched;
+            error = null;
+            break;
+          }
+        }
+
+        if (!isTransient || attempt === maxRetries) {
+          break;
+        }
+
+        const delayMs = 250 * Math.pow(2, attempt) + Math.random() * 100;
+        await new Promise(resolve => setTimeout(resolve, delayMs));
       }
 
       if (error || !data) {
@@ -3639,7 +3723,7 @@ export const repository = {
         error = thrown;
       }
 
-      if ((error || !dbTx) && ['abort', 'timeout'].includes(classifyFetchError(error))) {
+      if ((error || !dbTx) && ['abort', 'timeout', 'network'].includes(classifyFetchError(error))) {
         try {
           let checkQuery: any = ctx.client
             .from('savings_transactions')
@@ -4690,18 +4774,63 @@ export const repository = {
       }
       return false;
     }
+    if (typeof jsonString !== 'string' || !jsonString.trim() || jsonString.length > 5 * 1024 * 1024) {
+      return false;
+    }
     try {
-      const data = JSON.parse(jsonString);
-      if (data.settings) memoryState.settings = { ...createDefaultSettings(), ...data.settings };
-      if (Array.isArray(data.goals)) memoryState.goals = [...data.goals];
-      if (Array.isArray(data.expenses)) memoryState.expenses = [...data.expenses];
-      if (Array.isArray(data.incomes)) memoryState.incomes = [...data.incomes];
-      if (Array.isArray(data.attendance)) memoryState.attendance = [...data.attendance];
-      if (Array.isArray(data.savingsGoals)) memoryState.savingsGoals = [...data.savingsGoals];
-      if (Array.isArray(data.savingsTransactions)) memoryState.savingsTransactions = [...data.savingsTransactions];
-      if (Array.isArray(data.salaryPayouts)) memoryState.salaryPayouts = [...data.salaryPayouts];
-      if (Array.isArray(data.debts)) memoryState.debts = [...data.debts];
-      if (Array.isArray(data.debtRepayments)) memoryState.debtRepayments = [...data.debtRepayments];
+      const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+      const sanitizeValue = (val: unknown, depth = 0): unknown => {
+        if (depth > 16 || val === null || typeof val !== 'object') return val;
+        if (Array.isArray(val)) return val.map(item => sanitizeValue(item, depth + 1));
+        const clean: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          if (FORBIDDEN_KEYS.has(k)) continue;
+          clean[k] = sanitizeValue(v, depth + 1);
+        }
+        return clean;
+      };
+      const filterObjectArray = <T>(raw: unknown, maxItems = 5000): T[] | null => {
+        if (!Array.isArray(raw)) return null;
+        return raw
+          .slice(0, maxItems)
+          .filter((item): item is T => Boolean(item) && typeof item === 'object' && !Array.isArray(item));
+      };
+
+      const parsed = sanitizeValue(JSON.parse(jsonString));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      const data = parsed as Record<string, unknown>;
+
+      if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+        const defaults = createDefaultSettings();
+        const incoming = data.settings as Partial<typeof defaults>;
+        memoryState.settings = {
+          ...defaults,
+          ...incoming,
+          profile: { ...defaults.profile, ...(incoming.profile || {}) },
+          salaryConfig: { ...defaults.salaryConfig, ...(incoming.salaryConfig || {}) }
+        };
+      }
+      const goals = filterObjectArray<Goal>(data.goals);
+      if (goals) memoryState.goals = goals;
+      const expenses = filterObjectArray<Expense>(data.expenses, 10000);
+      if (expenses) memoryState.expenses = expenses;
+      const incomes = filterObjectArray<Income>(data.incomes, 10000);
+      if (incomes) memoryState.incomes = incomes;
+      const attendance = filterObjectArray<AttendanceRecord>(data.attendance, 5000);
+      if (attendance) memoryState.attendance = attendance;
+      const savingsGoals = filterObjectArray<SavingsGoal>(data.savingsGoals);
+      if (savingsGoals) memoryState.savingsGoals = savingsGoals;
+      const savingsTransactions = filterObjectArray<SavingsTransaction>(data.savingsTransactions, 10000);
+      if (savingsTransactions) memoryState.savingsTransactions = savingsTransactions;
+      const salaryPayouts = filterObjectArray<SalaryPayout>(data.salaryPayouts);
+      if (salaryPayouts) memoryState.salaryPayouts = salaryPayouts;
+      const debts = filterObjectArray<DebtRecord>(data.debts);
+      if (debts) memoryState.debts = debts;
+      const debtRepayments = filterObjectArray<DebtRepayment>(data.debtRepayments, 10000);
+      if (debtRepayments) memoryState.debtRepayments = debtRepayments;
+
       invalidateDashboardPeriodCache(true);
       notifyListeners();
       return true;

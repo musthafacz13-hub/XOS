@@ -406,6 +406,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                 <input
                   type="text"
                   required
+                  maxLength={120}
                   placeholder="e.g. Groceries"
                   value={expenseTitle}
                   onChange={(e) => setExpenseTitle(e.target.value)}
@@ -417,6 +418,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                 <input
                   type="number"
                   step="0.01"
+                  min="0.01"
                   required
                   placeholder="0.00"
                   value={expenseAmount}
@@ -469,6 +471,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                 <label className={LABEL_CLASS}>Notes</label>
                 <input
                   type="text"
+                  maxLength={500}
                   placeholder="Short description"
                   value={expenseNotes}
                   onChange={(e) => setExpenseNotes(e.target.value)}
@@ -478,7 +481,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
             </div>
 
             <div className="pt-3 flex justify-end gap-2 border-t border-black/[0.06]">
-              <button type="button" disabled={isSubmitting} onClick={onClose} className={SECONDARY_BUTTON_CLASS}>
+              <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                 Cancel
               </button>
               <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
@@ -496,6 +499,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                 <input
                   type="text"
                   required
+                  maxLength={120}
                   placeholder="e.g. Monthly Salary"
                   value={incomeTitle}
                   onChange={(e) => setIncomeTitle(e.target.value)}
@@ -507,6 +511,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                 <input
                   type="number"
                   step="0.01"
+                  min="0.01"
                   required
                   placeholder="0.00"
                   value={incomeAmount}
@@ -544,6 +549,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               <label className={LABEL_CLASS}>Notes</label>
               <input
                 type="text"
+                maxLength={500}
                 placeholder="Additional details"
                 value={incomeNotes}
                 onChange={(e) => setIncomeNotes(e.target.value)}
@@ -552,7 +558,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
             </div>
 
             <div className="pt-3 flex justify-end gap-2 border-t border-black/[0.06]">
-              <button type="button" disabled={isSubmitting} onClick={onClose} className={SECONDARY_BUTTON_CLASS}>
+              <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                 Cancel
               </button>
               <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
@@ -638,6 +644,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               <label className={LABEL_CLASS}>Notes</label>
               <input
                 type="text"
+                maxLength={500}
                 placeholder="Optional note"
                 value={attNotes}
                 onChange={(e) => setAttNotes(e.target.value)}
@@ -646,7 +653,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
             </div>
 
             <div className="pt-3 flex justify-end gap-2 border-t border-black/[0.06]">
-              <button type="button" disabled={isSubmitting} onClick={onClose} className={SECONDARY_BUTTON_CLASS}>
+              <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                 Cancel
               </button>
               <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
@@ -663,6 +670,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               <input
                 type="text"
                 required
+                maxLength={120}
                 placeholder="e.g. Emergency buffer"
                 value={goalTitle}
                 onChange={(e) => setGoalTitle(e.target.value)}
@@ -726,7 +734,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
             </div>
 
             <div className="pt-3 flex justify-end gap-2 border-t border-black/[0.06]">
-              <button type="button" disabled={isSubmitting} onClick={onClose} className={SECONDARY_BUTTON_CLASS}>
+              <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                 Cancel
               </button>
               <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
@@ -774,6 +782,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                     <input
                       type="number"
                       step="0.01"
+                      min="0.01"
                       required
                       placeholder="0.00"
                       value={savingsAmount}
@@ -784,7 +793,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                 </div>
 
                 <div className="pt-3 flex justify-end gap-2 border-t border-black/[0.06]">
-                  <button type="button" disabled={isSubmitting} onClick={onClose} className={SECONDARY_BUTTON_CLASS}>
+                  <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                     Cancel
                   </button>
                   <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>

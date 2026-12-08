@@ -1,8 +1,15 @@
 import { handleTranscribeRequest } from '../_lib/aiHandler.js';
+import {
+  applyApiSecurityHeaders,
+  enforceAiRateLimit,
+  parseAndValidateJsonRequest
+} from '../_lib/httpSecurity.js';
 
 interface VercelReq {
   method?: string;
   body?: unknown;
+  ip?: string;
+  socket?: { remoteAddress?: string };
   headers: Record<string, string | string[] | undefined>;
 }
 
@@ -12,26 +19,8 @@ interface VercelRes {
   setHeader: (name: string, value: string) => void;
 }
 
-function normalizeBody(raw: unknown): unknown {
-  if (Buffer.isBuffer(raw)) {
-    try {
-      return JSON.parse(raw.toString('utf8'));
-    } catch {
-      return null;
-    }
-  }
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return null;
-    }
-  }
-  return raw;
-}
-
 export default async function handler(req: VercelReq, res: VercelRes): Promise<void> {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  applyApiSecurityHeaders(res);
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     res.status(405).json({
@@ -43,8 +32,20 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     return;
   }
 
+  const rateCheck = enforceAiRateLimit(req, res);
+  if (!rateCheck.allowed) {
+    res.status(rateCheck.status).json(rateCheck.body);
+    return;
+  }
+
+  const parsed = parseAndValidateJsonRequest(req);
+  if (!parsed.ok) {
+    res.status(parsed.status).json(parsed.body);
+    return;
+  }
+
   try {
-    const result = await handleTranscribeRequest(normalizeBody(req.body), req.headers.authorization);
+    const result = await handleTranscribeRequest(parsed.body, req.headers.authorization);
     res.status(result.status).json(result.body);
   } catch (err) {
     console.error(JSON.stringify({

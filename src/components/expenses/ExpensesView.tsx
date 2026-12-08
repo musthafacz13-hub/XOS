@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useId } from 'react';
+import React, { useDeferredValue, useEffect, useState, useMemo, useRef, useId } from 'react';
 import { CreditCard, Plus, Trash2, Edit3 } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
@@ -28,8 +28,14 @@ export const ExpensesView: React.FC = () => {
   const data = useXOSData();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('all');
+  const [visibleLimit, setVisibleLimit] = useState(50);
+
+  useEffect(() => {
+    setVisibleLimit(50);
+  }, [deferredSearchQuery, selectedCategory, selectedPaymentMethod]);
 
   // Confirmation dialog state
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -150,7 +156,7 @@ export const ExpensesView: React.FC = () => {
   };
 
   const filteredExpenses = useMemo(() => {
-    const q = searchQuery.toLowerCase();
+    const q = deferredSearchQuery.toLowerCase();
     return data.expenses.filter(e => {
       if (selectedCategory !== 'all' && e.category !== selectedCategory) return false;
       if (selectedPaymentMethod !== 'all' && e.paymentMethod !== selectedPaymentMethod) return false;
@@ -163,7 +169,12 @@ export const ExpensesView: React.FC = () => {
       }
       return true;
     });
-  }, [data.expenses, selectedCategory, selectedPaymentMethod, searchQuery]);
+  }, [data.expenses, selectedCategory, selectedPaymentMethod, deferredSearchQuery]);
+
+  const visibleExpenses = useMemo(
+    () => filteredExpenses.slice(0, visibleLimit),
+    [filteredExpenses, visibleLimit]
+  );
 
   const totalExpenseSum = useMemo(
     () => filteredExpenses.reduce((sum, e) => sum + e.amount, 0),
@@ -337,7 +348,7 @@ export const ExpensesView: React.FC = () => {
         <>
           {/* Mobile List */}
           <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
-            {filteredExpenses.map((exp) => (
+            {visibleExpenses.map((exp) => (
                 <div key={exp.id} className="cv-auto p-4 space-y-2">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -399,7 +410,7 @@ export const ExpensesView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
-                {filteredExpenses.map((exp) => (
+                {visibleExpenses.map((exp) => (
                     <tr key={exp.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
                       <td className="py-3 px-4">
                         <span className="font-medium text-[#1d1d1f] block">
@@ -449,6 +460,30 @@ export const ExpensesView: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          {filteredExpenses.length > visibleExpenses.length && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
+              <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                Showing {visibleExpenses.length} of {filteredExpenses.length} expenses
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(limit => limit + 50)}
+                  className={SECONDARY_BUTTON_CLASS}
+                >
+                  Show 50 more
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(filteredExpenses.length)}
+                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
+                >
+                  Show all
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -501,6 +536,7 @@ export const ExpensesView: React.FC = () => {
               <input
                 type="text"
                 required
+                maxLength={120}
                 placeholder="e.g. Grocery supplies"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -512,6 +548,7 @@ export const ExpensesView: React.FC = () => {
               <input
                 type="number"
                 step="0.01"
+                min="0.01"
                 required
                 placeholder="0.00"
                 value={amount}
@@ -575,6 +612,7 @@ export const ExpensesView: React.FC = () => {
               <label className={LABEL_CLASS}>Notes</label>
               <input
                 type="text"
+                maxLength={500}
                 placeholder="Optional memo"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}

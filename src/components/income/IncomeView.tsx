@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useId } from 'react';
+import React, { useDeferredValue, useEffect, useState, useMemo, useRef, useId } from 'react';
 import { TrendingUp, Plus, Trash2, Edit3 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
@@ -28,7 +28,13 @@ export const IncomeView: React.FC = () => {
   const data = useXOSData();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedSource, setSelectedSource] = useState<string>('all');
+  const [visibleLimit, setVisibleLimit] = useState(50);
+
+  useEffect(() => {
+    setVisibleLimit(50);
+  }, [deferredSearchQuery, selectedSource]);
 
   // Confirmation dialog state
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -140,7 +146,7 @@ export const IncomeView: React.FC = () => {
   );
 
   const filteredIncomes = useMemo(() => {
-    const q = searchQuery.toLowerCase();
+    const q = deferredSearchQuery.toLowerCase();
     return data.incomes.filter(i => {
       if (selectedSource !== 'all' && i.source !== selectedSource) return false;
       if (q) {
@@ -148,7 +154,12 @@ export const IncomeView: React.FC = () => {
       }
       return true;
     });
-  }, [data.incomes, selectedSource, searchQuery]);
+  }, [data.incomes, selectedSource, deferredSearchQuery]);
+
+  const visibleIncomes = useMemo(
+    () => filteredIncomes.slice(0, visibleLimit),
+    [filteredIncomes, visibleLimit]
+  );
 
   const totalIncomeSum = useMemo(
     () => filteredIncomes.reduce((sum, i) => sum + i.amount, 0),
@@ -299,7 +310,7 @@ export const IncomeView: React.FC = () => {
         <>
           {/* Mobile List */}
           <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
-            {filteredIncomes.map((inc) => {
+            {visibleIncomes.map((inc) => {
               const isSynced = Boolean(inc.salaryPayoutId && syncedPayoutIds.has(inc.salaryPayoutId));
               return (
                 <div key={inc.id} className="cv-auto p-4 space-y-2">
@@ -366,7 +377,7 @@ export const IncomeView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
-                {filteredIncomes.map((inc) => {
+                {visibleIncomes.map((inc) => {
                   const isSynced = Boolean(inc.salaryPayoutId && syncedPayoutIds.has(inc.salaryPayoutId));
                   return (
                     <tr key={inc.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
@@ -422,6 +433,30 @@ export const IncomeView: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          {filteredIncomes.length > visibleIncomes.length && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
+              <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                Showing {visibleIncomes.length} of {filteredIncomes.length} income entries
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(limit => limit + 50)}
+                  className={SECONDARY_BUTTON_CLASS}
+                >
+                  Show 50 more
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(filteredIncomes.length)}
+                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
+                >
+                  Show all
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -474,6 +509,7 @@ export const IncomeView: React.FC = () => {
               <input
                 type="text"
                 required
+                maxLength={120}
                 placeholder="e.g. Monthly Salary"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -485,6 +521,7 @@ export const IncomeView: React.FC = () => {
               <input
                 type="number"
                 step="0.01"
+                min="0.01"
                 required
                 placeholder="0.00"
                 value={amount}
@@ -533,6 +570,7 @@ export const IncomeView: React.FC = () => {
             <label className={LABEL_CLASS}>Notes</label>
             <input
               type="text"
+              maxLength={500}
               placeholder="Optional details"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}

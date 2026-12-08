@@ -1,0 +1,29 @@
+# OVELIS
+
+> OVELIS is a personal finance, debt ledger, work attendance, daily salary, savings, goals, notes, and bilingual AI insights web application (PWA). Public marketing information lives at the root URL (`/`), while all workspace data is private and isolated per authenticated user.
+
+## Canonical & Indexing Policy
+
+- Primary public page (indexable): `/`
+- Machine-readable summary: `/llms.txt`
+- XML Sitemap: `/sitemap.xml`
+- Robots policy: `/robots.txt`
+- Source repository: https://github.com/musthafacz13-hub/XOS
+- Non-indexable private/auth routes (`noindex, nofollow`): `/login`, `/signup`, `/magic-link`, `/forgot-password`, `/reset-password`, `/verify-email`, `/auth/callback`, and all authenticated workspace screens.
+
+## Core Modules
+
+- **Dashboard & Financial Overview**: Tracks Available Money (liquid cash balance), Income Summary, Expense Summary, Savings Reserves, Earned Salary, and Total Outflow (`Expenses + Goal/Savings Allocations`).
+- **Expenses & Income**: Categorized expense and income tracking with payment methods, recurring entries, date-range filtering, search, and CSV/PDF/JSON exports.
+- **Debt & Obligations**: Separate ledger for receivables (money others owe the user) and payables (money the user owes), with repayment history and remaining balances isolated from liquid cash totals until settled.
+- **Work Attendance & Daily Salary**: Daily calendar tracking (`Present - Full Day`, `Present - Half Day`, `Absent`, `Holiday`) and monthly salary calculation derived directly from the user's configured Daily Salary.
+- **Goals & Savings Reserves**: Dedicated savings funds linked to goals, direct income-to-goal allocations, deposits, withdrawals, and milestone tracking.
+- **Notes**: Searchable personal workspace notes with Markdown formatting, printable white-paper view, and atomic plan-to-expense conversion.
+- **Calculator & Reports**: Keyboard-accessible calculator aligned with the workspace design system, plus local printable PDF reports and portable JSON workspace backups.
+- **OVELIS AI**: English, Malayalam, and Manglish assistant supporting voice transcription, voice playback, grounded financial answers over the signed-in user's data, and editable preview cards requiring explicit user confirmation before saving any transaction.
+
+## Architecture & Security
+
+- **Frontend**: React 19, TypeScript, Tailwind CSS, Vite (installable Progressive Web App).
+- **Database & Auth**: Supabase Authentication (PKCE flow) with PostgreSQL Row-Level Security (RLS) scoped strictly to `auth.uid()`.
+- **AI Safety**: AI routes require valid Supabase user Bearer tokens, run server-side only without exposing provider keys to client bundles, and never auto-commit financial writes without user confirmation.

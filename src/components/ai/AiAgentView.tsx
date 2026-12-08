@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Mic,
@@ -53,11 +53,16 @@ import { formatRecordingDuration } from '../../services/ai/voiceUtils';
 import { XosModuleKey } from '../../services/ai/xosKnowledge';
 import { repository } from '../../services/repository';
 import { isSupabaseConfigured } from '../../services/supabase';
-import { ChatHistoryPanel } from './ChatHistoryPanel';
 import { OvelisAiLogo } from './JarvisLogo';
 import { NewChatButton } from './NewChatButton';
-import { TransactionPreviewCard } from './TransactionPreviewCard';
 import { VoiceOrb } from './VoiceOrb';
+
+const ChatHistoryPanel = lazy(() =>
+  import('./ChatHistoryPanel').then((m) => ({ default: m.ChatHistoryPanel }))
+);
+const TransactionPreviewCard = lazy(() =>
+  import('./TransactionPreviewCard').then((m) => ({ default: m.TransactionPreviewCard }))
+);
 
 interface AiAgentViewProps {
   onActivityChange?: (active: boolean) => void;
@@ -161,6 +166,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
   const [inputText, setInputText] = useState('');
   const [errorNotice, setErrorNotice] = useState<AgentErrorState | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
 
   const [pendingProposal, setPendingProposal] = useState<PendingTransactionProposal | null>(null);
   const [entryCatalog, setEntryCatalog] = useState<EntryCatalog | null>(null);
@@ -716,52 +722,63 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      let streamingAssistantMsgId: string | null = null;
 
       try {
-        // 1. Ensure an owned persistent conversation exists before sending/persisting messages
-        let targetConversationId = activeConversationIdRef.current;
-        if (!targetConversationId) {
-          const createdConv = await chatHistoryService.createConversation({
-            title: generateConversationTitleFromMessage(cleanQuery),
-            languagePreference: voiceRef.current?.voiceLanguage || 'ml-IN'
-          });
-          if (!mountedRef.current || requestEpochRef.current !== currentEpoch || controller.signal.aborted) {
-            voiceRef.current?.setVoiceState('idle');
-            return;
+        // 1. Kick off conversation creation & user message persistence in parallel with context hydration + AI streaming
+        const languagePref = voiceRef.current?.voiceLanguage || 'ml-IN';
+        let persistenceSetupError: string | null = null;
+        const conversationSetupPromise = (async (): Promise<string | null> => {
+          try {
+            let targetConversationId = activeConversationIdRef.current;
+            if (!targetConversationId) {
+              const createdConv = await chatHistoryService.createConversation({
+                title: generateConversationTitleFromMessage(cleanQuery),
+                languagePreference: languagePref
+              });
+              if (!mountedRef.current || requestEpochRef.current !== currentEpoch || controller.signal.aborted) {
+                return null;
+              }
+              targetConversationId = createdConv.id;
+              activeConversationIdRef.current = targetConversationId;
+              setActiveConversationId(targetConversationId);
+              upsertConversationInList(createdConv);
+            }
+
+            const savedUser = await chatHistoryService.saveMessage({
+              conversationId: targetConversationId,
+              role: 'user',
+              content: cleanQuery,
+              clientMessageId: userClientMsgId,
+              metadata: {
+                langHint: preliminaryIntent.detectedLanguage,
+                modules: preliminaryIntent.modules
+              }
+            });
+
+            if (!mountedRef.current || requestEpochRef.current !== currentEpoch || controller.signal.aborted) {
+              return null;
+            }
+
+            upsertConversationInList(savedUser.conversation);
+            setMessages(prev =>
+              prev.map(m =>
+                m.id === optimisticUserMsgId || m.clientMessageId === userClientMsgId
+                  ? { ...m, id: savedUser.message.id, clientMessageId: userClientMsgId }
+                  : m
+              )
+            );
+            return targetConversationId;
+          } catch (setupErr) {
+            persistenceSetupError =
+              setupErr instanceof Error && setupErr.message
+                ? setupErr.message
+                : 'Message could not be saved to chat history.';
+            return null;
           }
-          targetConversationId = createdConv.id;
-          activeConversationIdRef.current = targetConversationId;
-          setActiveConversationId(targetConversationId);
-          upsertConversationInList(createdConv);
-        }
+        })();
 
-        // 2. Persist the user message first with idempotent clientMessageId (safe on retries)
-        const savedUser = await chatHistoryService.saveMessage({
-          conversationId: targetConversationId,
-          role: 'user',
-          content: cleanQuery,
-          clientMessageId: userClientMsgId,
-          metadata: {
-            langHint: preliminaryIntent.detectedLanguage,
-            modules: preliminaryIntent.modules
-          }
-        });
-
-        if (!mountedRef.current || requestEpochRef.current !== currentEpoch || controller.signal.aborted) {
-          voiceRef.current?.setVoiceState('idle');
-          return;
-        }
-
-        upsertConversationInList(savedUser.conversation);
-        setMessages(prev =>
-          prev.map(m =>
-            m.id === optimisticUserMsgId || m.clientMessageId === userClientMsgId
-              ? { ...m, id: savedUser.message.id, clientMessageId: userClientMsgId }
-              : m
-          )
-        );
-
-        // 3. Ensure authenticated Supabase financial records are hydrated before building grounded AI context
+        // 2. Ensure authenticated Supabase financial records are hydrated before building grounded AI context
         const hydrationBefore = repository.getHydrationState();
         const needsHydration =
           isSupabaseConfigured &&
@@ -800,56 +817,90 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
           }
         });
 
-        const result = await agentService.sendMessage({
+        const result = await agentService.streamMessage({
           message: cleanQuery,
           history: recentHistory,
           groundedContext: selective.groundedContext,
           entryCatalog: catalog,
-          preferredLanguage: voiceRef.current?.voiceLanguage || 'ml-IN',
+          preferredLanguage: languagePref,
           accessToken,
-          signal: controller.signal
+          signal: controller.signal,
+          onDelta: (partialReply) => {
+            if (
+              !mountedRef.current ||
+              requestEpochRef.current !== currentEpoch ||
+              controller.signal.aborted ||
+              !partialReply
+            ) {
+              return;
+            }
+            if (!streamingAssistantMsgId) {
+              const newId = createMessageId();
+              streamingAssistantMsgId = newId;
+              setStreamingMessageId(newId);
+              setMessages(prev => [
+                ...prev,
+                {
+                  id: newId,
+                  role: 'model',
+                  text: partialReply,
+                  modules: selective.selectedModules,
+                  langHint: preliminaryIntent.detectedLanguage
+                }
+              ]);
+            } else {
+              const activeStreamId = streamingAssistantMsgId;
+              setMessages(prev =>
+                prev.map(m => (m.id === activeStreamId ? { ...m, text: partialReply } : m))
+              );
+            }
+          }
         });
+
+        const targetConversationId = await conversationSetupPromise;
 
         if (
           !mountedRef.current ||
           requestEpochRef.current !== currentEpoch ||
-          activeConversationIdRef.current !== targetConversationId
+          (targetConversationId && activeConversationIdRef.current !== targetConversationId)
         ) {
           voiceRef.current?.setVoiceState('idle');
           return;
         }
 
         const assistantClientMsgId = createClientMessageId();
-        let assistantMsgId = createMessageId();
-        let persistenceWarning: string | null = null;
+        let assistantMsgId = streamingAssistantMsgId || createMessageId();
+        let persistenceWarning: string | null = persistenceSetupError;
 
-        try {
-          const savedAssistant = await chatHistoryService.saveMessage({
-            conversationId: targetConversationId,
-            role: 'model',
-            content: result.reply,
-            clientMessageId: assistantClientMsgId,
-            metadata: {
-              langHint: result.detectedLanguage,
-              modules: selective.selectedModules,
-              actionType: result.actionType
+        if (targetConversationId) {
+          try {
+            const savedAssistant = await chatHistoryService.saveMessage({
+              conversationId: targetConversationId,
+              role: 'model',
+              content: result.reply,
+              clientMessageId: assistantClientMsgId,
+              metadata: {
+                langHint: result.detectedLanguage,
+                modules: selective.selectedModules,
+                actionType: result.actionType
+              }
+            });
+            assistantMsgId = savedAssistant.message.id;
+            if (mountedRef.current && requestEpochRef.current === currentEpoch) {
+              upsertConversationInList(savedAssistant.conversation);
             }
-          });
-          assistantMsgId = savedAssistant.message.id;
-          if (mountedRef.current && requestEpochRef.current === currentEpoch) {
-            upsertConversationInList(savedAssistant.conversation);
+          } catch (saveErr) {
+            persistenceWarning =
+              saveErr instanceof Error && saveErr.message
+                ? saveErr.message
+                : 'Response could not be saved to chat history.';
           }
-        } catch (saveErr) {
-          persistenceWarning =
-            saveErr instanceof Error && saveErr.message
-              ? saveErr.message
-              : 'Response could not be saved to chat history.';
         }
 
         if (
           !mountedRef.current ||
           requestEpochRef.current !== currentEpoch ||
-          activeConversationIdRef.current !== targetConversationId
+          (targetConversationId && activeConversationIdRef.current !== targetConversationId)
         ) {
           return;
         }
@@ -863,7 +914,14 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
           clientMessageId: assistantClientMsgId
         };
 
-        setMessages(prev => [...prev, assistantMessage]);
+        const activeStreamId = streamingAssistantMsgId;
+        setStreamingMessageId(null);
+        setMessages(prev => {
+          if (activeStreamId && prev.some(m => m.id === activeStreamId)) {
+            return prev.map(m => (m.id === activeStreamId ? assistantMessage : m));
+          }
+          return [...prev, assistantMessage];
+        });
         if (persistenceWarning) {
           setErrorNotice({
             message: persistenceWarning,
@@ -900,6 +958,10 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
         );
       } catch (err) {
         if (!mountedRef.current || requestEpochRef.current !== currentEpoch) return;
+        if (streamingAssistantMsgId) {
+          const incompleteId = streamingAssistantMsgId;
+          setMessages(prev => prev.filter(m => m.id !== incompleteId));
+        }
         voiceRef.current?.setVoiceState('idle');
         if (err instanceof AiServiceError) {
           if (err.code === 'cancelled') {
@@ -930,6 +992,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
         }
         isSubmittingRef.current = false;
         if (mountedRef.current) {
+          setStreamingMessageId(null);
           setIsSubmitting(false);
         }
       }
@@ -1339,43 +1402,45 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
 
   return (
     <div className="max-w-5xl mx-auto flex gap-4 min-h-[calc(100dvh-13.75rem)] sm:min-h-[calc(100dvh-15rem)] md:min-h-[calc(100dvh-10rem)]">
-      <ChatHistoryPanel
-        isDesktopOpen={isHistoryDesktopOpen}
-        isMobileOpen={isHistoryMobileOpen}
-        showArchived={showArchived}
-        onSetShowArchived={setShowArchived}
-        onCloseDesktop={() => setIsHistoryDesktopOpen(false)}
-        onCloseMobile={() => setIsHistoryMobileOpen(false)}
-        pinned={organizedConversations.pinned}
-        recentGroups={organizedConversations.recentGroups}
-        archived={organizedConversations.archived}
-        activeConversationId={activeConversationId}
-        busyConversationId={busyConversationId}
-        isLoading={isLoadingConversations}
-        error={historyError}
-        isOffline={isOffline}
-        isNewChatDisabled={isSubmitting || isRecordingOrListening || isTranscribing}
-        deleteTarget={deleteTarget}
-        isDeleting={isDeletingConversation}
-        deleteError={deleteError}
-        onRetryLoad={() => void loadConversations()}
-        onNewChat={handleResetSession}
-        onSelectConversation={(conv) => void handleSelectConversation(conv)}
-        onRenameConversation={handleRenameConversation}
-        onTogglePinConversation={(conv) => void handleTogglePinConversation(conv)}
-        onToggleArchiveConversation={(conv) => void handleToggleArchiveConversation(conv)}
-        onRequestDeleteConversation={(conv) => {
-          setDeleteError(null);
-          setDeleteTarget(conv);
-        }}
-        onConfirmDeleteConversation={handleConfirmDeleteConversation}
-        onCancelDeleteConversation={() => {
-          if (!isDeletingConversation) {
+      <Suspense fallback={null}>
+        <ChatHistoryPanel
+          isDesktopOpen={isHistoryDesktopOpen}
+          isMobileOpen={isHistoryMobileOpen}
+          showArchived={showArchived}
+          onSetShowArchived={setShowArchived}
+          onCloseDesktop={() => setIsHistoryDesktopOpen(false)}
+          onCloseMobile={() => setIsHistoryMobileOpen(false)}
+          pinned={organizedConversations.pinned}
+          recentGroups={organizedConversations.recentGroups}
+          archived={organizedConversations.archived}
+          activeConversationId={activeConversationId}
+          busyConversationId={busyConversationId}
+          isLoading={isLoadingConversations}
+          error={historyError}
+          isOffline={isOffline}
+          isNewChatDisabled={isSubmitting || isRecordingOrListening || isTranscribing}
+          deleteTarget={deleteTarget}
+          isDeleting={isDeletingConversation}
+          deleteError={deleteError}
+          onRetryLoad={() => void loadConversations()}
+          onNewChat={handleResetSession}
+          onSelectConversation={(conv) => void handleSelectConversation(conv)}
+          onRenameConversation={handleRenameConversation}
+          onTogglePinConversation={(conv) => void handleTogglePinConversation(conv)}
+          onToggleArchiveConversation={(conv) => void handleToggleArchiveConversation(conv)}
+          onRequestDeleteConversation={(conv) => {
             setDeleteError(null);
-            setDeleteTarget(null);
-          }
-        }}
-      />
+            setDeleteTarget(conv);
+          }}
+          onConfirmDeleteConversation={handleConfirmDeleteConversation}
+          onCancelDeleteConversation={() => {
+            if (!isDeletingConversation) {
+              setDeleteError(null);
+              setDeleteTarget(null);
+            }
+          }}
+        />
+      </Suspense>
 
       <div className="flex-1 min-w-0 max-w-2xl mx-auto flex flex-col min-h-[calc(100dvh-13.75rem)] sm:min-h-[calc(100dvh-15rem)] md:min-h-[calc(100dvh-10rem)]">
         {/* Responsive OVELIS AI Utility Bar */}
@@ -1817,7 +1882,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
               );
             })}
 
-            {isSubmitting && (
+            {isSubmitting && !streamingMessageId && (
               <div className="flex items-center gap-2.5 py-1">
                 <OvelisAiLogo size="xs" active />
                 <span className="text-sm text-[#86868b]">Thinking…</span>
@@ -1830,24 +1895,26 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
 
       {/* Interactive Confirmation Preview Card (never auto-saved without confirmation) */}
       {pendingProposal && (
-        <TransactionPreviewCard
-          proposal={pendingProposal}
-          catalog={entryCatalog || buildEntryCatalog(readCurrentSnapshot())}
-          isEditing={isEditingProposal}
-          isSaving={isSavingTransaction}
-          editError={proposalEditError}
-          onStartEdit={() => {
-            setProposalEditError(null);
-            setIsEditingProposal(true);
-          }}
-          onCancelEdit={() => {
-            setProposalEditError(null);
-            setIsEditingProposal(false);
-          }}
-          onApplyEdit={handleApplyEditProposal}
-          onConfirm={() => void handleConfirmPendingTransaction('button')}
-          onCancel={() => handleCancelPendingTransaction('button')}
-        />
+        <Suspense fallback={null}>
+          <TransactionPreviewCard
+            proposal={pendingProposal}
+            catalog={entryCatalog || buildEntryCatalog(readCurrentSnapshot())}
+            isEditing={isEditingProposal}
+            isSaving={isSavingTransaction}
+            editError={proposalEditError}
+            onStartEdit={() => {
+              setProposalEditError(null);
+              setIsEditingProposal(true);
+            }}
+            onCancelEdit={() => {
+              setProposalEditError(null);
+              setIsEditingProposal(false);
+            }}
+            onApplyEdit={handleApplyEditProposal}
+            onConfirm={() => void handleConfirmPendingTransaction('button')}
+            onCancel={() => handleCancelPendingTransaction('button')}
+          />
+        </Suspense>
       )}
 
       {/* Editable Transcript Review Bar (prevents silent auto-submit of uncertain voice recognition) */}

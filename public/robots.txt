@@ -1,5 +1,7 @@
 User-agent: *
 Allow: /
+Allow: /llms.txt
+Allow: /sitemap.xml
 Disallow: /auth/
 Disallow: /login
 Disallow: /signup
@@ -7,3 +9,4 @@ Disallow: /magic-link
 Disallow: /forgot-password
 Disallow: /reset-password
 Disallow: /verify-email
+

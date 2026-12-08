@@ -19,6 +19,11 @@ import { useAuth } from '../../context/AuthContext';
 import { repository, SettingsBundleSaveError, SettingsBundleSection } from '../../services/repository';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
+  ABOUT_LEGAL_SUPPORT_ITEMS,
+  AboutLegalSupportSection,
+  SettingsInfoModalType
+} from './AboutLegalSupportSection';
+import {
   INPUT_CLASS,
   LABEL_CLASS,
   Modal,
@@ -112,7 +117,11 @@ export const SettingsView: React.FC = () => {
   const [isPDFModalOpen, setIsPDFModalOpen] = useState<boolean>(false);
   const [hasOpenedPDFModal, setHasOpenedPDFModal] = useState<boolean>(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
-  const [activeInfoModal, setActiveInfoModal] = useState<'about' | 'privacy' | 'terms' | 'faq' | null>(null);
+  const [activeInfoModal, setActiveInfoModal] = useState<SettingsInfoModalType | null>(null);
+  const activeInfoMeta = useMemo(
+    () => ABOUT_LEGAL_SUPPORT_ITEMS.find(item => item.id === activeInfoModal) ?? null,
+    [activeInfoModal]
+  );
   const { isInstallable, isInstalled, isIOS } = usePWAInstall();
 
   // Clear timers on unmount
@@ -321,6 +330,14 @@ export const SettingsView: React.FC = () => {
   const handleAddCategory = () => {
     const trimmed = newCatName.trim();
     if (!trimmed) return;
+    if (trimmed.length > 60) {
+      setCatFeedback('Category name must be 60 characters or fewer.');
+      return;
+    }
+    if (expenseCategories.length >= 50) {
+      setCatFeedback('Maximum of 50 expense categories reached.');
+      return;
+    }
     if (expenseCategories.some(c => c.toLowerCase() === trimmed.toLowerCase())) {
       setCatFeedback(`"${trimmed}" already exists.`);
       return;
@@ -342,6 +359,14 @@ export const SettingsView: React.FC = () => {
   const handleAddIncomeSource = () => {
     const trimmed = newIncName.trim();
     if (!trimmed) return;
+    if (trimmed.length > 60) {
+      setIncFeedback('Income source name must be 60 characters or fewer.');
+      return;
+    }
+    if (incomeSources.length >= 50) {
+      setIncFeedback('Maximum of 50 income sources reached.');
+      return;
+    }
     if (incomeSources.some(s => s.toLowerCase() === trimmed.toLowerCase())) {
       setIncFeedback(`"${trimmed}" already exists.`);
       return;
@@ -534,6 +559,7 @@ export const SettingsView: React.FC = () => {
                   <input
                     id="profile-name"
                     type="text"
+                    maxLength={80}
                     placeholder="Enter your name"
                     value={profileName}
                     onChange={(e) => setProfileName(e.target.value)}
@@ -753,6 +779,7 @@ export const SettingsView: React.FC = () => {
                 <input
                   id="new-expense-category"
                   type="text"
+                  maxLength={60}
                   placeholder="New expense category..."
                   value={newCatName}
                   onChange={(e) => {
@@ -817,6 +844,7 @@ export const SettingsView: React.FC = () => {
                 <input
                   id="new-income-source"
                   type="text"
+                  maxLength={60}
                   placeholder="New income source..."
                   value={newIncName}
                   onChange={(e) => {
@@ -983,88 +1011,7 @@ export const SettingsView: React.FC = () => {
       </section>
 
       {/* F. About, Legal & Support */}
-      <section aria-labelledby="settings-info-heading" className="grid grid-cols-1 md:grid-cols-12 gap-5 md:gap-10 py-7 border-t border-black/[0.06]">
-        <div className="md:col-span-4 space-y-1">
-          <h3 id="settings-info-heading" className="text-[15px] font-semibold text-[#1d1d1f] tracking-[-0.01em]">
-            About, Legal &amp; Support
-          </h3>
-          <p className="text-xs text-[#6e6e73] leading-relaxed">
-            Application information, open-source repository, legal terms, and frequently asked questions.
-          </p>
-        </div>
-
-        <div className="md:col-span-8">
-          <div className="border border-black/[0.08] rounded-2xl divide-y divide-black/[0.06] bg-white">
-            {/* About OVELIS */}
-            <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h4 className="text-sm font-medium text-[#1d1d1f]">About OVELIS</h4>
-                <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
-                  Version, open-source developer information, and GitHub repository.
-                </p>
-              </div>
-              <button
-                onClick={() => setActiveInfoModal('about')}
-                type="button"
-                className={`${SECONDARY_BUTTON_CLASS} self-start sm:self-center`}
-              >
-                View About
-              </button>
-            </div>
-
-            {/* Privacy Policy */}
-            <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h4 className="text-sm font-medium text-[#1d1d1f]">Privacy Policy</h4>
-                <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
-                  How your private data, Supabase RLS isolation, and session credentials are handled.
-                </p>
-              </div>
-              <button
-                onClick={() => setActiveInfoModal('privacy')}
-                type="button"
-                className={`${SECONDARY_BUTTON_CLASS} self-start sm:self-center`}
-              >
-                View Privacy Policy
-              </button>
-            </div>
-
-            {/* Terms & Conditions */}
-            <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h4 className="text-sm font-medium text-[#1d1d1f]">Terms &amp; Conditions</h4>
-                <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
-                  Open-source software license agreement, user responsibilities, and warranty disclaimers.
-                </p>
-              </div>
-              <button
-                onClick={() => setActiveInfoModal('terms')}
-                type="button"
-                className={`${SECONDARY_BUTTON_CLASS} self-start sm:self-center`}
-              >
-                View Terms
-              </button>
-            </div>
-
-            {/* Frequently Asked Questions */}
-            <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h4 className="text-sm font-medium text-[#1d1d1f]">Frequently Asked Questions</h4>
-                <p className="text-xs text-[#6e6e73] leading-relaxed max-w-md">
-                  Answers about salary calculations, data backups, attendance, and account resets.
-                </p>
-              </div>
-              <button
-                onClick={() => setActiveInfoModal('faq')}
-                type="button"
-                className={`${SECONDARY_BUTTON_CLASS} self-start sm:self-center`}
-              >
-                View FAQs
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
+      <AboutLegalSupportSection onSelect={setActiveInfoModal} />
 
       {/* Confirmation Dialog for Reset All App Data */}
       <ConfirmDialog
@@ -1114,15 +1061,8 @@ export const SettingsView: React.FC = () => {
       <Modal
         isOpen={Boolean(activeInfoModal)}
         onClose={() => setActiveInfoModal(null)}
-        title={
-          activeInfoModal === 'about'
-            ? 'About OVELIS'
-            : activeInfoModal === 'privacy'
-              ? 'Privacy Policy'
-              : activeInfoModal === 'terms'
-                ? 'Terms & Conditions'
-                : 'Frequently Asked Questions'
-        }
+        title={activeInfoMeta?.modalTitle ?? 'Frequently Asked Questions'}
+        subtitle={activeInfoMeta?.modalSubtitle}
         maxWidth="lg"
         footer={
           <button

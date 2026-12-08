@@ -21,6 +21,11 @@
 - `src/services/notesService.ts`
 - `src/services/ai/xosKnowledge.ts`
 - `api/_lib/aiHandler.ts`
+- `api/_lib/httpSecurity.ts`
+- `api/_lib/groq.ts`
+- `api/ai/assistant.ts`
+- `api/ai/transcribe.ts`
+- `api/ai/speak.ts`
 - `server.ts`
 - `supabase/migrations/20261205_production_backend_hardening.sql`
 - `supabase/preflight/production_preflight_and_debt_reconciliation.sql`
@@ -43,6 +48,8 @@
 | High | Duplicate-email signups and error mapping exposed whether an email already had an account (`"An account with this email address already exists"`). | Returned the identical neutral verification response for existing accounts (`identities.length === 0` or already-registered errors) and updated error/UI copy to non-enumerating language. | `src/context/AuthContext.tsx`, `src/utils/authValidation.ts`, `src/components/auth/VerifyEmailView.tsx`, `src/components/auth/MagicLinkView.tsx` |
 | High | `AuthCallbackView` lacked `token_hash` / `#access_token` handlers when `detectSessionInUrl: false` and fell back to `getSession()`, risking reuse of a pre-existing browser session on interrupted callback links. | Added per-code PKCE coalescing, explicit `verifyOtp` and `setSession` handling, and fail-closed error handling when callback URLs contain no valid auth parameters. | `src/components/auth/AuthCallbackView.tsx` |
 | Medium | `verifySupabaseSessionToken` omitted explicit HTTP status `401`/`504` fields on rejected token results. | Added explicit `status: 401` and `status: timedOut ? 504 : 401` fields on token rejection branches. | `api/_lib/aiHandler.ts` |
+| Medium | Serverless `/api/ai/*` handlers lacked shared `Content-Type`, 4.5MB body size bounds, malformed-JSON `400` responses, rate limiting, security headers, and nested prototype-key stripping, and verified Supabase JWTs repeatedly via network round-trips. | Added shared `httpSecurity.ts` guards (`415`, `413`, `400`, `429` + `Retry-After`, security/`no-store` headers, recursive forbidden-key removal) across serverless AI routes and `server.ts`, plus a short-lived SHA-256 + expiry-aware JWT verification cache. | `api/_lib/httpSecurity.ts`, `api/_lib/aiHandler.ts`, `api/ai/assistant.ts`, `api/ai/transcribe.ts`, `api/ai/speak.ts`, `server.ts` |
+| Medium | `repository.importJSON` parsed arbitrary keys/arrays directly into memory without prototype-key filtering or item-count caps, and `addExpense`/`addIncome` retried transient drops before checking if Postgres had already committed the row. | Added recursive forbidden-key stripping and bounded object-array filtering in `importJSON`, and moved duplicate row reconciliation inside the retry loop in `addExpense`/`addIncome` before firing repeat inserts. | `src/services/repository.ts` |
 
 ## Safeguards Verified
 - **Debt, Notes & Savings RLS & Atomicity (Migration SQL + Local/Mocked Tests)**:
@@ -70,4 +77,7 @@
 - **PoC 7 — Account Enumeration on Signup & Resend**: Verified in `src/tests/auth-and-layout.test.ts` and `src/tests/auth-security-matrix.test.ts` that `signUpWithEmail` (`identities.length === 0` or `User already registered`), `sanitizeAuthErrorMessage`, `loginWithMagicLink`, and `VerifyEmailView` return uniform non-enumerating responses.
 - **PoC 8 — Server Fail-Closed Auth & JSON Array Rejection**: Verified in `src/tests/ai-agent.test.ts` and `src/tests/backend-audit-regression.test.ts` that `verifySupabaseSessionToken` returns explicit `401` on missing/invalid Bearer tokens, `503` when Supabase server config is missing, and `400` when JSON array payloads (`[]`) are sent to assistant, transcribe, or speak endpoints.
 - **PoC 9 — Atomic Note Conversion Schema Drift & Concurrency Lock**: Verified in `src/tests/backend-audit-regression.test.ts` and `supabase/migrations/20261205_production_backend_hardening.sql` that `convert_note_to_expense` detects `expense_date` dynamically, locks parent `public.notes` rows via `FOR UPDATE`, pins `SET search_path = ''`, and restricts execute privileges to `authenticated` callers.
+- **PoC 10 — Serverless AI Request Bounds, Rate Limiting & Key Stripping**: Verified in `src/tests/backend-audit-regression.test.ts` that `parseAndValidateJsonRequest` rejects non-JSON (`415`), malformed JSON (`400`), oversized (`413`) payloads, and strips `__proto__` / `constructor` / `prototype` keys cleanly, `enforceAiRateLimit` blocks excess calls (`429` + `Retry-After`), and `repository.importJSON` rejects arrays and prevents prototype pollution.
+- **PoC 11 — Bounded JWT Verification Cache & Atomic SSE Streaming**: Verified in `src/tests/ai-agent.test.ts` that `verifySupabaseSessionToken` rejects expired JWTs before network calls, never caches invalid (`401`) tokens, serves valid repeat checks from bounded SHA-256 memory cache, and `handleAssistantStreamRequest` streams read-only Groq/Gemini chunks while buffering transaction write proposals until validated.
+- **PoC 12 — 120+ Record Session Scalability & Duplicate-Safe Retry Recovery**: Verified in `src/tests/rapid-submissions.test.ts` that 120 sequential Expense + 120 sequential Income submissions succeed without hangs or duplicates, and transient post-commit drops (`TypeError: Load failed`) reconcile the committed row inside the retry loop before firing a duplicate `INSERT`.
 

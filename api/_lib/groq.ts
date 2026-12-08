@@ -302,6 +302,185 @@ export async function callGroqChatCompletion(params: {
   };
 }
 
+export interface GroqStreamCompletionResult extends GroqChatCompletionResult {
+  firstTokenMs: number | null;
+}
+
+interface GroqStreamChunkJson {
+  choices?: Array<{
+    delta?: { content?: unknown };
+    message?: { content?: unknown };
+    finish_reason?: string | null;
+  }>;
+  error?: { message?: string; code?: string; type?: string };
+}
+
+export async function streamGroqChatCompletion(params: {
+  apiKey: string;
+  messages: GroqChatMessage[];
+  abortSignal: AbortSignal;
+  fetchImpl?: typeof fetch;
+  model?: string;
+  maxCompletionTokens?: number;
+  temperature?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  responseFormat?: 'json_object';
+  onDelta?: (delta: string) => void;
+}): Promise<GroqStreamCompletionResult> {
+  const fetchFn = params.fetchImpl ?? fetch;
+  const model = params.model ?? GROQ_PRIMARY_MODEL;
+  const startedAt = Date.now();
+
+  const requestBody: Record<string, unknown> = {
+    model,
+    messages: params.messages,
+    reasoning_effort: params.reasoningEffort ?? 'low',
+    max_completion_tokens: params.maxCompletionTokens ?? GROQ_MAX_COMPLETION_TOKENS,
+    temperature: params.temperature ?? GROQ_TEMPERATURE,
+    stream: true
+  };
+  if (params.responseFormat === 'json_object') {
+    requestBody.response_format = { type: 'json_object' };
+  }
+
+  let response: Response;
+  try {
+    response = await fetchFn(`${GROQ_API_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json'
+      },
+      body: JSON.stringify(requestBody),
+      signal: params.abortSignal
+    });
+  } catch (err) {
+    throw new GroqApiError(classifyGroqError(err, params.abortSignal.aborted));
+  }
+
+  if (!response.ok) {
+    let parsed: GroqChatResponseJson | null = null;
+    try {
+      const rawText = await response.text();
+      parsed = safeParseJsonObject<GroqChatResponseJson>(rawText);
+    } catch {
+      parsed = null;
+    }
+    throw new GroqApiError(
+      classifyGroqError(
+        response.status,
+        params.abortSignal.aborted,
+        parsed?.error?.message,
+        parsed?.error?.code || parsed?.error?.type
+      )
+    );
+  }
+
+  let fullReply = '';
+  let finishReason: string | undefined;
+  let firstTokenMs: number | null = null;
+
+  const processSseDataPayload = (dataStr: string) => {
+    const trimmed = dataStr.trim();
+    if (!trimmed || trimmed === '[DONE]') return;
+    const chunkJson = safeParseJsonObject<GroqStreamChunkJson>(trimmed);
+    if (!chunkJson) return;
+    if (chunkJson.error?.message || chunkJson.error?.code) {
+      throw new GroqApiError(
+        classifyGroqError(
+          502,
+          params.abortSignal.aborted,
+          chunkJson.error.message,
+          chunkJson.error.code || chunkJson.error.type
+        )
+      );
+    }
+    const choice = chunkJson.choices?.[0];
+    if (choice?.finish_reason) {
+      finishReason = choice.finish_reason;
+    }
+    const delta =
+      typeof choice?.delta?.content === 'string'
+        ? choice.delta.content
+        : typeof choice?.message?.content === 'string'
+          ? choice.message.content
+          : '';
+    if (delta) {
+      if (firstTokenMs === null) {
+        firstTokenMs = Date.now() - startedAt;
+      }
+      fullReply += delta;
+      params.onDelta?.(delta);
+    }
+  };
+
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const rawText = await response.text();
+    const jsonFallback = safeParseJsonObject<GroqChatResponseJson>(rawText);
+    const nonStreamContent = jsonFallback?.choices?.[0]?.message?.content;
+    if (typeof nonStreamContent === 'string' && nonStreamContent.trim()) {
+      firstTokenMs = Date.now() - startedAt;
+      params.onDelta?.(nonStreamContent);
+      return {
+        reply: nonStreamContent.trim(),
+        model,
+        finishReason: jsonFallback?.choices?.[0]?.finish_reason,
+        firstTokenMs
+      };
+    }
+    for (const line of rawText.split(/\r?\n/)) {
+      if (line.startsWith('data:')) {
+        processSseDataPayload(line.slice(5));
+      }
+    }
+    return {
+      reply: fullReply.trim(),
+      model,
+      finishReason,
+      firstTokenMs
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (line.startsWith('data:')) {
+          processSseDataPayload(line.slice(5));
+        }
+      }
+    }
+    const tail = buffer + decoder.decode();
+    for (const line of tail.split(/\r?\n/)) {
+      if (line.startsWith('data:')) {
+        processSseDataPayload(line.slice(5));
+      }
+    }
+  } catch (err) {
+    if (err instanceof GroqApiError) throw err;
+    throw new GroqApiError(classifyGroqError(err, params.abortSignal.aborted));
+  } finally {
+    reader.releaseLock();
+  }
+
+  return {
+    reply: fullReply.trim(),
+    model,
+    finishReason,
+    firstTokenMs
+  };
+}
+
+
 const MIME_TO_EXT: Record<string, string> = {
   'audio/webm': 'webm',
   'audio/ogg': 'ogg',

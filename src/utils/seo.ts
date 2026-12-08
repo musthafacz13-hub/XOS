@@ -25,7 +25,7 @@ export interface RouteSeoConfig {
 export const SITE_NAME = 'OVELIS';
 export const DEFAULT_PUBLIC_TITLE = 'OVELIS — Personal Finance, Attendance & Salary Tracker';
 export const DEFAULT_PUBLIC_DESCRIPTION =
-  'Track daily expenses, income, work attendance, daily salary, savings, goals, financial planning notes, and OVELIS AI insights in one focused personal workspace.';
+  'Track daily expenses, income, debt, work attendance, daily salary, savings, goals, notes, and OVELIS AI insights in one focused personal workspace.';
 export const OG_IMAGE_PATH = '/assets/branding/og-cover.png';
 
 const ROUTE_TO_PATH: Record<Exclude<PublicOrAuthRoute, 'not-found'>, string> = {

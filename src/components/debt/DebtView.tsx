@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -56,6 +56,12 @@ export const DebtView: React.FC = () => {
   const [archiveMode, setArchiveMode] = useState<ArchiveViewMode>('active');
   const [statusFilter, setStatusFilter] = useState<StatusFilterMode>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [visibleLimit, setVisibleLimit] = useState(50);
+
+  useEffect(() => {
+    setVisibleLimit(50);
+  }, [activeDirection, archiveMode, statusFilter, deferredSearchQuery]);
 
   // Create / Edit Debt Modal state
   const [debtModalSeq, setDebtModalSeq] = useState(0);
@@ -114,7 +120,7 @@ export const DebtView: React.FC = () => {
   );
 
   const filteredDebts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return resolvedDebts.filter(item => {
       if (item.debt.direction !== activeDirection) return false;
       if (archiveMode === 'active' && item.debt.isArchived) return false;
@@ -126,7 +132,12 @@ export const DebtView: React.FC = () => {
       }
       return true;
     });
-  }, [resolvedDebts, activeDirection, archiveMode, statusFilter, searchQuery]);
+  }, [resolvedDebts, activeDirection, archiveMode, statusFilter, deferredSearchQuery]);
+
+  const visibleDebts = useMemo(
+    () => filteredDebts.slice(0, visibleLimit),
+    [filteredDebts, visibleLimit]
+  );
 
   const openCreateModal = (defaultDir: DebtDirection = activeDirection) => {
     isDebtSubmittingRef.current = false;
@@ -468,7 +479,7 @@ export const DebtView: React.FC = () => {
         <>
           {/* Mobile Card List */}
           <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
-            {filteredDebts.map((item) => {
+            {visibleDebts.map((item) => {
               const { debt, originalAmount, totalPaid, remainingBalance, progressPercentage, status, isOverdue } = item;
               return (
                 <div key={debt.id} className="p-4 space-y-3">
@@ -585,7 +596,7 @@ export const DebtView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
-                {filteredDebts.map((item) => {
+                {visibleDebts.map((item) => {
                   const { debt, originalAmount, totalPaid, remainingBalance, progressPercentage, status, isOverdue } = item;
                   return (
                     <tr key={debt.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
@@ -690,6 +701,30 @@ export const DebtView: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          {filteredDebts.length > visibleDebts.length && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
+              <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                Showing {visibleDebts.length} of {filteredDebts.length} debt records
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(limit => limit + 50)}
+                  className={SECONDARY_BUTTON_CLASS}
+                >
+                  Show 50 more
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(filteredDebts.length)}
+                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
+                >
+                  Show all
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -764,6 +799,7 @@ export const DebtView: React.FC = () => {
               <input
                 type="text"
                 required
+                maxLength={120}
                 placeholder={direction === 'receive' ? 'e.g. Arun Kumar' : 'e.g. HDFC / Rahul'}
                 value={personName}
                 onChange={(e) => setPersonName(e.target.value)}
@@ -813,6 +849,7 @@ export const DebtView: React.FC = () => {
             <label className={LABEL_CLASS}>Notes (Optional)</label>
             <textarea
               rows={2}
+              maxLength={500}
               placeholder="Optional agreement context or reference"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
@@ -979,6 +1016,7 @@ export const DebtView: React.FC = () => {
                     <label className={LABEL_CLASS}>Notes (Optional)</label>
                     <input
                       type="text"
+                      maxLength={500}
                       placeholder="Installment note or reference"
                       value={txNotes}
                       onChange={(e) => setTxNotes(e.target.value)}

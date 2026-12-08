@@ -177,19 +177,40 @@ function runSeoTests() {
   assert(!dist404.includes('rel="canonical"'), 'dist/404.html does not canonicalize to /');
 
   const distRobots = fs.readFileSync(path.join(distDir, 'robots.txt'), 'utf8');
-  assert(distRobots.includes('Allow: /') && distRobots.includes('Disallow: /auth/') && distRobots.includes('Disallow: /login'), 'dist/robots.txt allows / and blocks auth routes');
+  assert(
+    distRobots.includes('Allow: /') &&
+      distRobots.includes('Allow: /llms.txt') &&
+      distRobots.includes('Disallow: /auth/') &&
+      distRobots.includes('Disallow: /login'),
+    'dist/robots.txt allows / and /llms.txt and blocks auth routes'
+  );
+
+  assert(fs.existsSync(path.join(distDir, 'llms.txt')), 'dist/llms.txt exists');
+  const distLlms = fs.readFileSync(path.join(distDir, 'llms.txt'), 'utf8');
+  assert(
+    distLlms.includes('# OVELIS') &&
+      distLlms.includes('Expenses') &&
+      distLlms.includes('Row-Level Security') &&
+      !distLlms.includes('MY_APP_URL'),
+    'dist/llms.txt exposes structured GEO summary without placeholders'
+  );
+
+  assert(distIndex.includes('<link rel="canonical" href="https://'), 'dist/index.html emits canonical link');
 
   const sitemapPath = path.join(distDir, 'sitemap.xml');
-  if (fs.existsSync(sitemapPath)) {
-    const sitemapXml = fs.readFileSync(sitemapPath, 'utf8');
-    assert(sitemapXml.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'), 'sitemap.xml uses valid protocol namespace');
-    assert(!sitemapXml.includes('/login') && !sitemapXml.includes('/signup') && !sitemapXml.includes('/auth'), 'sitemap.xml excludes private/auth URLs');
-    assert(!sitemapXml.includes('MY_APP_URL'), 'sitemap.xml contains zero placeholders');
-    assert(distRobots.includes('Sitemap: https://') || distRobots.includes('Sitemap: http://'), 'robots.txt references Sitemap URL when sitemap.xml exists');
-  }
+  assert(fs.existsSync(sitemapPath), 'dist/sitemap.xml exists');
+  const sitemapXml = fs.readFileSync(sitemapPath, 'utf8');
+  assert(sitemapXml.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'), 'sitemap.xml uses valid protocol namespace');
+  assert(!sitemapXml.includes('/login') && !sitemapXml.includes('/signup') && !sitemapXml.includes('/auth'), 'sitemap.xml excludes private/auth URLs');
+  assert(!sitemapXml.includes('MY_APP_URL'), 'sitemap.xml contains zero placeholders');
+  assert(distRobots.includes('Sitemap: https://') || distRobots.includes('Sitemap: http://'), 'robots.txt references Sitemap URL when sitemap.xml exists');
 
   const vercelJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'vercel.json'), 'utf8'));
   assert(vercelJson.trailingSlash === false, 'vercel.json normalizes trailing slashes');
+  assert(
+    Array.isArray(vercelJson.headers) && vercelJson.headers.some((h: { source: string }) => h.source === '/llms.txt'),
+    'vercel.json configures explicit /llms.txt content-type headers'
+  );
   assert(
     Array.isArray(vercelJson.rewrites) &&
       !vercelJson.rewrites.some((r: { source: string }) => r.source.includes('((?!')),

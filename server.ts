@@ -4,10 +4,15 @@ import path from 'node:path';
 import express from 'express';
 import {
   handleAssistantRequest,
+  handleAssistantStreamRequest,
   handleSpeakRequest,
   handleTranscribeRequest
 } from './api/_lib/aiHandler.js';
-
+import {
+  applyApiSecurityHeaders,
+  enforceAiRateLimit,
+  stripDangerousKeys
+} from './api/_lib/httpSecurity.js';
 import { getGeminiApiKey } from './api/_lib/gemini.js';
 import { getGroqApiKey } from './api/_lib/groq.js';
 
@@ -25,23 +30,29 @@ const KNOWN_SPA_PATHS = new Set([
   '/auth/callback'
 ]);
 
+const PRODUCTION_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests";
+
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(), payment=(), usb=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    if (IS_PRODUCTION) {
+      res.setHeader('Content-Security-Policy', PRODUCTION_CSP);
+      res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
+    }
     next();
   });
   app.use(express.json({ limit: '4.5mb' }));
 
-  // Lightweight sliding-window rate limiter on /api/ai/* (per IP/client key)
-  const aiRateBuckets = new Map<string, { count: number; resetAt: number }>();
-  const AI_RATE_WINDOW_MS = 60_000;
-  const AI_RATE_MAX_REQUESTS = 90;
   app.use('/api/ai', (req, res, next) => {
+    applyApiSecurityHeaders(res);
     if (req.method === 'POST' && !req.is('application/json')) {
       res.status(415).json({
         error: 'Content-Type must be application/json.',
@@ -52,30 +63,12 @@ async function startServer() {
       return;
     }
 
-    const now = Date.now();
-    const clientIp = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
-    const bucket = aiRateBuckets.get(clientIp);
-    if (!bucket || now >= bucket.resetAt) {
-      if (aiRateBuckets.size > 5000) {
-        aiRateBuckets.clear();
-      }
-      aiRateBuckets.set(clientIp, { count: 1, resetAt: now + AI_RATE_WINDOW_MS });
-      next();
+    const rateCheck = enforceAiRateLimit(req, res);
+    if (!rateCheck.allowed) {
+      res.status(rateCheck.status).json(rateCheck.body);
       return;
     }
 
-    if (bucket.count >= AI_RATE_MAX_REQUESTS) {
-      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));
-      res.status(429).json({
-        error: 'Too many AI requests. Please wait a moment before trying again.',
-        code: 'rate_limited',
-        category: 'rate_limit',
-        stage: 'validation'
-      });
-      return;
-    }
-
-    bucket.count += 1;
     next();
   });
 
@@ -92,11 +85,50 @@ async function startServer() {
     });
   });
 
-  // Server-side Gemini AI endpoints (Bearer token verified inside handlers)
   app.post('/api/ai/assistant', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    const cleanBody = stripDangerousKeys(req.body);
+    const wantsStream =
+      (cleanBody && typeof cleanBody === 'object' && !Array.isArray(cleanBody) && (cleanBody as Record<string, unknown>).stream === true) ||
+      String(req.headers.accept || '').toLowerCase().includes('text/event-stream');
+
+    if (wantsStream) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const abortController = new AbortController();
+      req.on('close', () => {
+        abortController.abort();
+      });
+
+      const writeEvent = (event: string, data: Record<string, unknown>) => {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      try {
+        await handleAssistantStreamRequest({
+          payload: cleanBody,
+          authHeader: req.headers.authorization,
+          deps: { abortSignal: abortController.signal },
+          writeEvent
+        });
+      } catch {
+        writeEvent('error', {
+          error: 'Unexpected AI assistant server error.',
+          code: 'server_error',
+          category: 'server_error'
+        });
+      } finally {
+        res.end();
+      }
+      return;
+    }
+
+    applyApiSecurityHeaders(res);
     try {
-      const result = await handleAssistantRequest(req.body, req.headers.authorization);
+      const result = await handleAssistantRequest(cleanBody, req.headers.authorization);
       res.status(result.status).json(result.body);
     } catch {
       res.status(500).json({ error: 'Unexpected AI assistant server error.', code: 'server_error', category: 'server_error' });
@@ -104,9 +136,9 @@ async function startServer() {
   });
 
   app.post('/api/ai/transcribe', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    applyApiSecurityHeaders(res);
     try {
-      const result = await handleTranscribeRequest(req.body, req.headers.authorization);
+      const result = await handleTranscribeRequest(stripDangerousKeys(req.body), req.headers.authorization);
       res.status(result.status).json(result.body);
     } catch {
       res.status(500).json({ error: 'Unexpected voice transcription server error.', code: 'server_error', category: 'server_error' });
@@ -114,9 +146,9 @@ async function startServer() {
   });
 
   app.post('/api/ai/speak', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    applyApiSecurityHeaders(res);
     try {
-      const result = await handleSpeakRequest(req.body, req.headers.authorization);
+      const result = await handleSpeakRequest(stripDangerousKeys(req.body), req.headers.authorization);
       res.status(result.status).json(result.body);
     } catch {
       res.status(500).json({ error: 'Unexpected voice synthesis server error.', code: 'server_error', category: 'server_error' });
@@ -151,10 +183,30 @@ async function startServer() {
     const indexPath = path.join(distDir, 'index.html');
     const notFoundPath = path.join(distDir, '404.html');
 
-    app.use(express.static(distDir, { index: false }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          const baseName = path.basename(filePath);
+          if (baseName === 'llms.txt' || baseName === 'robots.txt') {
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
+          } else if (baseName === 'sitemap.xml') {
+            res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+            res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
+          } else if (baseName === 'sw.js') {
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+          }
+        }
+      })
+    );
 
     app.get('*', (req, res) => {
       const normalized = (req.path || '/').replace(/\/{2,}/g, '/').replace(/\/$/, '').toLowerCase() || '/';
+      if (normalized === '/llms.txt' || normalized === '/robots.txt' || normalized === '/sitemap.xml') {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
       if (KNOWN_SPA_PATHS.has(normalized) && fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
         return;

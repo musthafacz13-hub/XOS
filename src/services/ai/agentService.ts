@@ -70,6 +70,13 @@ export class AiServiceError extends Error {
   }
 }
 
+export interface AssistantTimingMetrics {
+  authMs: number;
+  providerMs: number;
+  firstTokenMs: number | null;
+  totalMs: number;
+}
+
 export interface AssistantReplyResult {
   reply: string;
   detectedLanguage: 'ml' | 'en' | 'mixed';
@@ -81,6 +88,7 @@ export interface AssistantReplyResult {
   model?: string;
   requestId?: string;
   durationMs?: number;
+  timing?: AssistantTimingMetrics;
 }
 
 export interface TranscribeResult {
@@ -435,6 +443,236 @@ let inFlightSpeakRequest: {
   promise: Promise<SpeakResult>;
 } | null = null;
 
+async function postOrStreamAiAssistant(
+  body: Record<string, unknown>,
+  accessToken?: string | null,
+  options: PostAiOptions = {},
+  onDelta?: (partialReply: string, delta: string) => void
+): Promise<AssistantReplyResult> {
+  const timeoutMs = options.timeoutMs ?? FRONTEND_ASSISTANT_TIMEOUT_MS;
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  const token = await resolveBearerToken(accessToken);
+  if (isSupabaseConfigured && !token) {
+    throw new AiServiceError(
+      'Your session has expired. Please sign in again.',
+      'auth_required',
+      { status: 401, stage: 'auth' }
+    );
+  }
+
+  const executeStreamAttempt = async (bearerToken: string | null): Promise<AssistantReplyResult> => {
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    let timedOut = false;
+    let cancelledExternally = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    const onExternalAbort = () => {
+      cancelledExternally = true;
+      controller.abort();
+    };
+    if (options.externalSignal) {
+      if (options.externalSignal.aborted) {
+        clearTimeout(timeoutId);
+        throw new AiServiceError('Request cancelled.', 'cancelled', { stage: 'network' });
+      }
+      options.externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json'
+      };
+      if (bearerToken) {
+        headers.Authorization = `Bearer ${bearerToken}`;
+      }
+
+      const response = await fetchImpl('/api/ai/assistant', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...body, stream: true }),
+        signal: controller.signal
+      });
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('text/event-stream') || !response.body || typeof response.body.getReader !== 'function') {
+        const rawText = await response.text();
+        const elapsedMs = Date.now() - startedAt;
+        const trimmed = rawText.trim();
+        let data: Record<string, unknown> | null = null;
+        if (trimmed.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              data = parsed as Record<string, unknown>;
+            }
+          } catch {
+            data = null;
+          }
+        }
+        if (!response.ok) {
+          const category = normalizeErrorCategory(data?.category || data?.code, response.status);
+          throw new AiServiceError(getHumanReadableErrorMessage(category, data?.error), category, {
+            status: response.status,
+            requestId: typeof data?.requestId === 'string' ? data.requestId : undefined,
+            stage: typeof data?.stage === 'string' ? data.stage : undefined,
+            durationMs: typeof data?.durationMs === 'number' ? data.durationMs : elapsedMs,
+            model: typeof data?.model === 'string' ? data.model : undefined
+          });
+        }
+        if (!data || typeof data.reply !== 'string' || !data.reply.trim()) {
+          throw new AiServiceError(getHumanReadableErrorMessage('invalid_response'), 'invalid_response', {
+            status: response.status,
+            stage: 'response',
+            durationMs: elapsedMs
+          });
+        }
+        return data as unknown as AssistantReplyResult;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+      let currentEvent = 'message';
+      let currentDataLines: string[] = [];
+      let accumulatedReply = '';
+      let doneResult: AssistantReplyResult | null = null;
+
+      const dispatchEvent = () => {
+        if (currentDataLines.length === 0) {
+          currentEvent = 'message';
+          return;
+        }
+        const dataRaw = currentDataLines.join('\n').trim();
+        const evtName = currentEvent;
+        currentEvent = 'message';
+        currentDataLines = [];
+        if (!dataRaw) return;
+
+        let parsedData: Record<string, unknown> | null = null;
+        try {
+          const parsed = JSON.parse(dataRaw) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsedData = parsed as Record<string, unknown>;
+          }
+        } catch {
+          return;
+        }
+        if (!parsedData) return;
+
+        if (evtName === 'delta') {
+          const delta = typeof parsedData.delta === 'string' ? parsedData.delta : '';
+          if (delta) {
+            accumulatedReply += delta;
+            onDelta?.(accumulatedReply, delta);
+          }
+          return;
+        }
+
+        if (evtName === 'done') {
+          doneResult = parsedData as unknown as AssistantReplyResult;
+          return;
+        }
+
+        if (evtName === 'error') {
+          const category = normalizeErrorCategory(parsedData.category || parsedData.code, response.status || 502);
+          throw new AiServiceError(
+            getHumanReadableErrorMessage(category, parsedData.error),
+            category,
+            {
+              status: response.status || 502,
+              requestId: typeof parsedData.requestId === 'string' ? parsedData.requestId : undefined,
+              stage: typeof parsedData.stage === 'string' ? parsedData.stage : undefined,
+              durationMs: typeof parsedData.durationMs === 'number' ? parsedData.durationMs : Date.now() - startedAt,
+              model: typeof parsedData.model === 'string' ? parsedData.model : undefined
+            }
+          );
+        }
+      };
+
+      const processLines = (lines: string[]) => {
+        for (const line of lines) {
+          if (line === '') {
+            dispatchEvent();
+          } else if (line.startsWith('event:')) {
+            currentEvent = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            currentDataLines.push(line.slice(5).trimStart());
+          }
+        }
+      };
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split(/\r?\n/);
+          sseBuffer = lines.pop() ?? '';
+          processLines(lines);
+        }
+        const tail = sseBuffer + decoder.decode();
+        if (tail) {
+          processLines(tail.split(/\r?\n/));
+        }
+        dispatchEvent();
+      } finally {
+        reader.releaseLock();
+      }
+
+      const finalResult = doneResult as AssistantReplyResult | null;
+      if (!finalResult || typeof finalResult.reply !== 'string' || !finalResult.reply.trim()) {
+        throw new AiServiceError(getHumanReadableErrorMessage('invalid_response'), 'invalid_response', {
+          status: 502,
+          stage: 'response',
+          durationMs: Date.now() - startedAt
+        });
+      }
+
+      return finalResult;
+    } catch (err) {
+      if (err instanceof AiServiceError) throw err;
+      const elapsedMs = Date.now() - startedAt;
+      const errName = (err as { name?: string })?.name;
+      if (cancelledExternally || options.externalSignal?.aborted) {
+        throw new AiServiceError('Request cancelled.', 'cancelled', { stage: 'network', durationMs: elapsedMs });
+      }
+      if (timedOut || errName === 'AbortError' || errName === 'TimeoutError') {
+        throw new AiServiceError(getHumanReadableErrorMessage('timeout'), 'timeout', {
+          stage: 'network',
+          durationMs: elapsedMs
+        });
+      }
+      throw new AiServiceError(getHumanReadableErrorMessage('network_error'), 'network_error', {
+        stage: 'network',
+        durationMs: elapsedMs
+      });
+    } finally {
+      clearTimeout(timeoutId);
+      if (options.externalSignal) {
+        options.externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  };
+
+  try {
+    return await executeStreamAttempt(token);
+  } catch (err) {
+    if (err instanceof AiServiceError && err.code === 'auth_required' && err.status === 401) {
+      const refreshedToken = await refreshBearerTokenAfter401(token);
+      if (refreshedToken) {
+        return await executeStreamAttempt(refreshedToken);
+      }
+    }
+    throw err;
+  }
+}
+
 export const agentService = {
   async sendMessage(params: {
     message: string;
@@ -492,6 +730,36 @@ export const agentService = {
         inFlightAssistantRequest = null;
       }
     }
+  },
+
+  async streamMessage(params: {
+    message: string;
+    history: SessionTurnMemory[];
+    groundedContext: Record<string, unknown>;
+    preferredLanguage: PreferredVoiceLanguage;
+    entryCatalog?: EntryCatalog;
+    accessToken?: string | null;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    onDelta?: (partialReply: string, delta: string) => void;
+  }): Promise<AssistantReplyResult> {
+    return postOrStreamAiAssistant(
+      {
+        message: params.message,
+        history: params.history.map(h => ({ role: h.role, text: h.text })),
+        groundedContext: params.groundedContext,
+        preferredLanguage: params.preferredLanguage,
+        ...(params.entryCatalog ? { entryCatalog: params.entryCatalog } : {})
+      },
+      params.accessToken,
+      {
+        fetchImpl: params.fetchImpl,
+        timeoutMs: params.timeoutMs ?? FRONTEND_ASSISTANT_TIMEOUT_MS,
+        externalSignal: params.signal
+      },
+      params.onDelta
+    );
   },
 
   async transcribeAudio(params: {

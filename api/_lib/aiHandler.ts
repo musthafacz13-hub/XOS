@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { OVELIS_AI_SYSTEM_SPECIFICATION } from '../../src/services/ai/xosKnowledge.js';
 import {
   AssistantActionType,
@@ -34,8 +35,10 @@ import {
   GROQ_TEMPERATURE,
   GROQ_TRANSCRIBE_MODEL,
   GroqApiError,
-  isFallbackEligibleCategory
+  isFallbackEligibleCategory,
+  streamGroqChatCompletion
 } from './groq.js';
+import { stripDangerousKeys } from './httpSecurity.js';
 
 export interface ConversationHistoryTurn {
   role: 'user' | 'model';
@@ -66,20 +69,23 @@ export interface HandlerResponse {
   body: Record<string, unknown>;
 }
 
+export interface GeminiResponseChunkLike {
+  text?: string;
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{
+        text?: string;
+        thought?: boolean;
+        inlineData?: { data?: string; mimeType?: string };
+      }>;
+    };
+  }>;
+}
+
 export interface GeminiClientLike {
   models: {
-    generateContent: (params: Record<string, unknown>) => Promise<{
-      text?: string;
-      candidates?: Array<{
-        content?: {
-          parts?: Array<{
-            text?: string;
-            thought?: boolean;
-            inlineData?: { data?: string; mimeType?: string };
-          }>;
-        };
-      }>;
-    }>;
+    generateContent: (params: Record<string, unknown>) => Promise<GeminiResponseChunkLike>;
+    generateContentStream?: (params: Record<string, unknown>) => Promise<AsyncIterable<GeminiResponseChunkLike>>;
   };
 }
 
@@ -91,6 +97,7 @@ export interface AiHandlerDeps {
   transcribeTimeoutMs?: number;
   speakTimeoutMs?: number;
   authTimeoutMs?: number;
+  abortSignal?: AbortSignal;
 }
 
 const MAX_MESSAGE_CHARS = 1800;
@@ -159,12 +166,35 @@ export interface AuthVerificationResult {
   timedOut?: boolean;
   status?: number;
   authDurationMs: number;
+  authCacheHit?: boolean;
+}
+
+const AUTH_CACHE_MAX_ENTRIES = 500;
+const AUTH_CACHE_TTL_MS = 45_000;
+const authVerificationCache = new Map<string, { userId: string; expiresAtMs: number }>();
+
+export function clearAuthVerificationCacheForTests(): void {
+  authVerificationCache.clear();
+}
+
+function extractJwtExpiryMs(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64Url = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+    const payload = JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function verifySupabaseSessionToken(
   authHeader?: string | string[],
   fetchImpl: typeof fetch = fetch,
-  authTimeoutMs: number = DEFAULT_AUTH_TIMEOUT_MS
+  authTimeoutMs: number = DEFAULT_AUTH_TIMEOUT_MS,
+  options?: { useCache?: boolean }
 ): Promise<AuthVerificationResult> {
   const startedAt = Date.now();
   const isProduction = process.env.NODE_ENV === 'production';
@@ -207,6 +237,37 @@ export async function verifySupabaseSessionToken(
     };
   }
 
+  const now = Date.now();
+  const jwtExpMs = extractJwtExpiryMs(token);
+  if (jwtExpMs !== null && jwtExpMs <= now) {
+    return {
+      valid: false,
+      status: 401,
+      reason: 'Your session has expired. Please sign in again.',
+      authDurationMs: Date.now() - startedAt
+    };
+  }
+
+  const shouldUseCache = options?.useCache ?? (fetchImpl === fetch);
+  const cacheKey = shouldUseCache
+    ? createHash('sha256').update(`${supabaseCfg.url}:${token}`).digest('hex')
+    : '';
+
+  if (shouldUseCache) {
+    const cached = authVerificationCache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAtMs > now) {
+        return {
+          valid: true,
+          userId: cached.userId,
+          authDurationMs: Date.now() - startedAt,
+          authCacheHit: true
+        };
+      }
+      authVerificationCache.delete(cacheKey);
+    }
+  }
+
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -243,10 +304,31 @@ export async function verifySupabaseSessionToken(
       };
     }
 
+    if (shouldUseCache) {
+      const cacheNow = Date.now();
+      if (authVerificationCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+        for (const [k, entry] of authVerificationCache.entries()) {
+          if (entry.expiresAtMs <= cacheNow) {
+            authVerificationCache.delete(k);
+          }
+        }
+        if (authVerificationCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+          const oldestKey = authVerificationCache.keys().next().value;
+          if (oldestKey) authVerificationCache.delete(oldestKey);
+        }
+      }
+      const expiresAtMs =
+        jwtExpMs !== null ? Math.min(cacheNow + AUTH_CACHE_TTL_MS, jwtExpMs) : cacheNow + AUTH_CACHE_TTL_MS;
+      if (expiresAtMs > cacheNow) {
+        authVerificationCache.set(cacheKey, { userId: userJson.id, expiresAtMs });
+      }
+    }
+
     return {
       valid: true,
       userId: userJson.id,
-      authDurationMs: Date.now() - startedAt
+      authDurationMs: Date.now() - startedAt,
+      authCacheHit: false
     };
   } catch {
     return {
@@ -273,6 +355,36 @@ export function detectResponseLanguage(text: string): 'ml' | 'en' | 'mixed' {
   if (hasMalayalamScript) return 'ml';
   if (MANGLISH_RESPONSE_REGEX.test(text)) return 'mixed';
   return 'en';
+}
+
+function extractGeminiStreamChunkText(
+  resp:
+    | {
+        text?: string;
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{
+              text?: string;
+              thought?: boolean;
+            }>;
+          };
+        }>;
+      }
+    | null
+    | undefined
+): string {
+  if (!resp) return '';
+  if (typeof resp.text === 'string' && resp.text.length > 0) {
+    return resp.text;
+  }
+  const parts = resp.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts)) {
+    return parts
+      .filter(p => !p?.thought && typeof p?.text === 'string')
+      .map(p => p.text!)
+      .join('');
+  }
+  return '';
 }
 
 function extractGeminiResponseText(
@@ -542,7 +654,7 @@ export function serializeGroundedContextSafely(
     return { json: '{}', compacted: false, modules: [] };
   }
 
-  const base = clonePlainJsonValue(rawContext as Record<string, unknown>);
+  const base = stripDangerousKeys(clonePlainJsonValue(rawContext as Record<string, unknown>));
   const modules = Object.keys(base).filter(k => k !== 'workspace');
 
   let json = JSON.stringify(base);
@@ -610,6 +722,7 @@ function logDiagnostic(
     authDurationMs?: number;
     geminiDurationMs?: number;
     providerDurationMs?: number;
+    firstTokenMs?: number | null;
     totalDurationMs: number;
     model?: string;
     status: number;
@@ -619,6 +732,8 @@ function logDiagnostic(
     timeoutStage?: 'auth' | 'groq' | 'gemini' | null;
     contextModules?: string[];
     contextChars?: number;
+    authCacheHit?: boolean;
+    streamed?: boolean;
   }
 ): void {
   const payload = JSON.stringify(fields);
@@ -654,11 +769,45 @@ function buildErrorBody(params: {
   };
 }
 
-export async function handleAssistantRequest(
+type PreparedAssistantState =
+  | {
+      kind: 'immediate';
+      response: HandlerResponse;
+      authDurationMs: number;
+    }
+  | {
+      kind: 'ready';
+      startTime: number;
+      requestId: string;
+      endpoint: string;
+      geminiTimeoutMs: number;
+      authCheck: AuthVerificationResult;
+      groqApiKey: string | null;
+      geminiApiKey: string | null;
+      message: string;
+      resolvedCatalog: EntryCatalog;
+      queryIsExplicitReadOnly: boolean;
+      queryHasTransactionIntent: boolean;
+      detectedMsgLang: 'ml' | 'en' | 'mixed';
+      groqContextResult: { json: string; compacted: boolean; modules: string[] };
+      geminiContextResult: { json: string; compacted: boolean; modules: string[] };
+      systemInstruction: string;
+      groqMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+      geminiContents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
+    };
+
+function normalizePreferredLanguage(raw: unknown): 'auto' | 'ml-IN' | 'en-IN' {
+  if (raw === 'ml-IN' || raw === 'en-IN' || raw === 'auto') {
+    return raw;
+  }
+  return 'auto';
+}
+
+async function prepareAssistantRequest(
   payload: unknown,
   authHeader?: string | string[],
   deps: AiHandlerDeps = {}
-): Promise<HandlerResponse> {
+): Promise<PreparedAssistantState> {
   const startTime = Date.now();
   const requestId = createRequestId();
   const endpoint = '/api/ai/assistant';
@@ -669,7 +818,8 @@ export async function handleAssistantRequest(
   if (!authCheck.valid) {
     const totalDurationMs = Date.now() - startTime;
     const status = authCheck.status || (authCheck.timedOut ? 504 : 401);
-    const category: AiErrorCategory = authCheck.status === 503 ? 'invalid_api_key' : (authCheck.timedOut ? 'timeout' : 'auth_required');
+    const category: AiErrorCategory =
+      authCheck.status === 503 ? 'invalid_api_key' : authCheck.timedOut ? 'timeout' : 'auth_required';
     const stage = authCheck.status === 503 ? 'config' : 'auth';
     logDiagnostic('error', {
       event: 'ai_request_failed',
@@ -683,15 +833,19 @@ export async function handleAssistantRequest(
       timeoutStage: authCheck.timedOut ? 'auth' : null
     });
     return {
-      status,
-      body: buildErrorBody({
-        error: authCheck.reason || 'Unauthorized',
-        category,
-        stage,
-        requestId,
-        durationMs: totalDurationMs,
-        timeoutStage: authCheck.timedOut ? 'auth' : null
-      })
+      kind: 'immediate',
+      authDurationMs: authCheck.authDurationMs,
+      response: {
+        status,
+        body: buildErrorBody({
+          error: authCheck.reason || 'Unauthorized',
+          category,
+          stage,
+          requestId,
+          durationMs: totalDurationMs,
+          timeoutStage: authCheck.timedOut ? 'auth' : null
+        })
+      }
     };
   }
 
@@ -712,57 +866,74 @@ export async function handleAssistantRequest(
       providerErrorCode: 'MISSING_AI_API_KEYS'
     });
     return {
-      status: 503,
-      body: buildErrorBody({
-        error: 'AI service is temporarily unavailable.',
-        category: 'invalid_api_key',
-        stage: 'config',
-        requestId,
-        durationMs: totalDurationMs
-      })
+      kind: 'immediate',
+      authDurationMs: authCheck.authDurationMs,
+      response: {
+        status: 503,
+        body: buildErrorBody({
+          error: 'AI service is temporarily unavailable.',
+          category: 'invalid_api_key',
+          stage: 'config',
+          requestId,
+          durationMs: totalDurationMs
+        })
+      }
     };
   }
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     const totalDurationMs = Date.now() - startTime;
     return {
-      status: 400,
-      body: buildErrorBody({
-        error: 'Invalid request payload.',
-        category: 'invalid_request',
-        stage: 'validation',
-        requestId,
-        durationMs: totalDurationMs
-      })
+      kind: 'immediate',
+      authDurationMs: authCheck.authDurationMs,
+      response: {
+        status: 400,
+        body: buildErrorBody({
+          error: 'Invalid request payload.',
+          category: 'invalid_request',
+          stage: 'validation',
+          requestId,
+          durationMs: totalDurationMs
+        })
+      }
     };
   }
 
   const body = payload as Partial<AssistantRequestPayload>;
+  const preferredLanguage = normalizePreferredLanguage(body.preferredLanguage);
   const message = typeof body.message === 'string' ? body.message.trim() : '';
   if (!message) {
     const totalDurationMs = Date.now() - startTime;
     return {
-      status: 400,
-      body: buildErrorBody({
-        error: 'Message cannot be empty.',
-        category: 'invalid_request',
-        stage: 'validation',
-        requestId,
-        durationMs: totalDurationMs
-      })
+      kind: 'immediate',
+      authDurationMs: authCheck.authDurationMs,
+      response: {
+        status: 400,
+        body: buildErrorBody({
+          error: 'Message cannot be empty.',
+          category: 'invalid_request',
+          stage: 'validation',
+          requestId,
+          durationMs: totalDurationMs
+        })
+      }
     };
   }
   if (message.length > MAX_MESSAGE_CHARS) {
     const totalDurationMs = Date.now() - startTime;
     return {
-      status: 400,
-      body: buildErrorBody({
-        error: 'Message is too long. Please keep questions concise.',
-        category: 'invalid_request',
-        stage: 'validation',
-        requestId,
-        durationMs: totalDurationMs
-      })
+      kind: 'immediate',
+      authDurationMs: authCheck.authDurationMs,
+      response: {
+        status: 400,
+        body: buildErrorBody({
+          error: 'Message is too long. Please keep questions concise.',
+          category: 'invalid_request',
+          stage: 'validation',
+          requestId,
+          durationMs: totalDurationMs
+        })
+      }
     };
   }
 
@@ -783,57 +954,77 @@ export async function handleAssistantRequest(
 
   const resolvedCatalog = resolveEntryCatalog(body.entryCatalog);
   const queryIsExplicitReadOnly = isExplicitReadOnlyQuestion(message);
-  const queryIsUnsupportedMutation = !queryIsExplicitReadOnly && isUnsupportedDeleteOrEditRequest(message);
-  const queryHasTransactionIntent = !queryIsExplicitReadOnly && !queryIsUnsupportedMutation && hasPotentialTransactionIntent(message);
+  const queryIsUnsupportedMutation =
+    !queryIsExplicitReadOnly && isUnsupportedDeleteOrEditRequest(message);
+  const queryHasTransactionIntent =
+    !queryIsExplicitReadOnly && !queryIsUnsupportedMutation && hasPotentialTransactionIntent(message);
   const detectedMsgLang = detectResponseLanguage(message);
 
-  // Fast, zero-hallucination safety block for unsupported DB delete/edit requests
   if (queryIsUnsupportedMutation) {
     const totalDurationMs = Date.now() - startTime;
-    const isMl = detectedMsgLang === 'ml' || body.preferredLanguage === 'ml-IN';
+    const isMl = detectedMsgLang === 'ml' || preferredLanguage === 'ml-IN';
     const reply = isMl
       ? 'വോയ്‌സ് അസിസ്റ്റന്റ് വഴി പുതിയ ഇടപാടുകൾ ചേർക്കാൻ തയ്യാറാക്കാൻ മാത്രമേ കഴിയൂ. നിലവിലുള്ള രേഖകൾ മാറ്റാനോ ഡിലീറ്റ് ചെയ്യാനോ ദയവായി ബന്ധപ്പെട്ട OVELIS വിഭാഗം ഉപയോഗിക്കൂ.'
       : 'I can only help prepare new transactions for confirmation. To edit or delete existing records, please open the corresponding OVELIS module.';
     return {
-      status: 200,
-      body: {
-        reply,
-        actionType: 'unsupported_mutation' as AssistantActionType,
-        pendingTransaction: null,
-        clarification: null,
-        detectedLanguage: detectResponseLanguage(reply),
-        provider: 'groq',
-        fallbackUsed: false,
-        model: GROQ_PRIMARY_MODEL,
-        requestId,
-        durationMs: totalDurationMs
+      kind: 'immediate',
+      authDurationMs: authCheck.authDurationMs,
+      response: {
+        status: 200,
+        body: {
+          reply,
+          actionType: 'unsupported_mutation' as AssistantActionType,
+          pendingTransaction: null,
+          clarification: null,
+          detectedLanguage: detectResponseLanguage(reply),
+          provider: groqApiKey ? 'groq' : 'gemini',
+          fallbackUsed: false,
+          model: groqApiKey ? GROQ_PRIMARY_MODEL : ASSISTANT_MODEL,
+          requestId,
+          durationMs: totalDurationMs,
+          timing: {
+            authMs: authCheck.authDurationMs,
+            providerMs: 0,
+            firstTokenMs: 0,
+            totalMs: totalDurationMs
+          }
+        }
       }
     };
   }
 
-  // Deterministic pre-validation for obvious invalid calendar dates or non-positive amounts on transaction entries
   if (queryHasTransactionIntent) {
     const invalidDateText = detectExplicitInvalidDateInText(message);
     if (invalidDateText) {
       const totalDurationMs = Date.now() - startTime;
-      const isMl = detectedMsgLang === 'ml' || body.preferredLanguage === 'ml-IN';
+      const isMl = detectedMsgLang === 'ml' || preferredLanguage === 'ml-IN';
       const msg = isMl
         ? `"${invalidDateText}" സാധുവായ കലണ്ടർ തീയതിയല്ല. ദയവായി ശരിയായ തീയതി നൽകാമോ?`
         : `"${invalidDateText}" is not a valid calendar date. Please provide a valid date.`;
       const clarification: ClarificationResult = { reason: 'invalid_date', message: msg };
       return {
-        status: 200,
-        body: {
-          reply: msg,
-          actionType: 'clarification_needed' as AssistantActionType,
-          pendingTransaction: null,
-          clarification,
-          detectedLanguage: detectResponseLanguage(msg),
-          provider: 'groq',
-          fallbackUsed: false,
-          model: GROQ_PRIMARY_MODEL,
-          requestId,
-          durationMs: totalDurationMs
+        kind: 'immediate',
+        authDurationMs: authCheck.authDurationMs,
+        response: {
+          status: 200,
+          body: {
+            reply: msg,
+            actionType: 'clarification_needed' as AssistantActionType,
+            pendingTransaction: null,
+            clarification,
+            detectedLanguage: detectResponseLanguage(msg),
+            provider: groqApiKey ? 'groq' : 'gemini',
+            fallbackUsed: false,
+            model: groqApiKey ? GROQ_PRIMARY_MODEL : ASSISTANT_MODEL,
+            requestId,
+            durationMs: totalDurationMs,
+            timing: {
+              authMs: authCheck.authDurationMs,
+              providerMs: 0,
+              firstTokenMs: 0,
+              totalMs: totalDurationMs
+            }
+          }
         }
       };
     }
@@ -841,24 +1032,34 @@ export async function handleAssistantRequest(
     const parsedAmt = parseMalayalamManglishAmount(message);
     if (parsedAmt.explicitNonPositive) {
       const totalDurationMs = Date.now() - startTime;
-      const isMl = detectedMsgLang === 'ml' || body.preferredLanguage === 'ml-IN';
+      const isMl = detectedMsgLang === 'ml' || preferredLanguage === 'ml-IN';
       const msg = isMl
         ? 'തുക പൂജ്യത്തേക്കാൾ കൂടുതൽ ആയിരിക്കണം. ദയവായി ശരിയായ തുക പറയാമോ?'
         : 'The transaction amount must be greater than zero. Please provide a valid positive amount.';
       const clarification: ClarificationResult = { reason: 'invalid_amount', message: msg };
       return {
-        status: 200,
-        body: {
-          reply: msg,
-          actionType: 'clarification_needed' as AssistantActionType,
-          pendingTransaction: null,
-          clarification,
-          detectedLanguage: detectResponseLanguage(msg),
-          provider: 'groq',
-          fallbackUsed: false,
-          model: GROQ_PRIMARY_MODEL,
-          requestId,
-          durationMs: totalDurationMs
+        kind: 'immediate',
+        authDurationMs: authCheck.authDurationMs,
+        response: {
+          status: 200,
+          body: {
+            reply: msg,
+            actionType: 'clarification_needed' as AssistantActionType,
+            pendingTransaction: null,
+            clarification,
+            detectedLanguage: detectResponseLanguage(msg),
+            provider: groqApiKey ? 'groq' : 'gemini',
+            fallbackUsed: false,
+            model: groqApiKey ? GROQ_PRIMARY_MODEL : ASSISTANT_MODEL,
+            requestId,
+            durationMs: totalDurationMs,
+            timing: {
+              authMs: authCheck.authDurationMs,
+              providerMs: 0,
+              firstTokenMs: 0,
+              totalMs: totalDurationMs
+            }
+          }
         }
       };
     }
@@ -866,7 +1067,6 @@ export async function handleAssistantRequest(
 
   const groqContextResult = serializeGroundedContextSafely(body.groundedContext, GROQ_MAX_CONTEXT_JSON_CHARS);
   const geminiContextResult = serializeGroundedContextSafely(body.groundedContext, MAX_CONTEXT_JSON_CHARS);
-  let activeContextResult = groqApiKey ? groqContextResult : geminiContextResult;
 
   const isFirstTurn = sanitizedHistory.length === 0;
   const turnMeta = extractConversationTurnMetadata(body.groundedContext, resolvedCatalog.todayIst);
@@ -879,9 +1079,9 @@ export async function handleAssistantRequest(
   ].join('\n');
 
   const languageDirective =
-    body.preferredLanguage === 'ml-IN'
+    preferredLanguage === 'ml-IN'
       ? 'User selected Malayalam (respond in simple, conversational everyday Malayalam; keep familiar English finance words like expense, income, salary, balance, savings, debt, budget natural; if user writes Manglish or English, adapt naturally).'
-      : body.preferredLanguage === 'en-IN'
+      : preferredLanguage === 'en-IN'
         ? 'User selected English (respond in warm, crisp everyday English unless user speaks/writes Malayalam or Manglish).'
         : 'Auto-detect language from user message: natural Malayalam for Malayalam script, warm Malayalam-English mix for Manglish, crisp English for English.';
 
@@ -911,7 +1111,7 @@ ${message}
 OVELIS GROUNDED DATA CONTEXT (READ-ONLY JSON):
 ${geminiContextResult.json}`;
 
-  const buildGroqMessages = () => [
+  const groqMessages = [
     { role: 'system' as const, content: systemInstruction },
     ...sanitizedHistory.map(turn => ({
       role: turn.role === 'model' ? ('assistant' as const) : ('user' as const),
@@ -931,6 +1131,143 @@ ${geminiContextResult.json}`;
     }
   ];
 
+  return {
+    kind: 'ready',
+    startTime,
+    requestId,
+    endpoint,
+    geminiTimeoutMs,
+    authCheck,
+    groqApiKey,
+    geminiApiKey,
+    message,
+    resolvedCatalog,
+    queryIsExplicitReadOnly,
+    queryHasTransactionIntent,
+    detectedMsgLang,
+    groqContextResult,
+    geminiContextResult,
+    systemInstruction,
+    groqMessages,
+    geminiContents
+  };
+}
+
+function finalizeAssistantReply(params: {
+  reply: string;
+  queryIsExplicitReadOnly: boolean;
+  queryHasTransactionIntent: boolean;
+  resolvedCatalog: EntryCatalog;
+  message: string;
+  detectedMsgLang: 'ml' | 'en' | 'mixed';
+}): {
+  finalReply: string;
+  actionType: AssistantActionType;
+  pendingTransaction: PendingTransactionProposal | null;
+  clarification: ClarificationResult | null;
+} {
+  let finalReply = params.reply;
+  let actionType: AssistantActionType = 'read_only_query';
+  let pendingTransaction: PendingTransactionProposal | null = null;
+  let clarification: ClarificationResult | null = null;
+
+  if (!params.queryIsExplicitReadOnly) {
+    const structured = parseStructuredLlmJson(params.reply);
+    if (structured) {
+      if (structured.action === 'read_only_query') {
+        actionType = 'read_only_query';
+        finalReply = structured.reply;
+      } else if (structured.action === 'unsupported_mutation') {
+        actionType = 'unsupported_mutation';
+        finalReply = structured.reply;
+      } else if (structured.action === 'transaction_proposal') {
+        const validated = validateAndNormalizeProposal({
+          candidate: structured.candidate,
+          confidence: structured.confidence,
+          catalog: params.resolvedCatalog,
+          rawUserText: params.message,
+          detectedLanguage: params.detectedMsgLang
+        });
+        if (validated.status === 'valid') {
+          actionType = 'transaction_proposal';
+          pendingTransaction = validated.proposal;
+          finalReply = validated.proposal.summaryReply;
+        } else {
+          actionType = 'clarification_needed';
+          clarification = validated.clarification;
+          finalReply = validated.clarification.message;
+        }
+      } else if (structured.action === 'clarification_needed') {
+        actionType = 'clarification_needed';
+        if (structured.candidate && structured.candidate.intent) {
+          const disambigAttempt = validateAndNormalizeProposal({
+            candidate: structured.candidate,
+            confidence: 0.9,
+            catalog: params.resolvedCatalog,
+            rawUserText: params.message,
+            detectedLanguage: params.detectedMsgLang
+          });
+          if (disambigAttempt.status === 'clarification' && disambigAttempt.clarification.disambiguationOptions) {
+            clarification = disambigAttempt.clarification;
+            finalReply = disambigAttempt.clarification.message;
+          } else {
+            clarification = {
+              reason: structured.reason || 'missing_details',
+              message: structured.reply
+            };
+            finalReply = structured.reply;
+          }
+        } else {
+          clarification = {
+            reason: structured.reason || 'missing_details',
+            message: structured.reply
+          };
+          finalReply = structured.reply;
+        }
+      }
+    } else if (params.queryHasTransactionIntent) {
+      actionType = 'clarification_needed';
+      clarification = {
+        reason: 'missing_details',
+        message: finalReply
+      };
+    }
+  }
+
+  return { finalReply, actionType, pendingTransaction, clarification };
+}
+
+export async function handleAssistantRequest(
+  payload: unknown,
+  authHeader?: string | string[],
+  deps: AiHandlerDeps = {}
+): Promise<HandlerResponse> {
+  const prepared = await prepareAssistantRequest(payload, authHeader, deps);
+  if (prepared.kind === 'immediate') {
+    return prepared.response;
+  }
+
+  const {
+    startTime,
+    requestId,
+    endpoint,
+    geminiTimeoutMs,
+    authCheck,
+    groqApiKey,
+    geminiApiKey,
+    message,
+    resolvedCatalog,
+    queryIsExplicitReadOnly,
+    queryHasTransactionIntent,
+    detectedMsgLang,
+    groqContextResult,
+    geminiContextResult,
+    systemInstruction,
+    groqMessages,
+    geminiContents
+  } = prepared;
+
+  let activeContextResult = groqApiKey ? groqContextResult : geminiContextResult;
   const clientFactory = deps.createClient ?? ((k: string, t: number) => createGeminiClient(k, t));
   const groqFetchFn = deps.groqFetchImpl ?? deps.fetchImpl;
   let activeProvider: 'groq' | 'gemini' = groqApiKey ? 'groq' : 'gemini';
@@ -944,6 +1281,18 @@ ${geminiContextResult.json}`;
     deadlineExceeded = true;
     serverController.abort();
   }, geminiTimeoutMs);
+
+  const onExternalAbort = () => {
+    serverController.abort();
+  };
+  if (deps.abortSignal) {
+    if (deps.abortSignal.aborted) {
+      clearTimeout(serverTimeoutId);
+      serverController.abort();
+    } else {
+      deps.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
 
   const runGeminiFallback = async () => {
     if (!geminiApiKey) {
@@ -999,7 +1348,7 @@ ${geminiContextResult.json}`;
       try {
         const groqResult = await callGroqChatCompletion({
           apiKey: groqApiKey,
-          messages: buildGroqMessages(),
+          messages: groqMessages,
           abortSignal: serverController.signal,
           fetchImpl: groqFetchFn,
           model: GROQ_PRIMARY_MODEL,
@@ -1058,7 +1407,7 @@ ${geminiContextResult.json}`;
         if (canRetryGroqWithoutJsonMode) {
           const retryResult = await callGroqChatCompletion({
             apiKey: groqApiKey,
-            messages: buildGroqMessages(),
+            messages: groqMessages,
             abortSignal: serverController.signal,
             fetchImpl: groqFetchFn,
             model: GROQ_PRIMARY_MODEL,
@@ -1136,74 +1485,14 @@ ${geminiContextResult.json}`;
       };
     }
 
-    let finalReply = reply;
-    let actionType: AssistantActionType = 'read_only_query';
-    let pendingTransaction: PendingTransactionProposal | null = null;
-    let clarification: ClarificationResult | null = null;
-
-    if (!queryIsExplicitReadOnly) {
-      const structured = parseStructuredLlmJson(reply);
-      if (structured) {
-        if (structured.action === 'read_only_query') {
-          actionType = 'read_only_query';
-          finalReply = structured.reply;
-        } else if (structured.action === 'unsupported_mutation') {
-          actionType = 'unsupported_mutation';
-          finalReply = structured.reply;
-        } else if (structured.action === 'transaction_proposal') {
-          const validated = validateAndNormalizeProposal({
-            candidate: structured.candidate,
-            confidence: structured.confidence,
-            catalog: resolvedCatalog,
-            rawUserText: message,
-            detectedLanguage: detectedMsgLang
-          });
-          if (validated.status === 'valid') {
-            actionType = 'transaction_proposal';
-            pendingTransaction = validated.proposal;
-            finalReply = validated.proposal.summaryReply;
-          } else {
-            actionType = 'clarification_needed';
-            clarification = validated.clarification;
-            finalReply = validated.clarification.message;
-          }
-        } else if (structured.action === 'clarification_needed') {
-          actionType = 'clarification_needed';
-          // Check if candidate triggers deterministic disambiguation options (e.g., multiple matching savings goals)
-          if (structured.candidate && structured.candidate.intent) {
-            const disambigAttempt = validateAndNormalizeProposal({
-              candidate: structured.candidate,
-              confidence: 0.9,
-              catalog: resolvedCatalog,
-              rawUserText: message,
-              detectedLanguage: detectedMsgLang
-            });
-            if (disambigAttempt.status === 'clarification' && disambigAttempt.clarification.disambiguationOptions) {
-              clarification = disambigAttempt.clarification;
-              finalReply = disambigAttempt.clarification.message;
-            } else {
-              clarification = {
-                reason: structured.reason || 'missing_details',
-                message: structured.reply
-              };
-              finalReply = structured.reply;
-            }
-          } else {
-            clarification = {
-              reason: structured.reason || 'missing_details',
-              message: structured.reply
-            };
-            finalReply = structured.reply;
-          }
-        }
-      } else if (queryHasTransactionIntent) {
-        actionType = 'clarification_needed';
-        clarification = {
-          reason: 'missing_details',
-          message: finalReply
-        };
-      }
-    }
+    const { finalReply, actionType, pendingTransaction, clarification } = finalizeAssistantReply({
+      reply,
+      queryIsExplicitReadOnly,
+      queryHasTransactionIntent,
+      resolvedCatalog,
+      message,
+      detectedMsgLang
+    });
 
     logDiagnostic('info', {
       event: 'ai_request_success',
@@ -1213,6 +1502,7 @@ ${geminiContextResult.json}`;
       provider: activeProvider,
       fallbackUsed,
       authDurationMs: authCheck.authDurationMs,
+      authCacheHit: authCheck.authCacheHit,
       providerDurationMs,
       totalDurationMs,
       model: activeModel,
@@ -1233,7 +1523,13 @@ ${geminiContextResult.json}`;
         fallbackUsed,
         model: activeModel,
         requestId,
-        durationMs: totalDurationMs
+        durationMs: totalDurationMs,
+        timing: {
+          authMs: authCheck.authDurationMs,
+          providerMs: providerDurationMs,
+          firstTokenMs: null,
+          totalMs: totalDurationMs
+        }
       }
     };
   } catch (err: unknown) {
@@ -1278,6 +1574,399 @@ ${geminiContextResult.json}`;
     };
   } finally {
     clearTimeout(serverTimeoutId);
+    if (deps.abortSignal) {
+      deps.abortSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+export async function handleAssistantStreamRequest(params: {
+  payload: unknown;
+  authHeader?: string | string[];
+  deps?: AiHandlerDeps;
+  writeEvent: (event: string, data: Record<string, unknown>) => void;
+}): Promise<{ status: number }> {
+  const deps = params.deps ?? {};
+  const prepared = await prepareAssistantRequest(params.payload, params.authHeader, deps);
+  if (prepared.kind === 'immediate') {
+    const { status, body } = prepared.response;
+    if (status >= 400) {
+      params.writeEvent('error', body);
+      return { status };
+    }
+    params.writeEvent('meta', {
+      requestId: body.requestId,
+      provider: body.provider,
+      model: body.model,
+      streamingContent: true
+    });
+    if (typeof body.reply === 'string' && body.reply) {
+      params.writeEvent('delta', { delta: body.reply });
+    }
+    params.writeEvent('done', body);
+    return { status };
+  }
+
+  const {
+    startTime,
+    requestId,
+    endpoint,
+    geminiTimeoutMs,
+    authCheck,
+    groqApiKey,
+    geminiApiKey,
+    message,
+    resolvedCatalog,
+    queryIsExplicitReadOnly,
+    queryHasTransactionIntent,
+    detectedMsgLang,
+    groqContextResult,
+    geminiContextResult,
+    systemInstruction,
+    groqMessages,
+    geminiContents
+  } = prepared;
+
+  let activeContextResult = groqApiKey ? groqContextResult : geminiContextResult;
+  const clientFactory = deps.createClient ?? ((k: string, t: number) => createGeminiClient(k, t));
+  const groqFetchFn = deps.groqFetchImpl ?? deps.fetchImpl;
+  let activeProvider: 'groq' | 'gemini' = groqApiKey ? 'groq' : 'gemini';
+  let activeModel = groqApiKey ? GROQ_PRIMARY_MODEL : ASSISTANT_MODEL;
+  let fallbackUsed = !groqApiKey;
+  let firstTokenMs: number | null = null;
+  let emittedDeltaChars = 0;
+
+  params.writeEvent('meta', {
+    requestId,
+    provider: activeProvider,
+    model: activeModel,
+    streamingContent: !queryHasTransactionIntent
+  });
+
+  if (queryHasTransactionIntent) {
+    params.writeEvent('status', { status: 'preparing_preview' });
+  }
+
+  const providerStart = Date.now();
+  const serverController = new AbortController();
+  let deadlineExceeded = false;
+  const serverTimeoutId = setTimeout(() => {
+    deadlineExceeded = true;
+    serverController.abort();
+  }, geminiTimeoutMs);
+
+  const onExternalAbort = () => {
+    serverController.abort();
+  };
+  if (deps.abortSignal) {
+    if (deps.abortSignal.aborted) {
+      clearTimeout(serverTimeoutId);
+      serverController.abort();
+    } else {
+      deps.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const emitDelta = (delta: string) => {
+    if (!delta || queryHasTransactionIntent) return;
+    if (firstTokenMs === null) {
+      firstTokenMs = Date.now() - providerStart;
+    }
+    emittedDeltaChars += delta.length;
+    params.writeEvent('delta', { delta });
+  };
+
+  const runGeminiStreamFallback = async (): Promise<string> => {
+    if (!geminiApiKey) {
+      throw new Error('GEMINI_API_KEY_NOT_CONFIGURED');
+    }
+    activeProvider = 'gemini';
+    activeModel = ASSISTANT_MODEL;
+    fallbackUsed = true;
+    activeContextResult = geminiContextResult;
+
+    const invokeGemini = async (modelName: string): Promise<string> => {
+      const remainingMs = Math.max(2000, geminiTimeoutMs - (Date.now() - providerStart));
+      const ai = clientFactory(geminiApiKey, remainingMs);
+      const thinkingConfig = getThinkingConfigForModel(modelName);
+      const config = {
+        systemInstruction,
+        abortSignal: serverController.signal,
+        ...(queryHasTransactionIntent ? { responseMimeType: 'application/json' } : {}),
+        ...(thinkingConfig ? { thinkingConfig } : {})
+      };
+
+      if (!queryHasTransactionIntent && typeof ai.models.generateContentStream === 'function') {
+        const stream = await ai.models.generateContentStream({
+          model: modelName,
+          contents: geminiContents,
+          config
+        });
+        let collected = '';
+        for await (const chunk of stream) {
+          const chunkText = extractGeminiStreamChunkText(chunk);
+          if (chunkText) {
+            const deltaText = chunkText.startsWith(collected) && collected.length > 0
+              ? chunkText.slice(collected.length)
+              : chunkText;
+            if (deltaText) {
+              collected += deltaText;
+              emitDelta(deltaText);
+            }
+          }
+        }
+        return collected.trim();
+      }
+
+      const resp = await ai.models.generateContent({
+        model: modelName,
+        contents: geminiContents,
+        config
+      });
+      const text = extractGeminiResponseText(resp);
+      if (text && !queryHasTransactionIntent) {
+        emitDelta(text);
+      }
+      return text;
+    };
+
+    try {
+      return await invokeGemini(activeModel);
+    } catch (primaryGeminiErr) {
+      const primaryClassified = classifyGeminiError(
+        primaryGeminiErr,
+        deadlineExceeded || serverController.signal.aborted
+      );
+      const remainingMs = geminiTimeoutMs - (Date.now() - providerStart);
+      if (
+        emittedDeltaChars === 0 &&
+        primaryClassified.category === 'model_unavailable' &&
+        !deadlineExceeded &&
+        !serverController.signal.aborted &&
+        remainingMs > 5000
+      ) {
+        activeModel = ASSISTANT_FALLBACK_MODEL;
+        return await invokeGemini(activeModel);
+      }
+      throw primaryGeminiErr;
+    }
+  };
+
+  try {
+    let reply = '';
+    if (groqApiKey) {
+      try {
+        if (!queryHasTransactionIntent) {
+          const groqResult = await streamGroqChatCompletion({
+            apiKey: groqApiKey,
+            messages: groqMessages,
+            abortSignal: serverController.signal,
+            fetchImpl: groqFetchFn,
+            model: GROQ_PRIMARY_MODEL,
+            maxCompletionTokens: GROQ_MAX_COMPLETION_TOKENS,
+            temperature: GROQ_TEMPERATURE,
+            reasoningEffort: 'low',
+            onDelta: emitDelta
+          });
+          reply = groqResult.reply;
+          if (firstTokenMs === null && groqResult.firstTokenMs !== null) {
+            firstTokenMs = groqResult.firstTokenMs;
+          }
+
+          const remainingMsAfterGroq = geminiTimeoutMs - (Date.now() - providerStart);
+          const reasoningTruncatedEmpty = groqResult.finishReason === 'length' && !reply;
+          if (
+            reasoningTruncatedEmpty &&
+            emittedDeltaChars === 0 &&
+            geminiApiKey &&
+            !deadlineExceeded &&
+            !serverController.signal.aborted &&
+            remainingMsAfterGroq > 6000
+          ) {
+            reply = await runGeminiStreamFallback();
+          }
+        } else {
+          const groqResult = await callGroqChatCompletion({
+            apiKey: groqApiKey,
+            messages: groqMessages,
+            abortSignal: serverController.signal,
+            fetchImpl: groqFetchFn,
+            model: GROQ_PRIMARY_MODEL,
+            maxCompletionTokens: GROQ_MAX_COMPLETION_TOKENS,
+            temperature: GROQ_TEMPERATURE,
+            reasoningEffort: 'low',
+            responseFormat: 'json_object'
+          });
+          reply = groqResult.reply;
+          const remainingMsAfterGroq = geminiTimeoutMs - (Date.now() - providerStart);
+          const reasoningTruncatedEmpty = groqResult.finishReason === 'length' && !reply;
+          const nonJsonTransactionReply = Boolean(reply) && !parseStructuredLlmJson(reply);
+          if (
+            (reasoningTruncatedEmpty || nonJsonTransactionReply) &&
+            geminiApiKey &&
+            !deadlineExceeded &&
+            !serverController.signal.aborted &&
+            remainingMsAfterGroq > 6000
+          ) {
+            reply = await runGeminiStreamFallback();
+          }
+        }
+      } catch (groqErr) {
+        const groqClassified =
+          groqErr instanceof GroqApiError
+            ? groqErr.classified
+            : classifyGeminiError(groqErr, deadlineExceeded || serverController.signal.aborted);
+        const remainingMs = geminiTimeoutMs - (Date.now() - providerStart);
+        const canRetryGroqWithoutJsonMode =
+          queryHasTransactionIntent &&
+          groqClassified.geminiErrorCode === 'GROQ_JSON_VALIDATE_FAILED' &&
+          !geminiApiKey &&
+          !deadlineExceeded &&
+          !serverController.signal.aborted &&
+          remainingMs > 6000;
+
+        if (canRetryGroqWithoutJsonMode) {
+          const retryResult = await callGroqChatCompletion({
+            apiKey: groqApiKey,
+            messages: groqMessages,
+            abortSignal: serverController.signal,
+            fetchImpl: groqFetchFn,
+            model: GROQ_PRIMARY_MODEL,
+            maxCompletionTokens: GROQ_MAX_COMPLETION_TOKENS,
+            temperature: GROQ_TEMPERATURE,
+            reasoningEffort: 'low'
+          });
+          reply = retryResult.reply;
+        } else if (
+          emittedDeltaChars === 0 &&
+          Boolean(geminiApiKey) &&
+          isFallbackEligibleCategory(groqClassified.category) &&
+          !deadlineExceeded &&
+          !serverController.signal.aborted &&
+          remainingMs > 6000
+        ) {
+          reply = await runGeminiStreamFallback();
+        } else {
+          throw groqErr;
+        }
+      }
+    } else {
+      reply = await runGeminiStreamFallback();
+    }
+
+    const providerDurationMs = Date.now() - providerStart;
+    const totalDurationMs = Date.now() - startTime;
+
+    if (!reply) {
+      params.writeEvent(
+        'error',
+        buildErrorBody({
+          error: 'Received an unexpected response from the AI service. Please try again.',
+          category: 'invalid_response',
+          stage: 'response',
+          provider: activeProvider,
+          requestId,
+          durationMs: totalDurationMs,
+          model: activeModel
+        })
+      );
+      return { status: 502 };
+    }
+
+    const { finalReply, actionType, pendingTransaction, clarification } = finalizeAssistantReply({
+      reply,
+      queryIsExplicitReadOnly,
+      queryHasTransactionIntent,
+      resolvedCatalog,
+      message,
+      detectedMsgLang
+    });
+
+    logDiagnostic('info', {
+      event: 'ai_request_success',
+      requestId,
+      endpoint,
+      stage: 'response',
+      provider: activeProvider,
+      fallbackUsed,
+      authDurationMs: authCheck.authDurationMs,
+      authCacheHit: authCheck.authCacheHit,
+      providerDurationMs,
+      firstTokenMs,
+      totalDurationMs,
+      model: activeModel,
+      status: 200,
+      streamed: true,
+      contextModules: activeContextResult.modules,
+      contextChars: activeContextResult.json.length
+    });
+
+    params.writeEvent('done', {
+      reply: finalReply,
+      actionType,
+      pendingTransaction,
+      clarification,
+      detectedLanguage: detectResponseLanguage(finalReply),
+      provider: activeProvider,
+      fallbackUsed,
+      model: activeModel,
+      requestId,
+      durationMs: totalDurationMs,
+      timing: {
+        authMs: authCheck.authDurationMs,
+        providerMs: providerDurationMs,
+        firstTokenMs,
+        totalMs: totalDurationMs
+      }
+    });
+
+    return { status: 200 };
+  } catch (err: unknown) {
+    const providerDurationMs = Date.now() - providerStart;
+    const totalDurationMs = Date.now() - startTime;
+    const classified =
+      err instanceof GroqApiError
+        ? err.classified
+        : classifyGeminiError(err, deadlineExceeded || serverController.signal.aborted);
+
+    logDiagnostic('error', {
+      event: 'ai_request_failed',
+      requestId,
+      endpoint,
+      stage: activeProvider,
+      provider: activeProvider,
+      fallbackUsed,
+      authDurationMs: authCheck.authDurationMs,
+      providerDurationMs,
+      firstTokenMs,
+      totalDurationMs,
+      model: activeModel,
+      status: classified.status,
+      errorCategory: classified.category,
+      providerErrorCode: classified.geminiErrorCode,
+      timeoutStage: classified.category === 'timeout' ? activeProvider : null,
+      streamed: true
+    });
+
+    params.writeEvent(
+      'error',
+      buildErrorBody({
+        error: classified.userMessage,
+        category: classified.category,
+        stage: activeProvider,
+        provider: activeProvider,
+        requestId,
+        durationMs: totalDurationMs,
+        model: activeModel,
+        timeoutStage: classified.category === 'timeout' ? activeProvider : null
+      })
+    );
+    return { status: classified.status };
+  } finally {
+    clearTimeout(serverTimeoutId);
+    if (deps.abortSignal) {
+      deps.abortSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 

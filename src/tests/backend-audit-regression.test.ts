@@ -10,6 +10,11 @@ import {
   handleSpeakRequest,
   handleTranscribeRequest
 } from '../../api/_lib/aiHandler.js';
+import {
+  enforceAiRateLimit,
+  parseAndValidateJsonRequest,
+  resetAiRateLimitBucketsForTests
+} from '../../api/_lib/httpSecurity.js';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const NOTE_ID = '22222222-2222-4222-8222-222222222222';
@@ -290,3 +295,74 @@ test('OVELIS Backend Audit — 20261205 Hardening Migration & Preflight SQL Veri
   assert(!/\bDROP\s+TABLE\b/i.test(preflightSql), 'Preflight never contains destructive DROP TABLE');
   assert(!/\bDROP\s+FUNCTION\b/i.test(preflightSql), 'Preflight never contains destructive DROP FUNCTION');
 });
+
+test('OVELIS Backend Audit — Serverless HTTP Security & importJSON Prototype Guards', () => {
+  resetAiRateLimitBucketsForTests();
+
+  const nonJsonRes = parseAndValidateJsonRequest({
+    headers: { 'content-type': 'text/plain' },
+    body: '{}'
+  });
+  assert.equal(nonJsonRes.ok, false);
+  if (!nonJsonRes.ok) assert.equal(nonJsonRes.status, 415);
+
+  const malformedRes = parseAndValidateJsonRequest({
+    headers: { 'content-type': 'application/json' },
+    body: '{bad json'
+  });
+  assert.equal(malformedRes.ok, false);
+  if (!malformedRes.ok) assert.equal(malformedRes.status, 400);
+
+  const hugeRes = parseAndValidateJsonRequest({
+    headers: { 'content-type': 'application/json', 'content-length': String(5 * 1024 * 1024) },
+    body: '{}'
+  });
+  assert.equal(hugeRes.ok, false);
+  if (!hugeRes.ok) assert.equal(hugeRes.status, 413);
+
+  const pollutedRes = parseAndValidateJsonRequest({
+    headers: { 'content-type': 'application/json' },
+    body: '{"message":"hi","__proto__":{"polluted":"yes"},"nested":{"constructor":{"x":1}}}'
+  });
+  assert.equal(pollutedRes.ok, true);
+  if (pollutedRes.ok) {
+    const clean = pollutedRes.body as Record<string, any>;
+    assert.equal(Object.prototype.hasOwnProperty.call(clean, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(clean.nested, 'constructor'), false);
+    assert.equal(({} as any).polluted, undefined);
+  }
+
+  const capturedHeaders: Record<string, string> = {};
+  const writer = { setHeader: (k: string, v: string) => { capturedHeaders[k] = v; } };
+  const baseTime = 1_700_000_000_000;
+  for (let i = 0; i < 60; i++) {
+    const gate = enforceAiRateLimit(
+      { headers: { 'x-forwarded-for': '203.0.113.5', authorization: 'Bearer user-token-1' } },
+      writer,
+      baseTime
+    );
+    assert.equal(gate.allowed, true);
+  }
+  const blocked = enforceAiRateLimit(
+    { headers: { 'x-forwarded-for': '203.0.113.5', authorization: 'Bearer user-token-1' } },
+    writer,
+    baseTime + 500
+  );
+  assert.equal(blocked.allowed, false);
+  if (!blocked.allowed) {
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(capturedHeaders['Retry-After']) >= 1);
+  }
+  resetAiRateLimitBucketsForTests();
+
+  configureRepositoryBackendForTests(null, false);
+  repository.clearUserData();
+  assert.equal(repository.importJSON('[]'), false);
+  assert.equal(
+    repository.importJSON('{"__proto__":{"pwned":true},"expenses":[{"id":"e1","title":"Lunch","amount":200}]}'),
+    true
+  );
+  assert.equal(({} as any).pwned, undefined);
+  assert.equal(repository.getExpenses().length, 1);
+});
+

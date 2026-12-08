@@ -106,6 +106,12 @@ export const WorkView: React.FC = () => {
     [data.attendance]
   );
 
+  const [visibleLimit, setVisibleLimit] = useState(50);
+  const visibleAttendance = useMemo(
+    () => sortedAttendance.slice(0, visibleLimit),
+    [sortedAttendance, visibleLimit]
+  );
+
   const applyRecordToForm = (existing: AttendanceRecord | null, targetDate: string) => {
     setEditingRecord(existing);
     setDate(targetDate);
@@ -442,7 +448,7 @@ export const WorkView: React.FC = () => {
         <>
           {/* Mobile List */}
           <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
-            {sortedAttendance.map((rec) => {
+            {visibleAttendance.map((rec) => {
               const resolved = resolveAttendanceRecordSalary(rec, salaryConfig);
               return (
                 <div key={rec.id} className="cv-auto p-4 space-y-2">
@@ -505,7 +511,7 @@ export const WorkView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
-                {sortedAttendance.map((rec) => {
+                {visibleAttendance.map((rec) => {
                   const resolved = resolveAttendanceRecordSalary(rec, salaryConfig);
                   return (
                     <tr key={rec.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
@@ -550,6 +556,30 @@ export const WorkView: React.FC = () => {
               </tbody>
             </table>
           </SectionCard>
+
+          {sortedAttendance.length > visibleAttendance.length && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
+              <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                Showing {visibleAttendance.length} of {sortedAttendance.length} attendance records
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(limit => limit + 50)}
+                  className={SECONDARY_BUTTON_CLASS}
+                >
+                  Show 50 more
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(sortedAttendance.length)}
+                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
+                >
+                  Show all
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -566,7 +596,7 @@ export const WorkView: React.FC = () => {
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={() => setIsModalOpen(false)}
+              onClick={() => { if (!isSubmitting) setIsModalOpen(false); }}
               className={SECONDARY_BUTTON_CLASS}
             >
               Cancel
@@ -677,6 +707,7 @@ export const WorkView: React.FC = () => {
             <label className={LABEL_CLASS}>Notes</label>
             <input
               type="text"
+              maxLength={500}
               placeholder="Optional note"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}

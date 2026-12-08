@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -59,8 +59,14 @@ export const NotesView: React.FC = () => {
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [filterTab, setFilterTab] = useState<NotesFilterTab>('active');
   const [sortOrder, setSortOrder] = useState<NotesSortOrder>('updated_desc');
+  const [visibleLimit, setVisibleLimit] = useState(50);
+
+  useEffect(() => {
+    setVisibleLimit(50);
+  }, [deferredSearchQuery, filterTab, sortOrder]);
 
   // Overview <-> White Paper Editor mode
   const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
@@ -147,7 +153,7 @@ export const NotesView: React.FC = () => {
   }, [user?.id, loadNotes]);
 
   const filteredNotes = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     const list = notes.filter((note) => {
       if (filterTab === 'archived') {
         if (note.status !== 'archived') return false;
@@ -171,7 +177,12 @@ export const NotesView: React.FC = () => {
       const bTime = new Date(b.updatedAt || b.createdAt).getTime() || 0;
       return sortOrder === 'updated_asc' ? aTime - bTime : bTime - aTime;
     });
-  }, [notes, searchQuery, filterTab, sortOrder]);
+  }, [notes, deferredSearchQuery, filterTab, sortOrder]);
+
+  const visibleNotes = useMemo(
+    () => filteredNotes.slice(0, visibleLimit),
+    [filteredNotes, visibleLimit]
+  );
 
   const activeCount = useMemo(
     () => notes.filter(n => n.status !== 'archived').length,
@@ -679,10 +690,35 @@ export const NotesView: React.FC = () => {
               )}
             </div>
           ) : (
-            <NotesList
-              notes={filteredNotes}
-              onSelectNote={handleOpenExistingNote}
-            />
+            <div className="space-y-3">
+              <NotesList
+                notes={visibleNotes}
+                onSelectNote={handleOpenExistingNote}
+              />
+              {filteredNotes.length > visibleNotes.length && (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
+                  <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                    Showing {visibleNotes.length} of {filteredNotes.length} notes
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit(limit => limit + 50)}
+                      className={SECONDARY_BUTTON_CLASS}
+                    >
+                      Show 50 more
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit(filteredNotes.length)}
+                      className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
+                    >
+                      Show all
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
