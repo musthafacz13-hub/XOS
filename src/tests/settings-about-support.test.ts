@@ -98,8 +98,10 @@ test('Settings About, Legal & Support section renders Apple-style compact naviga
     assert.ok(aboutHtml.includes('React 19, TypeScript, Vite PWA, Tailwind CSS'));
     assert.ok(aboutHtml.includes('Supabase Auth (PKCE) &amp; PostgreSQL Row-Level Security'));
     assert.ok(aboutHtml.includes('Groq &amp; Google Gemini'));
-    assert.ok(aboutHtml.includes('https://github.com/musthafacz13-hub/XOS'));
-    assert.ok(aboutHtml.includes('View GitHub Repository'));
+    assert.ok(!/github\.com|musthafacz13-hub/i.test(aboutHtml));
+    assert.ok(!aboutHtml.includes('View GitHub Repository'));
+    assert.ok(!/open-source/i.test(aboutHtml));
+    assert.ok(aboutHtml.includes('privately developed and maintained by Musthafa CZ'));
 
     const privacyHtml = renderToStaticMarkup(
       React.createElement(SettingsInfoModalContent, { modalType: 'privacy' })
@@ -114,6 +116,8 @@ test('Settings About, Legal & Support section renders Apple-style compact naviga
     assert.ok(privacyHtml.includes('xos_auth_session'));
     assert.ok(privacyHtml.includes('/api/ai/assistant'));
     assert.ok(privacyHtml.includes('no self-service authentication account deletion button'));
+    assert.ok(!/github\.com|open-source/i.test(privacyHtml));
+    assert.ok(privacyHtml.includes('private software project'));
 
     const termsHtml = renderToStaticMarkup(
       React.createElement(SettingsInfoModalContent, { modalType: 'terms' })
@@ -125,7 +129,8 @@ test('Settings About, Legal & Support section renders Apple-style compact naviga
     assert.ok(termsHtml.includes('5. Service Availability &amp; Limitations'));
     assert.ok(termsHtml.includes('6. Intellectual Property'));
     assert.ok(termsHtml.includes('7. Disclaimer of Warranties &amp; Limitation of Liability'));
-    assert.ok(termsHtml.includes('https://github.com/musthafacz13-hub/XOS'));
+    assert.ok(!/github\.com|musthafacz13-hub|upstream repository/i.test(termsHtml));
+    assert.ok(termsHtml.includes('proprietary software owned by Musthafa CZ'));
 
     const faqHtml = renderToStaticMarkup(
       React.createElement(SettingsInfoModalContent, { modalType: 'faq' })

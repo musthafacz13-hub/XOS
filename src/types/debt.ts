@@ -1,6 +1,8 @@
-import type { PaymentMethod } from './index';
+import type { ExpenseCategory, PaymentMethod } from './index';
 
 export type DebtDirection = 'receive' | 'pay';
+
+export type DebtType = 'cash_borrowed' | 'credit_purchase' | 'receivable' | 'legacy';
 
 export type DebtStatus = 'Pending' | 'Partially Paid' | 'Paid';
 
@@ -8,6 +10,11 @@ export interface DebtRecord {
   id: string;
   personName: string;
   direction: DebtDirection;
+  debtType?: DebtType;
+  itemTitle?: string;
+  expenseCategory?: ExpenseCategory;
+  originIncomeId?: string;
+  originExpenseId?: string;
   originalAmount: number;
   date: string; // YYYY-MM-DD -> DB debt_date
   dueDate?: string; // YYYY-MM-DD -> DB due_date
@@ -15,6 +22,7 @@ export interface DebtRecord {
   status: DebtStatus;
   isArchived: boolean;
   archivedAt?: string;
+  idempotencyKey?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -60,14 +68,22 @@ export interface DebtSummary {
 export interface CreateDebtInput {
   personName: string;
   direction: DebtDirection;
+  debtType?: DebtType;
+  itemTitle?: string;
+  expenseCategory?: ExpenseCategory;
+  paymentMethod?: PaymentMethod;
   originalAmount: number;
   date: string;
   dueDate?: string;
   notes?: string;
+  idempotencyKey?: string;
 }
 
 export type UpdateDebtInput = Partial<
-  Pick<DebtRecord, 'personName' | 'direction' | 'originalAmount' | 'date' | 'dueDate' | 'notes'>
+  Pick<
+    DebtRecord,
+    'personName' | 'direction' | 'itemTitle' | 'expenseCategory' | 'originalAmount' | 'date' | 'dueDate' | 'notes'
+  >
 >;
 
 export interface RecordDebtTransactionInput {

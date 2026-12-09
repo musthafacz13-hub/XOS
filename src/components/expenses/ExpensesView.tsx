@@ -357,6 +357,7 @@ export const ExpensesView: React.FC = () => {
                         {exp.category} · {exp.paymentMethod}
                         {exp.sourceNoteId ? ' · From Note' : ''}
                         {exp.debtRepaymentId ? ' · Debt Repayment' : ''}
+                        {exp.debtOriginId ? ' · Credit Purchase' : ''}
                       </span>
                     </div>
                     <div className="text-right shrink-0">
@@ -420,6 +421,9 @@ export const ExpensesView: React.FC = () => {
                           )}
                           {exp.debtRepaymentId && (
                             <span className="ml-2 text-xs font-normal text-[#0071e3]">· Debt Repayment</span>
+                          )}
+                          {exp.debtOriginId && (
+                            <span className="ml-2 text-xs font-normal text-[#0071e3]">· Credit Purchase</span>
                           )}
                         </span>
                         {exp.notes && <span className="text-xs text-[#6e6e73] block mt-0.5">{exp.notes}</span>}
@@ -521,6 +525,12 @@ export const ExpensesView: React.FC = () => {
           {editingExpense?.debtRepaymentId && (
             <div className="p-3 text-xs bg-[#e8f2ff] border border-[#0071e3]/20 text-[#004c99] rounded-xl leading-relaxed">
               This expense is linked to a Debt repayment. Updating the amount or date automatically updates the Debt balance and status.
+            </div>
+          )}
+
+          {editingExpense?.debtOriginId && (
+            <div className="p-3 text-xs bg-[#e8f2ff] border border-[#0071e3]/20 text-[#004c99] rounded-xl leading-relaxed">
+              This expense originated from a Credit Purchase Debt. Updating the amount, title, category, or date automatically updates the linked Debt.
             </div>
           )}
 
@@ -664,11 +674,16 @@ export const ExpensesView: React.FC = () => {
       <ConfirmDialog
         isOpen={deleteTargetId !== null}
         title="Delete Expense Record"
-        message={
-          data.expenses.find(e => e.id === deleteTargetId)?.debtRepaymentId
-            ? 'Deleting this Debt-linked expense will also remove the linked repayment record and restore the Debt remaining balance. Continue?'
-            : 'Are you sure you want to permanently delete this expense from your records?'
-        }
+        message={(() => {
+          const target = data.expenses.find(e => e.id === deleteTargetId);
+          if (target?.debtRepaymentId) {
+            return 'Deleting this Debt-linked expense will also remove the linked repayment record and restore the Debt remaining balance. Continue?';
+          }
+          if (target?.debtOriginId) {
+            return 'Deleting this Credit Purchase expense will also remove the linked Debt record and any repayment history. Continue?';
+          }
+          return 'Are you sure you want to permanently delete this expense from your records?';
+        })()}
         confirmLabel="Delete Expense"
         isLoading={isDeleting}
         error={deleteError}

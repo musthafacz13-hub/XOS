@@ -8,7 +8,6 @@
 - Machine-readable summary: `/llms.txt`
 - XML Sitemap: `/sitemap.xml`
 - Robots policy: `/robots.txt`
-- Source repository: https://github.com/musthafacz13-hub/XOS
 - Non-indexable private/auth routes (`noindex, nofollow`): `/login`, `/signup`, `/magic-link`, `/forgot-password`, `/reset-password`, `/verify-email`, `/auth/callback`, and all authenticated workspace screens.
 
 ## Core Modules

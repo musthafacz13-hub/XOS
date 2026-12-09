@@ -133,6 +133,7 @@ export interface Expense {
   recurrenceEndDate?: string; // YYYY-MM-DD -> DB recurrence_end_date
   sourceNoteId?: string; // Linked public.notes.id when explicitly converted from Notes Planner
   debtRepaymentId?: string; // Linked public.debt_repayments.id when created from a Debt repayment
+  debtOriginId?: string; // Linked public.debts.id when created from a Credit Purchase Debt
   createdAt: string;
 }
 
@@ -148,6 +149,7 @@ export interface Income {
   notes?: string;
   salaryPayoutId?: string; // DB salary_payout_id
   debtRepaymentId?: string; // Linked public.debt_repayments.id when created from a Debt collection
+  debtOriginId?: string; // Linked public.debts.id when created from a Cash Borrowed Debt
   createdAt: string;
 }
 

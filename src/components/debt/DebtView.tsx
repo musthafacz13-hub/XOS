@@ -14,11 +14,14 @@ import {
   DebtDirection,
   DebtRecord,
   DebtStatus,
+  DebtType,
+  ExpenseCategory,
   PaymentMethod,
   ResolvedDebtItem
 } from '../../types';
 import {
   calculateDebtSummary,
+  resolveDebtType,
   resolveDebtsWithRepayments
 } from '../../utils/calculations';
 import {
@@ -47,6 +50,16 @@ import {
 type ArchiveViewMode = 'active' | 'archived';
 type StatusFilterMode = 'all' | DebtStatus;
 
+function getDebtTypeLabel(debt: DebtRecord): string {
+  const t = resolveDebtType(debt);
+  if (t === 'cash_borrowed') return 'Cash Borrowed';
+  if (t === 'credit_purchase') {
+    return debt.expenseCategory ? `Credit Purchase · ${debt.expenseCategory}` : 'Credit Purchase';
+  }
+  if (t === 'receivable') return 'Receivable';
+  return 'Legacy Payable';
+}
+
 export const DebtView: React.FC = () => {
   const data = useXOSData();
   const baseFormId = useId();
@@ -69,10 +82,15 @@ export const DebtView: React.FC = () => {
   const [editingDebt, setEditingDebt] = useState<ResolvedDebtItem | null>(null);
   const [isDebtSubmitting, setIsDebtSubmitting] = useState(false);
   const isDebtSubmittingRef = useRef(false);
+  const createDebtIdempotencyKeyRef = useRef<string>('');
   const [debtFormError, setDebtFormError] = useState<string | null>(null);
 
   const [personName, setPersonName] = useState('');
   const [direction, setDirection] = useState<DebtDirection>('receive');
+  const [debtType, setDebtType] = useState<DebtType>('cash_borrowed');
+  const [itemTitle, setItemTitle] = useState('');
+  const [expenseCategory, setExpenseCategory] = useState<ExpenseCategory>('Shopping');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Credit Card');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(getTodayString());
   const [dueDate, setDueDate] = useState('');
@@ -119,6 +137,25 @@ export const DebtView: React.FC = () => {
     [resolvedDebts, selectedDebtId]
   );
 
+  const creditCategoryOptions = useMemo(() => {
+    const base = (data.settings.customExpenseCategories || []).filter(
+      (c) => Boolean(c) && c !== 'Debt'
+    );
+    const unique = Array.from(new Set(base));
+    if (expenseCategory && expenseCategory !== 'Debt' && !unique.includes(expenseCategory)) {
+      return [expenseCategory, ...unique];
+    }
+    return unique.length > 0 ? unique : ['Shopping', 'Other'];
+  }, [data.settings.customExpenseCategories, expenseCategory]);
+
+  const getDefaultCreditCategory = (): ExpenseCategory => {
+    const cats = (data.settings.customExpenseCategories || []).filter(
+      (c) => Boolean(c) && c !== 'Debt'
+    );
+    if (cats.includes('Shopping')) return 'Shopping';
+    return cats[0] || 'Other';
+  };
+
   const filteredDebts = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     return resolvedDebts.filter(item => {
@@ -127,7 +164,7 @@ export const DebtView: React.FC = () => {
       if (archiveMode === 'archived' && !item.debt.isArchived) return false;
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
       if (q) {
-        const hay = `${item.debt.personName} ${item.debt.notes || ''}`.toLowerCase();
+        const hay = `${item.debt.personName} ${item.debt.itemTitle || ''} ${item.debt.expenseCategory || ''} ${item.debt.notes || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -146,21 +183,35 @@ export const DebtView: React.FC = () => {
     setIsDebtSubmitting(false);
     setPersonName('');
     setDirection(defaultDir);
+    setDebtType(defaultDir === 'receive' ? 'receivable' : 'cash_borrowed');
+    setItemTitle('');
+    setExpenseCategory(getDefaultCreditCategory());
+    setPaymentMethod('Credit Card');
     setAmount('');
     setDate(getTodayString());
     setDueDate('');
     setNotes('');
+    createDebtIdempotencyKeyRef.current = `debt_create_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setDebtModalSeq(s => s + 1);
     setIsDebtModalOpen(true);
   };
 
   const openEditModal = (item: ResolvedDebtItem) => {
     isDebtSubmittingRef.current = false;
+    const resolvedType = resolveDebtType(item.debt);
     setEditingDebt(item);
     setDebtFormError(null);
     setIsDebtSubmitting(false);
     setPersonName(item.debt.personName);
     setDirection(item.debt.direction);
+    setDebtType(resolvedType);
+    setItemTitle(item.debt.itemTitle || '');
+    setExpenseCategory(
+      item.debt.expenseCategory && item.debt.expenseCategory !== 'Debt'
+        ? item.debt.expenseCategory
+        : getDefaultCreditCategory()
+    );
+    setPaymentMethod('Credit Card');
     setAmount(String(item.originalAmount));
     setDate(item.debt.date);
     setDueDate(item.debt.dueDate || '');
@@ -205,6 +256,23 @@ export const DebtView: React.FC = () => {
       return;
     }
 
+    const effectiveDebtType: DebtType = editingDebt
+      ? resolveDebtType(editingDebt.debt)
+      : direction === 'receive'
+        ? 'receivable'
+        : debtType === 'credit_purchase'
+          ? 'credit_purchase'
+          : 'cash_borrowed';
+
+    if (effectiveDebtType === 'credit_purchase' && !itemTitle.trim()) {
+      setDebtFormError('Item or purchase description is required for Credit Purchase.');
+      return;
+    }
+    if (effectiveDebtType === 'credit_purchase' && expenseCategory.trim().toLowerCase() === 'debt') {
+      setDebtFormError('Please select the actual expense category for this purchase instead of Debt.');
+      return;
+    }
+
     if (!date) {
       setDebtFormError('Date is required.');
       return;
@@ -219,6 +287,12 @@ export const DebtView: React.FC = () => {
         await data.updateDebt(editingDebt.debt.id, {
           personName: trimmedName,
           direction,
+          ...(effectiveDebtType === 'credit_purchase'
+            ? {
+                itemTitle: itemTitle.trim(),
+                expenseCategory
+              }
+            : {}),
           originalAmount: numAmount,
           date,
           dueDate: dueDate || undefined,
@@ -228,11 +302,23 @@ export const DebtView: React.FC = () => {
         const created = await data.addDebt({
           personName: trimmedName,
           direction,
+          debtType: effectiveDebtType,
+          ...(effectiveDebtType === 'credit_purchase'
+            ? {
+                itemTitle: itemTitle.trim(),
+                expenseCategory,
+                paymentMethod
+              }
+            : {}),
           originalAmount: numAmount,
           date,
           dueDate: dueDate || undefined,
-          notes: notes.trim()
+          notes: notes.trim(),
+          idempotencyKey:
+            createDebtIdempotencyKeyRef.current ||
+            `debt_create_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
         });
+        createDebtIdempotencyKeyRef.current = '';
         setActiveDirection(created.direction);
       }
       setIsDebtModalOpen(false);
@@ -465,12 +551,12 @@ export const DebtView: React.FC = () => {
                 ? 'No Money to Receive recorded'
                 : 'No Money to Pay recorded'
           }
-          description={
+              description={
             searchQuery || statusFilter !== 'all'
               ? 'No debt records match your current search or status filter.'
               : isReceiveSection
-                ? 'Record money others owe you. Collections will create linked Income records only when received.'
-                : 'Record money you owe others. Repayments will create linked Debt Expenses only when paid.'
+                ? 'Record money others owe you. Collections create linked Income records when received.'
+                : 'Record cash borrowed or credit purchases. Repayments reduce Debt balance and Available Money without duplicating entries.'
           }
           actionLabel={archiveMode === 'archived' ? undefined : isReceiveSection ? 'Add Receivable' : 'Add Payable'}
           onAction={archiveMode === 'archived' ? undefined : () => openCreateModal(activeDirection)}
@@ -481,12 +567,17 @@ export const DebtView: React.FC = () => {
           <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
             {visibleDebts.map((item) => {
               const { debt, originalAmount, totalPaid, remainingBalance, progressPercentage, status, isOverdue } = item;
+              const dType = resolveDebtType(debt);
               return (
                 <div key={debt.id} className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <span className="font-medium text-sm text-[#1d1d1f] block truncate">
                         {debt.personName}
+                      </span>
+                      <span className="text-[11px] font-medium text-[#0071e3] block truncate mt-0.5">
+                        {getDebtTypeLabel(debt)}
+                        {dType === 'credit_purchase' && debt.itemTitle ? ` · ${debt.itemTitle}` : ''}
                       </span>
                       <span className="text-xs text-[#6e6e73] block mt-0.5">
                         {status} · {formatHumanDate(debt.date)}
@@ -598,6 +689,7 @@ export const DebtView: React.FC = () => {
               <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
                 {visibleDebts.map((item) => {
                   const { debt, originalAmount, totalPaid, remainingBalance, progressPercentage, status, isOverdue } = item;
+                  const dType = resolveDebtType(debt);
                   return (
                     <tr key={debt.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
                       <td className="py-3 px-4">
@@ -608,6 +700,10 @@ export const DebtView: React.FC = () => {
                         >
                           {debt.personName}
                         </button>
+                        <span className="text-[11px] font-medium text-[#0071e3] block mt-0.5">
+                          {getDebtTypeLabel(debt)}
+                          {dType === 'credit_purchase' && debt.itemTitle ? ` · ${debt.itemTitle}` : ''}
+                        </span>
                         {debt.notes && (
                           <span className="text-xs text-[#6e6e73] block mt-0.5 line-clamp-1">
                             {debt.notes}
@@ -761,66 +857,181 @@ export const DebtView: React.FC = () => {
         }
       >
         <form id={debtFormId} onSubmit={handleSaveDebt} className="space-y-4">
-          {!editingDebt && (
-            <div className="p-3 text-xs bg-[#fbfbfd] border border-black/[0.08] text-[#6e6e73] rounded-xl leading-relaxed">
-              Creating a debt records the obligation only. An Expense or Income is created only when you record a repayment or collection.
-            </div>
-          )}
+          {(() => {
+            const modalType: DebtType = editingDebt
+              ? resolveDebtType(editingDebt.debt)
+              : direction === 'receive'
+                ? 'receivable'
+                : debtType === 'credit_purchase'
+                  ? 'credit_purchase'
+                  : 'cash_borrowed';
+            const isDirectionLocked = Boolean(
+              editingDebt &&
+                (editingDebt.repayments.length > 0 ||
+                  modalType === 'cash_borrowed' ||
+                  modalType === 'credit_purchase')
+            );
+            const showCreditFields = direction === 'pay' && modalType === 'credit_purchase';
 
-          {debtFormError && (
-            <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
-              {debtFormError}
-            </div>
-          )}
+            return (
+              <>
+                <div className="p-3 text-xs bg-[#fbfbfd] border border-black/[0.08] text-[#6e6e73] rounded-xl leading-relaxed">
+                  {modalType === 'receivable' &&
+                    'Creating a receivable records the obligation only. An Income entry (Debt Collection) is created only when collected.'}
+                  {modalType === 'cash_borrowed' &&
+                    (editingDebt
+                      ? 'Linked to a Debt Borrowed Income entry. Updating amount, lender name, date, or notes updates that Income entry automatically.'
+                      : 'Adds an Income entry (Debt Borrowed) and increases Available Money immediately. Repayments reduce Debt balance and Available Money without creating an Expense.')}
+                  {modalType === 'credit_purchase' &&
+                    (editingDebt
+                      ? 'Linked to a Credit Purchase Expense entry. Updating amount, item title, category, date, or notes updates that Expense entry automatically.'
+                      : 'Adds an Expense under the selected category immediately without reducing Available Money yet. Repayments reduce Debt balance and Available Money without duplicating the Expense.')}
+                  {modalType === 'legacy' &&
+                    'Legacy payable record. Repayments create linked Debt expense entries when paid.'}
+                </div>
 
-          <div>
-            <label className={LABEL_CLASS}>Direction</label>
-            <select
-              value={direction}
-              disabled={Boolean(editingDebt && editingDebt.repayments.length > 0)}
-              onChange={(e) => setDirection(e.target.value as DebtDirection)}
-              className={SELECT_CLASS}
-            >
-              <option value="receive">Money to Receive (someone owes me)</option>
-              <option value="pay">Money to Pay (I owe someone)</option>
-            </select>
-            {editingDebt && editingDebt.repayments.length > 0 && (
-              <p className="mt-1 text-[11px] text-[#86868b]">
-                Direction is locked because repayments or collections already exist.
-              </p>
-            )}
-          </div>
+                {debtFormError && (
+                  <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
+                    {debtFormError}
+                  </div>
+                )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label className={LABEL_CLASS}>
-                {direction === 'receive' ? 'Borrower / Person Name *' : 'Lender / Person Name *'}
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={120}
-                placeholder={direction === 'receive' ? 'e.g. Arun Kumar' : 'e.g. HDFC / Rahul'}
-                value={personName}
-                onChange={(e) => setPersonName(e.target.value)}
-                className={INPUT_CLASS}
-              />
-            </div>
+                <div>
+                  <label className={LABEL_CLASS}>Direction</label>
+                  <select
+                    value={direction}
+                    disabled={isDirectionLocked}
+                    onChange={(e) => {
+                      const nextDir = e.target.value as DebtDirection;
+                      setDirection(nextDir);
+                      if (nextDir === 'receive') {
+                        setDebtType('receivable');
+                      } else {
+                        setDebtType((prev) =>
+                          prev === 'credit_purchase' ? 'credit_purchase' : 'cash_borrowed'
+                        );
+                      }
+                    }}
+                    className={SELECT_CLASS}
+                  >
+                    <option value="receive">Money to Receive (someone owes me)</option>
+                    <option value="pay">Money to Pay (I owe someone)</option>
+                  </select>
+                  {isDirectionLocked && (
+                    <p className="mt-1 text-[11px] text-[#86868b]">
+                      Direction is locked because repayments or linked accounting entries already exist.
+                    </p>
+                  )}
+                </div>
 
-            <div>
-              <label className={LABEL_CLASS}>Amount ({data.settings.currency}) *</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                placeholder="0.00"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                className={MONO_INPUT_CLASS}
-              />
-            </div>
-          </div>
+                {!editingDebt && direction === 'pay' && (
+                  <div>
+                    <label className={LABEL_CLASS}>Debt Type *</label>
+                    <select
+                      value={debtType === 'credit_purchase' ? 'credit_purchase' : 'cash_borrowed'}
+                      onChange={(e) => setDebtType(e.target.value as DebtType)}
+                      className={SELECT_CLASS}
+                    >
+                      <option value="cash_borrowed">
+                        Cash Borrowed (adds to Income Summary &amp; Available Money)
+                      </option>
+                      <option value="credit_purchase">
+                        Item Purchased on Credit (adds to Expense Summary under category)
+                      </option>
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className={LABEL_CLASS}>
+                      {direction === 'receive'
+                        ? 'Borrower / Person Name *'
+                        : showCreditFields
+                          ? 'Merchant / Seller / Lender *'
+                          : 'Lender / Person Name *'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      placeholder={
+                        direction === 'receive'
+                          ? 'e.g. Arun Kumar'
+                          : showCreditFields
+                            ? 'e.g. Clothing Store / Friend'
+                            : 'e.g. Father / Rahul'
+                      }
+                      value={personName}
+                      onChange={(e) => setPersonName(e.target.value)}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={LABEL_CLASS}>Amount ({data.settings.currency}) *</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      placeholder="0.00"
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      className={MONO_INPUT_CLASS}
+                    />
+                  </div>
+                </div>
+
+                {showCreditFields && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <div>
+                      <label className={LABEL_CLASS}>Item / Purchase Description *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={120}
+                        placeholder="e.g. T-shirt"
+                        value={itemTitle}
+                        onChange={(e) => setItemTitle(e.target.value)}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLASS}>Expense Category *</label>
+                      <select
+                        value={expenseCategory}
+                        onChange={(e) => setExpenseCategory(e.target.value as ExpenseCategory)}
+                        className={SELECT_CLASS}
+                      >
+                        {creditCategoryOptions.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {!editingDebt && (
+                      <div>
+                        <label className={LABEL_CLASS}>Payment Method</label>
+                        <select
+                          value={paymentMethod}
+                          onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                          className={SELECT_CLASS}
+                        >
+                          <option value="Credit Card">Credit Card</option>
+                          <option value="Digital Wallet">Digital Wallet</option>
+                          <option value="Bank Transfer">Bank Transfer</option>
+                          <option value="Cash">Cash</option>
+                          <option value="Debit Card">Debit Card</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
@@ -872,7 +1083,7 @@ export const DebtView: React.FC = () => {
         }
         subtitle={
           selectedDebtItem
-            ? `${selectedDebtItem.debt.direction === 'receive' ? 'Money to Receive' : 'Money to Pay'} · Status: ${selectedDebtItem.status}${selectedDebtItem.debt.isArchived ? ' · Archived' : ''}`
+            ? `${getDebtTypeLabel(selectedDebtItem.debt)}${resolveDebtType(selectedDebtItem.debt) === 'credit_purchase' && selectedDebtItem.debt.itemTitle ? ` (${selectedDebtItem.debt.itemTitle})` : ''} · Status: ${selectedDebtItem.status}${selectedDebtItem.debt.isArchived ? ' · Archived' : ''}`
             : undefined
         }
         footer={
@@ -961,7 +1172,10 @@ export const DebtView: React.FC = () => {
                 <div className="p-2.5 text-xs bg-[#e8f2ff]/70 border border-[#0071e3]/15 text-[#004c99] rounded-xl">
                   {selectedDebtItem.debt.direction === 'receive'
                     ? 'Creates 1 linked Income entry (Debt Collection) for this exact collected amount.'
-                    : 'Creates 1 linked Expense entry in the Debt category for this exact repaid amount.'}
+                    : resolveDebtType(selectedDebtItem.debt) === 'cash_borrowed' ||
+                        resolveDebtType(selectedDebtItem.debt) === 'credit_purchase'
+                      ? 'Reduces your remaining Debt balance and Available Money without duplicating the original Income or Expense.'
+                      : 'Creates 1 linked Expense entry in the Debt category for this exact repaid amount.'}
                 </div>
 
                 {txError && (
@@ -1088,11 +1302,20 @@ export const DebtView: React.FC = () => {
       <ConfirmDialog
         isOpen={deleteDebtTarget !== null}
         title="Delete Debt Record"
-        message={
-          deleteDebtTarget && deleteDebtTarget.repayments.length > 0
-            ? `Delete debt for ${deleteDebtTarget.debt.personName}? This will also remove ${deleteDebtTarget.repayments.length} linked ${deleteDebtTarget.debt.direction === 'receive' ? 'collection income' : 'repayment expense'} ${deleteDebtTarget.repayments.length === 1 ? 'record' : 'records'}. Use Archive if you want to keep history.`
-            : `Permanently delete debt record for ${deleteDebtTarget?.debt.personName || 'this person'}?`
-        }
+        message={(() => {
+          if (!deleteDebtTarget) return '';
+          const t = resolveDebtType(deleteDebtTarget.debt);
+          if (t === 'cash_borrowed') {
+            return `Delete Cash Borrowed debt for ${deleteDebtTarget.debt.personName}? This will also remove the linked Debt Borrowed income entry and ${deleteDebtTarget.repayments.length} repayment ${deleteDebtTarget.repayments.length === 1 ? 'record' : 'records'}.`;
+          }
+          if (t === 'credit_purchase') {
+            return `Delete Credit Purchase debt for ${deleteDebtTarget.debt.personName}? This will also remove the linked expense entry and ${deleteDebtTarget.repayments.length} repayment ${deleteDebtTarget.repayments.length === 1 ? 'record' : 'records'}.`;
+          }
+          if (deleteDebtTarget.repayments.length > 0) {
+            return `Delete debt for ${deleteDebtTarget.debt.personName}? This will also remove ${deleteDebtTarget.repayments.length} linked ${deleteDebtTarget.debt.direction === 'receive' ? 'collection income' : 'repayment expense'} ${deleteDebtTarget.repayments.length === 1 ? 'record' : 'records'}. Use Archive if you want to keep history.`;
+          }
+          return `Permanently delete debt record for ${deleteDebtTarget.debt.personName || 'this person'}?`;
+        })()}
         confirmLabel="Delete Debt"
         isLoading={isDeletingDebt}
         error={deleteDebtError}
@@ -1123,7 +1346,13 @@ export const DebtView: React.FC = () => {
       <ConfirmDialog
         isOpen={deleteRepaymentId !== null}
         title="Delete Transaction"
-        message="Deleting this transaction will also remove its linked Expense/Income record and restore the Debt remaining balance. Continue?"
+        message={
+          selectedDebtItem &&
+          (resolveDebtType(selectedDebtItem.debt) === 'cash_borrowed' ||
+            resolveDebtType(selectedDebtItem.debt) === 'credit_purchase')
+            ? 'Deleting this repayment will restore the Debt remaining balance and Available Money. Continue?'
+            : 'Deleting this transaction will also remove its linked Expense/Income record and restore the Debt remaining balance. Continue?'
+        }
         confirmLabel="Delete Transaction"
         isLoading={isDeletingRepayment}
         error={deleteRepaymentError}

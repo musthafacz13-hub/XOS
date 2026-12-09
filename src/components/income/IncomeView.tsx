@@ -321,6 +321,7 @@ export const IncomeView: React.FC = () => {
                         {inc.source}
                         {isSynced ? ' · Payout Synced' : ''}
                         {inc.debtRepaymentId ? ' · Debt Collection' : ''}
+                        {inc.debtOriginId ? ' · Cash Borrowed' : ''}
                       </span>
                     </div>
                     <div className="text-right shrink-0">
@@ -389,6 +390,9 @@ export const IncomeView: React.FC = () => {
                           )}
                           {inc.debtRepaymentId && (
                             <span className="ml-2 text-xs font-normal text-[#0071e3]">· Debt Collection</span>
+                          )}
+                          {inc.debtOriginId && (
+                            <span className="ml-2 text-xs font-normal text-[#0071e3]">· Cash Borrowed</span>
                           )}
                         </span>
                         {inc.notes && <span className="text-xs text-[#6e6e73] block mt-0.5">{inc.notes}</span>}
@@ -497,6 +501,12 @@ export const IncomeView: React.FC = () => {
             </div>
           )}
 
+          {editingIncome?.debtOriginId && (
+            <div className="p-3 text-xs bg-[#e8f2ff] border border-[#0071e3]/20 text-[#004c99] rounded-xl leading-relaxed">
+              This income entry originated from a Cash Borrowed Debt. Updating the amount or date automatically updates the linked Debt.
+            </div>
+          )}
+
           {formError && (
             <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
               {formError}
@@ -537,8 +547,14 @@ export const IncomeView: React.FC = () => {
               <select
                 value={source}
                 onChange={(e) => setSource(e.target.value)}
-                disabled={Boolean(editingIncome?.debtRepaymentId)}
-                title={editingIncome?.debtRepaymentId ? 'Debt-linked income source must remain Debt Collection.' : undefined}
+                disabled={Boolean(editingIncome?.debtRepaymentId || editingIncome?.debtOriginId)}
+                title={
+                  editingIncome?.debtRepaymentId
+                    ? 'Debt-linked income source must remain Debt Collection.'
+                    : editingIncome?.debtOriginId
+                      ? 'Debt-linked income source must remain Debt Borrowed.'
+                      : undefined
+                }
                 className={`${SELECT_CLASS} disabled:opacity-60 disabled:cursor-not-allowed`}
               >
                 {modalSourceOptions.map(s => (
@@ -583,11 +599,16 @@ export const IncomeView: React.FC = () => {
       <ConfirmDialog
         isOpen={deleteTargetId !== null}
         title="Delete Income Record"
-        message={
-          data.incomes.find(i => i.id === deleteTargetId)?.debtRepaymentId
-            ? 'Deleting this Debt-linked income will also remove the linked collection record and restore the Debt remaining balance. Continue?'
-            : 'Are you sure you want to permanently delete this income entry from your records?'
-        }
+        message={(() => {
+          const target = data.incomes.find(i => i.id === deleteTargetId);
+          if (target?.debtRepaymentId) {
+            return 'Deleting this Debt-linked income will also remove the linked collection record and restore the Debt remaining balance. Continue?';
+          }
+          if (target?.debtOriginId) {
+            return 'Deleting this Cash Borrowed income will also remove the linked Debt record and any repayment history. Continue?';
+          }
+          return 'Are you sure you want to permanently delete this income entry from your records?';
+        })()}
         confirmLabel="Delete Income"
         isLoading={isDeleting}
         error={deleteError}

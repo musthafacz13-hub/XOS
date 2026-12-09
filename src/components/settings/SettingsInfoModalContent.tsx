@@ -1,14 +1,11 @@
 import React from 'react';
-import { ExternalLink, ShieldCheck, Sparkles, Lock, Scale } from 'lucide-react';
+import { ShieldCheck, Sparkles, Lock, Scale } from 'lucide-react';
 import { XOSLogo } from '../common/XOSLogo';
-import { SECONDARY_BUTTON_CLASS } from '../ui';
 import type { SettingsInfoModalType } from './AboutLegalSupportSection';
 
 interface SettingsInfoModalContentProps {
   modalType: SettingsInfoModalType;
 }
-
-const GITHUB_REPO_URL = 'https://github.com/musthafacz13-hub/XOS';
 
 const ABOUT_CAPABILITIES = [
   {
@@ -106,21 +103,9 @@ export const SettingsInfoModalContent = ({
             ))}
           </dl>
           <p className="text-xs text-[#86868b] leading-relaxed">
-            Release version tags, formal corporate entity details, and a standalone license file are not declared in this workspace package configuration; inspect the public source repository for commit history.
+            OVELIS is privately developed and maintained by Musthafa CZ. Release version tags and formal corporate entity details are not declared in this workspace configuration.
           </p>
         </section>
-
-        <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
-          <a
-            href={GITHUB_REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={SECONDARY_BUTTON_CLASS}
-          >
-            <span>View GitHub Repository</span>
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-          </a>
-        </div>
       </div>
     );
   }
@@ -131,7 +116,7 @@ export const SettingsInfoModalContent = ({
         <div className="pb-4 border-b border-black/[0.06] flex items-start gap-3">
           <ShieldCheck className="w-4 h-4 text-[#0071e3] shrink-0 mt-1" aria-hidden="true" />
           <p className="text-xs text-[#6e6e73] leading-relaxed">
-            OVELIS is an individual open-source project maintained by Musthafa CZ. This notice describes the data flows verified directly in the OVELIS frontend, Supabase schema, and server API handlers.
+            OVELIS is a private software project developed and maintained by Musthafa CZ. This notice describes the data flows verified directly in the OVELIS frontend, Supabase schema, and server API handlers.
           </p>
         </div>
 
@@ -251,16 +236,7 @@ export const SettingsInfoModalContent = ({
         <section className="space-y-1.5">
           <h4 className="font-semibold text-[#1d1d1f]">6. Intellectual Property</h4>
           <p>
-            The OVELIS source code is published publicly at{' '}
-            <a
-              href={GITHUB_REPO_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[#0071e3] hover:underline font-medium"
-            >
-              github.com/musthafacz13-hub/XOS
-            </a>
-            . Because no standalone <code className="font-mono text-[12px] text-[#1d1d1f]">LICENSE</code> file or package license identifier is included in this local project snapshot, check the upstream repository before redistributing or reusing source code. You retain full ownership of the personal records and documents you create.
+            OVELIS, including its source code, user interface, branding, and application logic, is proprietary software owned by Musthafa CZ with all rights reserved. No license is granted to copy, modify, redistribute, or reverse-engineer the application source code. You retain full ownership of the personal financial records, notes, and exported documents you create.
           </p>
         </section>
 

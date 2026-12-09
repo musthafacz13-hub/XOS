@@ -124,8 +124,8 @@ function runSeoTests() {
       welcomeSrc.includes("href: '#features'") &&
       welcomeSrc.includes("href: '#ovelis-ai'") &&
       welcomeSrc.includes("href: '#privacy'") &&
-      welcomeSrc.includes('https://github.com/musthafacz13-hub/XOS'),
-    'WelcomeView exposes section anchors and GitHub repository link'
+      !/github\.com|musthafacz13-hub/i.test(welcomeSrc),
+    'WelcomeView exposes section anchors and omits public GitHub repository links'
   );
   assert(
     !/Live Architecture|Unified Ledger|IST Precision|Payout Ready|overtime|Private by architecture|storage policies/i.test(
@@ -155,8 +155,8 @@ function runSeoTests() {
       distIndex.includes('href="#features"') &&
       distIndex.includes('href="#ovelis-ai"') &&
       distIndex.includes('href="#privacy"') &&
-      distIndex.includes('https://github.com/musthafacz13-hub/XOS'),
-    'dist/index.html fallback exposes matching section anchors and GitHub repository link'
+      !/github\.com|musthafacz13-hub/i.test(distIndex),
+    'dist/index.html fallback exposes matching section anchors and omits GitHub repository links'
   );
   assert(
     !/overtime|payout calculations/i.test(distIndex),
@@ -191,8 +191,18 @@ function runSeoTests() {
     distLlms.includes('# OVELIS') &&
       distLlms.includes('Expenses') &&
       distLlms.includes('Row-Level Security') &&
-      !distLlms.includes('MY_APP_URL'),
-    'dist/llms.txt exposes structured GEO summary without placeholders'
+      !distLlms.includes('MY_APP_URL') &&
+      !/github\.com|musthafacz13-hub/i.test(distLlms),
+    'dist/llms.txt exposes structured GEO summary without placeholders or public source repository links'
+  );
+
+  assert(!fs.existsSync(path.join(distDir, 'assets/aistudio')), 'dist omits internal assets/aistudio directory');
+  const distAssetFiles = fs.existsSync(path.join(distDir, 'assets'))
+    ? fs.readdirSync(path.join(distDir, 'assets'), { recursive: true })
+    : [];
+  assert(
+    !distAssetFiles.some((f) => String(f).endsWith('.map')),
+    'Production dist/assets contains zero source map (.map) files'
   );
 
   assert(distIndex.includes('<link rel="canonical" href="https://'), 'dist/index.html emits canonical link');

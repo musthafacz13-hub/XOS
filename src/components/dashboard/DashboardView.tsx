@@ -135,20 +135,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }, [periodDataMatchesActiveFilter, dashboardPeriod.data, data.savingsTransactions]);
 
+  const filteredDebtRepayments = useMemo(() => {
+    if (!periodDataMatchesActiveFilter || !dashboardPeriod.data) {
+      return [];
+    }
+    return filterTransactionsByDateBounds(
+      data.debtRepayments,
+      dashboardPeriod.data.startDate,
+      dashboardPeriod.data.endDate
+    );
+  }, [periodDataMatchesActiveFilter, dashboardPeriod.data, data.debtRepayments]);
+
   const financialTotals = useMemo(
     () =>
       calculateFinancialTotals(
         filteredIncomes,
         filteredExpenses,
         activeSavingsGoals,
-        filteredSavingsTransactions
+        filteredSavingsTransactions,
+        { debts: data.debts, debtRepayments: filteredDebtRepayments }
       ),
-    [filteredIncomes, filteredExpenses, activeSavingsGoals, filteredSavingsTransactions]
+    [filteredIncomes, filteredExpenses, activeSavingsGoals, filteredSavingsTransactions, data.debts, filteredDebtRepayments]
   );
 
   const globalTotals = useMemo(
-    () => calculateFinancialTotals(data.incomes, data.expenses, activeSavingsGoals, data.savingsTransactions),
-    [data.incomes, data.expenses, activeSavingsGoals, data.savingsTransactions]
+    () =>
+      calculateFinancialTotals(
+        data.incomes,
+        data.expenses,
+        activeSavingsGoals,
+        data.savingsTransactions,
+        { debts: data.debts, debtRepayments: data.debtRepayments }
+      ),
+    [data.incomes, data.expenses, activeSavingsGoals, data.savingsTransactions, data.debts, data.debtRepayments]
   );
 
   const currentMonthStr = getMonthString();
@@ -234,9 +253,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         savingsTransactions: data.savingsTransactions,
         savingsGoals: data.savingsGoals,
         goals: data.goals,
-        debts: data.debts
+        debts: data.debts,
+        debtRepayments: data.debtRepayments
       }),
-    [data.expenses, data.incomes, data.savingsTransactions, data.savingsGoals, data.goals, data.debts]
+    [data.expenses, data.incomes, data.savingsTransactions, data.savingsGoals, data.goals, data.debts, data.debtRepayments]
   );
 
   const displayName = data.settings.profile.name.trim();
@@ -358,8 +378,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 )}
               </div>
               <span className="text-xs text-[#86868b] font-mono tabular-nums">
-                {financialTotals.goalAllocations > 0
-                  ? `Expenses ${formatCurrency(financialTotals.totalExpenses, data.settings.currency)} + Goal allocations ${formatCurrency(financialTotals.goalAllocations, data.settings.currency)}`
+                {financialTotals.goalAllocations > 0 ||
+                financialTotals.debtRepaymentOutflow > 0 ||
+                financialTotals.creditPurchaseExpenses > 0
+                  ? [
+                      `Cash expenses ${formatCurrency(financialTotals.cashExpenses, data.settings.currency)}`,
+                      financialTotals.goalAllocations > 0
+                        ? `Goal allocations ${formatCurrency(financialTotals.goalAllocations, data.settings.currency)}`
+                        : null,
+                      financialTotals.debtRepaymentOutflow > 0
+                        ? `Debt repayments ${formatCurrency(financialTotals.debtRepaymentOutflow, data.settings.currency)}`
+                        : null
+                    ]
+                      .filter(Boolean)
+                      .join(' + ') +
+                    (financialTotals.creditPurchaseExpenses > 0
+                      ? ` · ${formatCurrency(financialTotals.creditPurchaseExpenses, data.settings.currency)} on credit`
+                      : '')
                   : `Expenses + Goal allocations · ${periodLabel}`}
               </span>
             </div>

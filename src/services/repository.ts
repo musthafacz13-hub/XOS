@@ -13,6 +13,7 @@ import {
   DebtRecord,
   DebtRepayment,
   DebtStatus,
+  DebtType,
   Expense,
   ExpenseCategory,
   Goal,
@@ -43,7 +44,7 @@ import {
   normalizeDbTime,
   utcTimestampToLocalDate
 } from '../utils/formatters';
-import { calculateDailyEarnedSalary, deriveDebtStatus, resolveAttendanceDayType } from '../utils/calculations';
+import { calculateDailyEarnedSalary, deriveDebtStatus, resolveAttendanceDayType, resolveDebtType } from '../utils/calculations';
 import { isSafeExternalUrl, sanitizeDatabaseErrorMessage } from '../utils/authValidation';
 import { DashboardDateFilterPreset, resolveDashboardQueryBounds } from '../utils/dateRangeFilter';
 import { supabase, isSupabaseConfigured } from './supabase';
@@ -247,9 +248,9 @@ async function withDebtLock<T>(debtId: string, task: () => Promise<T>): Promise<
 }
 
 const EXPENSE_DASHBOARD_COLUMNS =
-  'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, source_note_id, debt_repayment_id, created_at';
+  'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, source_note_id, debt_repayment_id, debt_origin_id, created_at';
 const INCOME_DASHBOARD_COLUMNS =
-  'id, user_id, title, amount, source, income_date, income_time, notes, salary_payout_id, debt_repayment_id, created_at';
+  'id, user_id, title, amount, source, income_date, income_time, notes, salary_payout_id, debt_repayment_id, debt_origin_id, created_at';
 const DASHBOARD_PERIOD_CACHE_TTL_MS = 30000;
 
 let dashboardFetchSeq = 0;
@@ -751,6 +752,10 @@ function mapExpenseRow(e: any): Expense {
     typeof e.debt_repayment_id === 'string' && e.debt_repayment_id.trim()
       ? e.debt_repayment_id.trim()
       : undefined;
+  const debtOriginId =
+    typeof e.debt_origin_id === 'string' && e.debt_origin_id.trim()
+      ? e.debt_origin_id.trim()
+      : undefined;
   return {
     id: e.id,
     title: e.title,
@@ -765,6 +770,7 @@ function mapExpenseRow(e: any): Expense {
     recurrenceEndDate: e.recurrence_end_date || undefined,
     sourceNoteId,
     debtRepaymentId,
+    debtOriginId,
     createdAt: e.created_at
   };
 }
@@ -773,6 +779,10 @@ function mapIncomeRow(i: any): Income {
   const debtRepaymentId =
     typeof i.debt_repayment_id === 'string' && i.debt_repayment_id.trim()
       ? i.debt_repayment_id.trim()
+      : undefined;
+  const debtOriginId =
+    typeof i.debt_origin_id === 'string' && i.debt_origin_id.trim()
+      ? i.debt_origin_id.trim()
       : undefined;
   return {
     id: i.id,
@@ -784,6 +794,7 @@ function mapIncomeRow(i: any): Income {
     notes: i.notes || '',
     salaryPayoutId: i.salary_payout_id || undefined,
     debtRepaymentId,
+    debtOriginId,
     createdAt: i.created_at
   };
 }
@@ -796,6 +807,15 @@ function normalizeDebtDirection(val: unknown): DebtDirection {
   return 'pay';
 }
 
+function normalizeDebtType(direction: DebtDirection, val: unknown): DebtType {
+  if (direction === 'receive') return 'receivable';
+  const raw = String(val || '').trim().toLowerCase();
+  if (raw === 'cash_borrowed' || raw === 'credit_purchase' || raw === 'legacy') {
+    return raw;
+  }
+  return 'legacy';
+}
+
 function normalizeDebtStatus(val: unknown): DebtStatus {
   const raw = String(val || '').trim().toLowerCase();
   if (raw === 'paid') return 'Paid';
@@ -806,10 +826,31 @@ function normalizeDebtStatus(val: unknown): DebtStatus {
 }
 
 function mapDebtRow(d: any): DebtRecord {
+  const direction = normalizeDebtDirection(d.direction ?? d.type);
+  const debtType = normalizeDebtType(direction, d.debt_type);
+  const itemTitle =
+    typeof d.item_title === 'string' && d.item_title.trim() ? d.item_title.trim() : undefined;
+  const expenseCategory =
+    typeof d.expense_category === 'string' && d.expense_category.trim()
+      ? (d.expense_category.trim() as ExpenseCategory)
+      : undefined;
+  const originIncomeId =
+    typeof d.origin_income_id === 'string' && d.origin_income_id.trim()
+      ? d.origin_income_id.trim()
+      : undefined;
+  const originExpenseId =
+    typeof d.origin_expense_id === 'string' && d.origin_expense_id.trim()
+      ? d.origin_expense_id.trim()
+      : undefined;
   return {
     id: String(d.id || '').trim(),
     personName: String(d.person_name || '').trim() || 'Unknown',
-    direction: normalizeDebtDirection(d.direction ?? d.type),
+    direction,
+    debtType,
+    itemTitle,
+    expenseCategory,
+    originIncomeId,
+    originExpenseId,
     originalAmount: Number(d.original_amount) || 0,
     date: d.debt_date ?? d.transaction_date ?? getTodayString(),
     dueDate: d.due_date || undefined,
@@ -817,6 +858,10 @@ function mapDebtRow(d: any): DebtRecord {
     status: normalizeDebtStatus(d.status),
     isArchived: Boolean(d.is_archived || d.archived_at),
     archivedAt: d.archived_at || undefined,
+    idempotencyKey:
+      typeof d.idempotency_key === 'string' && d.idempotency_key.trim()
+        ? d.idempotency_key.trim()
+        : undefined,
     createdAt: d.created_at || getTodayString(),
     updatedAt: d.updated_at || undefined
   };
@@ -2649,12 +2694,26 @@ export const repository = {
       throw new Error('Cannot manually attach or detach a debt repayment link.');
     }
 
+    if ('debtOriginId' in updates && updates.debtOriginId !== existing?.debtOriginId) {
+      throw new Error('Cannot manually attach or detach a debt origin link.');
+    }
+
     if (
       existing?.debtRepaymentId &&
       updates.category !== undefined &&
       updates.category.trim() !== 'Debt'
     ) {
       throw new Error('Debt-linked expense category must remain Debt.');
+    }
+
+    if (existing?.debtOriginId && updates.category !== undefined) {
+      const trimmedCategory = updates.category.trim();
+      if (!trimmedCategory) {
+        throw new Error('Expense category is required.');
+      }
+      if (trimmedCategory.toLowerCase() === 'debt') {
+        throw new Error('Credit Purchase expense category cannot be Debt; choose the actual item expense category.');
+      }
     }
 
     // Pre-validate Debt balance ceiling in both modes when editing a debt-linked expense
@@ -2670,6 +2729,15 @@ export const repository = {
         if (nextTotalCents > origCents) {
           throw new Error('Updated expense amount exceeds the remaining balance of the linked debt.');
         }
+      }
+    }
+
+    if (existing?.debtOriginId && updates.amount !== undefined) {
+      const alreadyPaid = memoryState.debtRepayments
+        .filter(r => r.debtId === existing.debtOriginId)
+        .reduce((sum, r) => sum + r.amount, 0);
+      if (Math.round(updates.amount * 100) < Math.round(alreadyPaid * 100)) {
+        throw new Error('Amount cannot be lower than the amount already repaid on the linked debt.');
       }
     }
 
@@ -2774,6 +2842,19 @@ export const repository = {
         }
       }
 
+      if (confirmed.debtOriginId) {
+        const { data: debtRow } = await ctx.client
+          .from('debts')
+          .select('*')
+          .eq('id', confirmed.debtOriginId)
+          .eq('user_id', ctx.user.id)
+          .maybeSingle();
+        if (debtRow) {
+          const mappedDebt = mapDebtRow(debtRow);
+          memoryState.debts = memoryState.debts.map(d => (d.id === mappedDebt.id ? mappedDebt : d));
+        }
+      }
+
       invalidateDashboardPeriodCache(true);
       notifyListeners();
       return;
@@ -2800,6 +2881,25 @@ export const repository = {
         );
       }
     }
+    if (existing?.debtOriginId) {
+      const originDebtId = existing.debtOriginId;
+      const totalPaid = memoryState.debtRepayments
+        .filter(r => r.debtId === originDebtId)
+        .reduce((sum, r) => sum + r.amount, 0);
+      memoryState.debts = memoryState.debts.map(d => {
+        if (d.id !== originDebtId) return d;
+        const nextAmount = updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : d.originalAmount;
+        return {
+          ...d,
+          originalAmount: nextAmount,
+          itemTitle: updates.title !== undefined ? updates.title.trim() : d.itemTitle,
+          expenseCategory: updates.category !== undefined ? updates.category : d.expenseCategory,
+          date: updates.date !== undefined ? updates.date : d.date,
+          notes: updates.notes !== undefined ? updates.notes.trim() : d.notes,
+          status: deriveDebtStatus(nextAmount, totalPaid)
+        };
+      });
+    }
     invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
@@ -2814,7 +2914,7 @@ export const repository = {
         .delete()
         .eq('id', id)
         .eq('user_id', ctx.user.id)
-        .select('id, debt_repayment_id');
+        .select('id, debt_repayment_id, debt_origin_id');
 
       if (error) {
         throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete expense.'));
@@ -2827,6 +2927,11 @@ export const repository = {
         typeof data[0]?.debt_repayment_id === 'string' && data[0].debt_repayment_id.trim()
           ? data[0].debt_repayment_id.trim()
           : existing?.debtRepaymentId;
+
+      const deletedOriginDebtId =
+        typeof data[0]?.debt_origin_id === 'string' && data[0].debt_origin_id.trim()
+          ? data[0].debt_origin_id.trim()
+          : existing?.debtOriginId;
 
       if (deletedRepaymentId) {
         const linkedRep = memoryState.debtRepayments.find(r => r.id === deletedRepaymentId);
@@ -2844,18 +2949,33 @@ export const repository = {
           }
         }
       }
-    } else if (existing?.debtRepaymentId) {
-      const linkedRep = memoryState.debtRepayments.find(r => r.id === existing.debtRepaymentId);
-      memoryState.debtRepayments = memoryState.debtRepayments.filter(
-        r => r.id !== existing.debtRepaymentId
-      );
-      if (linkedRep) {
-        const totalPaid = memoryState.debtRepayments
-          .filter(r => r.debtId === linkedRep.debtId)
-          .reduce((sum, r) => sum + r.amount, 0);
-        memoryState.debts = memoryState.debts.map(d =>
-          d.id === linkedRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
+
+      if (deletedOriginDebtId) {
+        memoryState.debtRepayments = memoryState.debtRepayments.filter(
+          r => r.debtId !== deletedOriginDebtId
         );
+        memoryState.debts = memoryState.debts.filter(d => d.id !== deletedOriginDebtId);
+      }
+    } else {
+      if (existing?.debtRepaymentId) {
+        const linkedRep = memoryState.debtRepayments.find(r => r.id === existing.debtRepaymentId);
+        memoryState.debtRepayments = memoryState.debtRepayments.filter(
+          r => r.id !== existing.debtRepaymentId
+        );
+        if (linkedRep) {
+          const totalPaid = memoryState.debtRepayments
+            .filter(r => r.debtId === linkedRep.debtId)
+            .reduce((sum, r) => sum + r.amount, 0);
+          memoryState.debts = memoryState.debts.map(d =>
+            d.id === linkedRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
+          );
+        }
+      }
+      if (existing?.debtOriginId) {
+        memoryState.debtRepayments = memoryState.debtRepayments.filter(
+          r => r.debtId !== existing.debtOriginId
+        );
+        memoryState.debts = memoryState.debts.filter(d => d.id !== existing.debtOriginId);
       }
     }
 
@@ -3043,12 +3163,23 @@ export const repository = {
       throw new Error('Cannot manually attach or detach a debt repayment link.');
     }
 
+    if ('debtOriginId' in updates && updates.debtOriginId !== existingIncome?.debtOriginId) {
+      throw new Error('Cannot manually attach or detach a debt origin link.');
+    }
+
     if (
       existingIncome?.debtRepaymentId &&
       updates.source !== undefined &&
       updates.source.trim() !== 'Debt Collection'
     ) {
       throw new Error('Debt-linked income source must remain Debt Collection.');
+    }
+    if (
+      existingIncome?.debtOriginId &&
+      updates.source !== undefined &&
+      updates.source.trim() !== 'Debt Borrowed'
+    ) {
+      throw new Error('Cash Borrowed income source must remain Debt Borrowed.');
     }
     if (
       existingIncome?.salaryPayoutId &&
@@ -3069,6 +3200,15 @@ export const repository = {
         if (nextTotalCents > origCents) {
           throw new Error('Updated income amount exceeds the remaining balance of the linked debt.');
         }
+      }
+    }
+
+    if (existingIncome?.debtOriginId && updates.amount !== undefined) {
+      const alreadyPaid = memoryState.debtRepayments
+        .filter(r => r.debtId === existingIncome.debtOriginId)
+        .reduce((sum, r) => sum + r.amount, 0);
+      if (Math.round(updates.amount * 100) < Math.round(alreadyPaid * 100)) {
+        throw new Error('Amount cannot be lower than the amount already repaid on the linked debt.');
       }
     }
 
@@ -3129,6 +3269,19 @@ export const repository = {
         }
       }
 
+      if (confirmed.debtOriginId) {
+        const { data: debtRow } = await ctx.client
+          .from('debts')
+          .select('*')
+          .eq('id', confirmed.debtOriginId)
+          .eq('user_id', ctx.user.id)
+          .maybeSingle();
+        if (debtRow) {
+          const mappedDebt = mapDebtRow(debtRow);
+          memoryState.debts = memoryState.debts.map(d => (d.id === mappedDebt.id ? mappedDebt : d));
+        }
+      }
+
       invalidateDashboardPeriodCache(true);
       notifyListeners();
       return;
@@ -3152,6 +3305,23 @@ export const repository = {
         );
       }
     }
+    if (existingIncome?.debtOriginId) {
+      const originDebtId = existingIncome.debtOriginId;
+      const totalPaid = memoryState.debtRepayments
+        .filter(r => r.debtId === originDebtId)
+        .reduce((sum, r) => sum + r.amount, 0);
+      memoryState.debts = memoryState.debts.map(d => {
+        if (d.id !== originDebtId) return d;
+        const nextAmount = updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : d.originalAmount;
+        return {
+          ...d,
+          originalAmount: nextAmount,
+          date: updates.date !== undefined ? updates.date : d.date,
+          notes: updates.notes !== undefined ? updates.notes.trim() : d.notes,
+          status: deriveDebtStatus(nextAmount, totalPaid)
+        };
+      });
+    }
     invalidateDashboardPeriodCache(true);
     notifyListeners();
   },
@@ -3173,7 +3343,7 @@ export const repository = {
         .delete()
         .eq('id', id)
         .eq('user_id', ctx.user.id)
-        .select('id, debt_repayment_id');
+        .select('id, debt_repayment_id, debt_origin_id');
 
       if (error) {
         throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete income.'));
@@ -3186,6 +3356,11 @@ export const repository = {
         typeof data[0]?.debt_repayment_id === 'string' && data[0].debt_repayment_id.trim()
           ? data[0].debt_repayment_id.trim()
           : existingIncome?.debtRepaymentId;
+
+      const deletedOriginDebtId =
+        typeof data[0]?.debt_origin_id === 'string' && data[0].debt_origin_id.trim()
+          ? data[0].debt_origin_id.trim()
+          : existingIncome?.debtOriginId;
 
       if (deletedRepaymentId) {
         const linkedRep = memoryState.debtRepayments.find(r => r.id === deletedRepaymentId);
@@ -3203,18 +3378,33 @@ export const repository = {
           }
         }
       }
-    } else if (existingIncome?.debtRepaymentId) {
-      const linkedRep = memoryState.debtRepayments.find(r => r.id === existingIncome.debtRepaymentId);
-      memoryState.debtRepayments = memoryState.debtRepayments.filter(
-        r => r.id !== existingIncome.debtRepaymentId
-      );
-      if (linkedRep) {
-        const totalPaid = memoryState.debtRepayments
-          .filter(r => r.debtId === linkedRep.debtId)
-          .reduce((sum, r) => sum + r.amount, 0);
-        memoryState.debts = memoryState.debts.map(d =>
-          d.id === linkedRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
+
+      if (deletedOriginDebtId) {
+        memoryState.debtRepayments = memoryState.debtRepayments.filter(
+          r => r.debtId !== deletedOriginDebtId
         );
+        memoryState.debts = memoryState.debts.filter(d => d.id !== deletedOriginDebtId);
+      }
+    } else {
+      if (existingIncome?.debtRepaymentId) {
+        const linkedRep = memoryState.debtRepayments.find(r => r.id === existingIncome.debtRepaymentId);
+        memoryState.debtRepayments = memoryState.debtRepayments.filter(
+          r => r.id !== existingIncome.debtRepaymentId
+        );
+        if (linkedRep) {
+          const totalPaid = memoryState.debtRepayments
+            .filter(r => r.debtId === linkedRep.debtId)
+            .reduce((sum, r) => sum + r.amount, 0);
+          memoryState.debts = memoryState.debts.map(d =>
+            d.id === linkedRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
+          );
+        }
+      }
+      if (existingIncome?.debtOriginId) {
+        memoryState.debtRepayments = memoryState.debtRepayments.filter(
+          r => r.debtId !== existingIncome.debtOriginId
+        );
+        memoryState.debts = memoryState.debts.filter(d => d.id !== existingIncome.debtOriginId);
       }
     }
 
@@ -4117,11 +4307,128 @@ export const repository = {
     }
 
     const direction: DebtDirection = input.direction === 'receive' ? 'receive' : 'pay';
+    if (
+      direction === 'receive' &&
+      (input.debtType === 'cash_borrowed' || input.debtType === 'credit_purchase')
+    ) {
+      throw new Error('Cash Borrowed and Credit Purchase types only apply to Money to Pay debts.');
+    }
+    const debtType: DebtType = normalizeDebtType(direction, input.debtType);
     const roundedAmount = Number(input.originalAmount.toFixed(2));
     const notes = input.notes?.trim() || '';
+    const itemTitle =
+      debtType === 'credit_purchase'
+        ? (input.itemTitle?.trim() || `Credit Purchase: ${personName}`)
+        : undefined;
+    const expenseCategory: ExpenseCategory | undefined =
+      debtType === 'credit_purchase'
+        ? ((input.expenseCategory?.trim() || 'Other') as ExpenseCategory)
+        : undefined;
+    if (debtType === 'credit_purchase' && expenseCategory?.trim().toLowerCase() === 'debt') {
+      throw new Error('Credit Purchase expense category cannot be Debt; choose the actual item expense category.');
+    }
+    const paymentMethod: PaymentMethod = input.paymentMethod || 'Credit Card';
+    const currentTime = new Date().toTimeString().slice(0, 5);
+    const idempotencyKey =
+      input.idempotencyKey?.trim() ||
+      `debt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (input.idempotencyKey?.trim()) {
+      const existingReplay = memoryState.debts.find(d => d.idempotencyKey === idempotencyKey);
+      if (existingReplay) {
+        return existingReplay;
+      }
+    }
+
     const ctx = await requirePersistenceContext();
 
     if (ctx.mode === 'supabase') {
+      if (debtType === 'cash_borrowed' || debtType === 'credit_purchase') {
+        const formattedTime = normalizeDbTime(currentTime);
+        const maxRetries = 2;
+        let rpcResult: any = null;
+        let rpcError: any = null;
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          rpcResult = null;
+          rpcError = null;
+          try {
+            const res = await ctx.client.rpc('xos_create_debt_with_accounting', {
+              p_person_name: personName,
+              p_direction: direction,
+              p_debt_type: debtType,
+              p_original_amount: roundedAmount,
+              p_debt_date: input.date,
+              p_due_date: input.dueDate || null,
+              p_notes: notes,
+              p_item_title: itemTitle || null,
+              p_expense_category: expenseCategory || null,
+              p_payment_method: paymentMethod,
+              p_debt_time: formattedTime,
+              p_idempotency_key: idempotencyKey
+            });
+            rpcResult = res.data;
+            rpcError = res.error;
+          } catch (thrown) {
+            rpcError = thrown;
+          }
+
+          if (!rpcError && rpcResult && rpcResult.debt) {
+            break;
+          }
+
+          const kind = classifyFetchError(rpcError);
+          const status = Number((rpcError as any)?.status || (rpcError as any)?.statusCode || 0);
+          const isTransient =
+            kind === 'abort' ||
+            kind === 'timeout' ||
+            kind === 'network' ||
+            status === 429 ||
+            status >= 500;
+
+          if (!isTransient || attempt === maxRetries) {
+            break;
+          }
+
+          const delayMs = 250 * Math.pow(2, attempt) + Math.random() * 100;
+          await new Promise(resolve => setTimeout(resolve, delayMs));
+        }
+
+        if (rpcError || !rpcResult || !rpcResult.debt) {
+          throw new Error(
+            sanitizeDatabaseErrorMessage(rpcError, 'Database error: Could not save debt record.')
+          );
+        }
+
+        const confirmedDebt = mapDebtRow(rpcResult.debt);
+        if (!confirmedDebt.idempotencyKey && idempotencyKey) {
+          confirmedDebt.idempotencyKey = idempotencyKey;
+        }
+        const confirmedIncome = rpcResult.income ? mapIncomeRow(rpcResult.income) : undefined;
+        const confirmedExpense = rpcResult.expense ? mapExpenseRow(rpcResult.expense) : undefined;
+
+        memoryState.debts = [
+          confirmedDebt,
+          ...memoryState.debts.filter(d => d.id !== confirmedDebt.id)
+        ];
+        if (confirmedIncome) {
+          memoryState.incomes = [
+            confirmedIncome,
+            ...memoryState.incomes.filter(i => i.id !== confirmedIncome.id)
+          ];
+        }
+        if (confirmedExpense) {
+          memoryState.expenses = [
+            confirmedExpense,
+            ...memoryState.expenses.filter(e => e.id !== confirmedExpense.id)
+          ];
+        }
+
+        invalidateDashboardPeriodCache(true);
+        notifyListeners();
+        return confirmedDebt;
+      }
+
       const { data, error } = await ctx.client
         .from('debts')
         .insert({
@@ -4148,20 +4455,67 @@ export const repository = {
       return confirmed;
     }
 
+    const suffix = Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    const debtId = 'd_' + suffix;
+    let originIncomeId: string | undefined;
+    let originExpenseId: string | undefined;
+
+    if (debtType === 'cash_borrowed') {
+      originIncomeId = 'i_' + suffix;
+      const newIncome: Income = {
+        id: originIncomeId,
+        title: `Debt Borrowed: ${personName}`,
+        amount: roundedAmount,
+        source: 'Debt Borrowed' as IncomeSource,
+        date: input.date,
+        time: currentTime,
+        notes: notes || `Cash borrowed from ${personName}`,
+        debtOriginId: debtId,
+        createdAt: getTodayString()
+      };
+      memoryState.incomes = [newIncome, ...memoryState.incomes];
+    } else if (debtType === 'credit_purchase') {
+      originExpenseId = 'e_' + suffix;
+      const newExpense: Expense = {
+        id: originExpenseId,
+        title: itemTitle!,
+        amount: roundedAmount,
+        category: expenseCategory!,
+        date: input.date,
+        time: currentTime,
+        paymentMethod,
+        notes: notes || `Credit purchase from ${personName}`,
+        isRecurring: false,
+        recurringFrequency: 'None',
+        debtOriginId: debtId,
+        createdAt: getTodayString()
+      };
+      memoryState.expenses = [newExpense, ...memoryState.expenses];
+    }
+
     const newDebt: DebtRecord = {
-      id: 'd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      id: debtId,
       personName,
       direction,
+      debtType,
+      itemTitle,
+      expenseCategory,
+      originIncomeId,
+      originExpenseId,
       originalAmount: roundedAmount,
       date: input.date,
       dueDate: input.dueDate || undefined,
       notes,
       status: 'Pending',
       isArchived: false,
+      idempotencyKey,
       createdAt: getTodayString()
     };
 
     memoryState.debts = [newDebt, ...memoryState.debts];
+    if (originIncomeId || originExpenseId) {
+      invalidateDashboardPeriodCache(true);
+    }
     notifyListeners();
     return newDebt;
   },
@@ -4198,22 +4552,55 @@ export const repository = {
       throw new Error('Cannot change direction after repayments or collections have already been recorded.');
     }
 
+    const existingType = resolveDebtType(existing);
+    if (
+      updates.direction !== undefined &&
+      updates.direction !== existing.direction &&
+      (existingType === 'cash_borrowed' || existingType === 'credit_purchase')
+    ) {
+      throw new Error('Cannot change direction for Cash Borrowed or Credit Purchase records.');
+    }
+
     const nextAmount =
       updates.originalAmount !== undefined
         ? Number(updates.originalAmount.toFixed(2))
         : existing.originalAmount;
     const nextStatus = deriveDebtStatus(nextAmount, totalPaid);
+    const nextPersonName = updates.personName !== undefined ? updates.personName.trim() : existing.personName;
+    const nextItemTitle =
+      existingType === 'credit_purchase'
+        ? (updates.itemTitle !== undefined
+            ? updates.itemTitle.trim() || `Credit Purchase: ${nextPersonName}`
+            : existing.itemTitle)
+        : existing.itemTitle;
+    const nextExpenseCategory =
+      existingType === 'credit_purchase'
+        ? (updates.expenseCategory !== undefined
+            ? ((updates.expenseCategory.trim() || existing.expenseCategory || 'Other') as ExpenseCategory)
+            : existing.expenseCategory)
+        : existing.expenseCategory;
+    if (
+      existingType === 'credit_purchase' &&
+      nextExpenseCategory &&
+      nextExpenseCategory.trim().toLowerCase() === 'debt'
+    ) {
+      throw new Error('Credit Purchase expense category cannot be Debt; choose the actual item expense category.');
+    }
 
     const ctx = await requirePersistenceContext();
 
     if (ctx.mode === 'supabase') {
       const dbPayload: Record<string, any> = {};
-      if (updates.personName !== undefined) dbPayload.person_name = updates.personName.trim();
+      if (updates.personName !== undefined) dbPayload.person_name = nextPersonName;
       if (updates.direction !== undefined) dbPayload.direction = updates.direction;
       if (updates.originalAmount !== undefined) dbPayload.original_amount = nextAmount;
       if (updates.date !== undefined) dbPayload.debt_date = updates.date;
       if ('dueDate' in updates) dbPayload.due_date = updates.dueDate || null;
       if (updates.notes !== undefined) dbPayload.notes = updates.notes?.trim() || '';
+      if (existingType === 'credit_purchase') {
+        if (updates.itemTitle !== undefined) dbPayload.item_title = nextItemTitle;
+        if (updates.expenseCategory !== undefined) dbPayload.expense_category = nextExpenseCategory;
+      }
 
       if (Object.keys(dbPayload).length === 0) {
         return existing;
@@ -4233,6 +4620,35 @@ export const repository = {
 
       const confirmed = mapDebtRow(data);
       memoryState.debts = memoryState.debts.map(d => (d.id === id ? confirmed : d));
+
+      if (confirmed.originIncomeId) {
+        const { data: incRow } = await ctx.client
+          .from('incomes')
+          .select('*')
+          .eq('id', confirmed.originIncomeId)
+          .eq('user_id', ctx.user.id)
+          .maybeSingle();
+        if (incRow) {
+          const mappedInc = mapIncomeRow(incRow);
+          memoryState.incomes = memoryState.incomes.map(i => (i.id === mappedInc.id ? mappedInc : i));
+        }
+        invalidateDashboardPeriodCache(true);
+      }
+
+      if (confirmed.originExpenseId) {
+        const { data: expRow } = await ctx.client
+          .from('expenses')
+          .select('*')
+          .eq('id', confirmed.originExpenseId)
+          .eq('user_id', ctx.user.id)
+          .maybeSingle();
+        if (expRow) {
+          const mappedExp = mapExpenseRow(expRow);
+          memoryState.expenses = memoryState.expenses.map(e => (e.id === mappedExp.id ? mappedExp : e));
+        }
+        invalidateDashboardPeriodCache(true);
+      }
+
       notifyListeners();
       return confirmed;
     }
@@ -4240,7 +4656,10 @@ export const repository = {
     const updatedDebt: DebtRecord = {
       ...existing,
       ...updates,
-      personName: updates.personName !== undefined ? updates.personName.trim() : existing.personName,
+      personName: nextPersonName,
+      debtType: existingType,
+      itemTitle: nextItemTitle,
+      expenseCategory: nextExpenseCategory,
       originalAmount: nextAmount,
       dueDate: 'dueDate' in updates ? (updates.dueDate || undefined) : existing.dueDate,
       notes: updates.notes !== undefined ? updates.notes.trim() : existing.notes,
@@ -4249,6 +4668,40 @@ export const repository = {
     };
 
     memoryState.debts = memoryState.debts.map(d => (d.id === id ? updatedDebt : d));
+    if (existingType === 'cash_borrowed' && existing.originIncomeId) {
+      const personChanged = updatedDebt.personName !== existing.personName;
+      const prevDefaultTitle = `Debt Borrowed: ${existing.personName}`;
+      const nextDefaultTitle = `Debt Borrowed: ${updatedDebt.personName}`;
+      memoryState.incomes = memoryState.incomes.map(i =>
+        i.id === existing.originIncomeId
+          ? {
+              ...i,
+              title:
+                personChanged || !i.title.trim() || i.title.trim() === prevDefaultTitle
+                  ? nextDefaultTitle
+                  : i.title,
+              amount: updatedDebt.originalAmount,
+              date: updatedDebt.date,
+              notes: updatedDebt.notes || `Cash borrowed from ${updatedDebt.personName}`
+            }
+          : i
+      );
+      invalidateDashboardPeriodCache(true);
+    } else if (existingType === 'credit_purchase' && existing.originExpenseId) {
+      memoryState.expenses = memoryState.expenses.map(e =>
+        e.id === existing.originExpenseId
+          ? {
+              ...e,
+              title: updatedDebt.itemTitle || `Credit Purchase: ${updatedDebt.personName}`,
+              amount: updatedDebt.originalAmount,
+              category: updatedDebt.expenseCategory || e.category,
+              date: updatedDebt.date,
+              notes: updatedDebt.notes || `Credit purchase from ${updatedDebt.personName}`
+            }
+          : e
+      );
+      invalidateDashboardPeriodCache(true);
+    }
     notifyListeners();
     return updatedDebt;
   },
@@ -4348,16 +4801,28 @@ export const repository = {
       const removedExpenseIds = new Set(
         removedReps.map(r => r.linkedExpenseId).filter((v): v is string => Boolean(v))
       );
+      if (existing.originExpenseId) {
+        removedExpenseIds.add(existing.originExpenseId);
+      }
       const removedIncomeIds = new Set(
         removedReps.map(r => r.linkedIncomeId).filter((v): v is string => Boolean(v))
       );
+      if (existing.originIncomeId) {
+        removedIncomeIds.add(existing.originIncomeId);
+      }
 
       memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.debtId !== id);
       memoryState.expenses = memoryState.expenses.filter(
-        e => !removedExpenseIds.has(e.id) && (!e.debtRepaymentId || !removedRepIds.has(e.debtRepaymentId))
+        e =>
+          !removedExpenseIds.has(e.id) &&
+          e.debtOriginId !== id &&
+          (!e.debtRepaymentId || !removedRepIds.has(e.debtRepaymentId))
       );
       memoryState.incomes = memoryState.incomes.filter(
-        i => !removedIncomeIds.has(i.id) && (!i.debtRepaymentId || !removedRepIds.has(i.debtRepaymentId))
+        i =>
+          !removedIncomeIds.has(i.id) &&
+          i.debtOriginId !== id &&
+          (!i.debtRepaymentId || !removedRepIds.has(i.debtRepaymentId))
       );
       memoryState.debts = memoryState.debts.filter(d => d.id !== id);
       invalidateDashboardPeriodCache(true);
@@ -4502,22 +4967,25 @@ export const repository = {
       let createdExpense: Expense | undefined;
       let createdIncome: Income | undefined;
 
+      const targetDebtType = resolveDebtType(targetDebt);
       if (targetDebt.direction === 'pay') {
-        createdExpense = {
-          id: 'e_' + suffix,
-          title: `Debt Repayment: ${targetDebt.personName}`,
-          amount: roundedAmount,
-          category: 'Debt' as ExpenseCategory,
-          date: input.date,
-          time: currentTime,
-          paymentMethod,
-          notes: notes || `Debt repayment to ${targetDebt.personName}`,
-          isRecurring: false,
-          recurringFrequency: 'None',
-          debtRepaymentId: repaymentId,
-          createdAt: getTodayString()
-        };
-        memoryState.expenses = [createdExpense, ...memoryState.expenses];
+        if (targetDebtType === 'legacy') {
+          createdExpense = {
+            id: 'e_' + suffix,
+            title: `Debt Repayment: ${targetDebt.personName}`,
+            amount: roundedAmount,
+            category: 'Debt' as ExpenseCategory,
+            date: input.date,
+            time: currentTime,
+            paymentMethod,
+            notes: notes || `Debt repayment to ${targetDebt.personName}`,
+            isRecurring: false,
+            recurringFrequency: 'None',
+            debtRepaymentId: repaymentId,
+            createdAt: getTodayString()
+          };
+          memoryState.expenses = [createdExpense, ...memoryState.expenses];
+        }
       } else {
         createdIncome = {
           id: 'i_' + suffix,

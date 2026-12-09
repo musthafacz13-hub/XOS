@@ -23,9 +23,9 @@ export const ABOUT_LEGAL_SUPPORT_ITEMS: readonly AboutLegalSupportItem[] = [
   {
     id: 'about',
     title: 'About OVELIS',
-    subtitle: 'Developer details & open-source repository',
+    subtitle: 'Developer details & system architecture',
     modalTitle: 'About OVELIS',
-    modalSubtitle: 'Personal workspace overview and open-source repository',
+    modalSubtitle: 'Personal workspace overview and system architecture',
     icon: Info
   },
   {

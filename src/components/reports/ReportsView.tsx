@@ -10,6 +10,7 @@ import {
   calculatePeriodSalarySummary,
   filterRecordsByDateRange,
   isSalaryConfigured,
+  resolveDebtType,
   resolveDebtsWithRepayments,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
@@ -82,9 +83,26 @@ export const ReportsView: React.FC = () => {
     [data.savingsGoals, archivedGoalSavingsIds]
   );
 
+  const filteredSavingsTransactions = useMemo(
+    () => filterRecordsByDateRange(data.savingsTransactions, periodPreset, customStart, customEnd),
+    [data.savingsTransactions, periodPreset, customStart, customEnd]
+  );
+
+  const filteredDebtRepayments = useMemo(
+    () => filterRecordsByDateRange(data.debtRepayments, periodPreset, customStart, customEnd),
+    [data.debtRepayments, periodPreset, customStart, customEnd]
+  );
+
   const totals = useMemo(
-    () => calculateFinancialTotals(filteredIncomes, filteredExpenses, activeSavingsGoals, data.savingsTransactions),
-    [filteredIncomes, filteredExpenses, activeSavingsGoals, data.savingsTransactions]
+    () =>
+      calculateFinancialTotals(
+        filteredIncomes,
+        filteredExpenses,
+        activeSavingsGoals,
+        filteredSavingsTransactions,
+        { debts: data.debts, debtRepayments: filteredDebtRepayments }
+      ),
+    [filteredIncomes, filteredExpenses, activeSavingsGoals, filteredSavingsTransactions, data.debts, filteredDebtRepayments]
   );
 
   const currentMonth = getMonthString();
@@ -119,6 +137,12 @@ export const ReportsView: React.FC = () => {
 
   const cashFlowTimelineData = useMemo(() => {
     const dateMap: Record<string, { date: string; income: number; expense: number }> = {};
+    const debtById = new Map(data.debts.map(d => [d.id, d]));
+    const creditOriginExpenseIds = new Set(
+      data.debts
+        .filter(d => resolveDebtType(d) === 'credit_purchase' && d.originExpenseId)
+        .map(d => d.originExpenseId as string)
+    );
 
     filteredIncomes.forEach(i => {
       if (!dateMap[i.date]) dateMap[i.date] = { date: i.date, income: 0, expense: 0 };
@@ -126,12 +150,21 @@ export const ReportsView: React.FC = () => {
     });
 
     filteredExpenses.forEach(e => {
+      if (e.debtOriginId || creditOriginExpenseIds.has(e.id)) return;
       if (!dateMap[e.date]) dateMap[e.date] = { date: e.date, income: 0, expense: 0 };
       dateMap[e.date].expense += e.amount;
     });
 
+    filteredDebtRepayments.forEach(rep => {
+      if (!rep || rep.linkedExpenseId || rep.linkedIncomeId) return;
+      const parent = debtById.get(rep.debtId);
+      if (parent && parent.direction !== 'pay') return;
+      if (!dateMap[rep.date]) dateMap[rep.date] = { date: rep.date, income: 0, expense: 0 };
+      dateMap[rep.date].expense += rep.amount;
+    });
+
     return Object.values(dateMap).sort((a, b) => a.date.localeCompare(b.date));
-  }, [filteredIncomes, filteredExpenses]);
+  }, [filteredIncomes, filteredExpenses, filteredDebtRepayments, data.debts]);
 
   const categoryData = useMemo(() => {
     const catMap: Record<string, number> = {};
@@ -264,7 +297,11 @@ export const ReportsView: React.FC = () => {
                   >
                     {formatCurrency(totals.netCashFlow, data.settings.currency)}
                   </div>
-                  <p className="mt-1.5 text-xs text-[#86868b]">Period Income minus Expense</p>
+                  <p className="mt-1.5 text-xs text-[#86868b]">
+                    {totals.creditPurchaseExpenses > 0 || totals.debtRepaymentOutflow > 0
+                      ? 'Period Income minus Cash Outflow'
+                      : 'Period Income minus Expense'}
+                  </p>
                 </div>
               </div>
 
@@ -286,6 +323,9 @@ export const ReportsView: React.FC = () => {
                   </div>
                   <span className="text-xs text-[#86868b]">
                     {filteredExpenses.length} {filteredExpenses.length === 1 ? 'transaction' : 'transactions'}
+                    {totals.creditPurchaseExpenses > 0
+                      ? ` · ${formatCurrency(totals.creditPurchaseExpenses, data.settings.currency)} on credit`
+                      : ''}
                   </span>
                 </div>
 
@@ -482,12 +522,25 @@ export const ReportsView: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-black/[0.05]">
-                      {activeDebts.slice(0, 8).map(item => (
-                        <tr key={item.debt.id} className="text-[#1d1d1f]">
-                          <td className="py-2.5 px-3 font-medium">{item.debt.personName}</td>
-                          <td className="py-2.5 px-3 text-[#6e6e73]">
-                            {item.debt.direction === 'receive' ? 'Money to Receive' : 'Money to Pay'}
-                          </td>
+                      {activeDebts.slice(0, 8).map(item => {
+                        const dType = resolveDebtType(item.debt);
+                        return (
+                          <tr key={item.debt.id} className="text-[#1d1d1f]">
+                            <td className="py-2.5 px-3 font-medium">
+                              <div>{item.debt.personName}</div>
+                              {dType === 'credit_purchase' && item.debt.itemTitle && (
+                                <div className="text-[11px] font-normal text-[#6e6e73]">{item.debt.itemTitle}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-[#6e6e73]">
+                              {dType === 'receivable'
+                                ? 'Money to Receive'
+                                : dType === 'cash_borrowed'
+                                  ? 'Cash Borrowed'
+                                  : dType === 'credit_purchase'
+                                    ? 'Credit Purchase'
+                                    : 'Money to Pay'}
+                            </td>
                           <td className="py-2.5 px-3 text-[#6e6e73] whitespace-nowrap">
                             {formatHumanDate(item.debt.date)}
                           </td>
@@ -504,7 +557,8 @@ export const ReportsView: React.FC = () => {
                             {item.status}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

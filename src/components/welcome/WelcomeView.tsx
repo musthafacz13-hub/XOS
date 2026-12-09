@@ -381,7 +381,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
               </div>
             </div>
 
-            <div className="md:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-6 text-xs">
+            <div className="md:col-span-7 grid grid-cols-2 gap-6 text-xs">
               <div className="space-y-2">
                 <p className="font-semibold text-[#1d1d1f]">Product</p>
                 <ul className="space-y-1 text-[#6e6e73]">
@@ -417,22 +417,6 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                       className="inline-flex items-center min-h-[44px] sm:min-h-[32px] hover:text-[#1d1d1f] transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
                     >
                       Create account
-                    </a>
-                  </li>
-                </ul>
-              </div>
-
-              <div className="space-y-2 col-span-2 sm:col-span-1">
-                <p className="font-semibold text-[#1d1d1f]">Resources</p>
-                <ul className="space-y-1 text-[#6e6e73]">
-                  <li>
-                    <a
-                      href="https://github.com/musthafacz13-hub/XOS"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center min-h-[44px] sm:min-h-[32px] hover:text-[#1d1d1f] transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
-                    >
-                      GitHub
                     </a>
                   </li>
                 </ul>

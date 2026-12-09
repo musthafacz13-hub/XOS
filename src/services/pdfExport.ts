@@ -17,10 +17,12 @@ import {
 import { formatCurrency, formatDate, getTodayString } from '../utils/formatters';
 import {
   calculateDebtSummary,
+  calculateFinancialTotals,
   calculatePeriodSalarySummary,
   isSalaryConfigured,
   resolveAttendanceDayType,
   resolveAttendanceRecordSalary,
+  resolveDebtType,
   resolveDebtsWithRepayments,
   resolveGoalsWithSavings
 } from '../utils/calculations';
@@ -151,11 +153,12 @@ export async function generateXOSReportPDF(
   const filteredPayouts = filterByDate
     ? data.salaryPayouts.filter(p => isDateInRange(p.paidAt, startDate, endDate))
     : data.salaryPayouts;
-
-  // Key Totals (preserved from existing calculations)
-  const totalIncome = filteredIncomes.reduce((acc, i) => acc + (Number(i.amount) || 0), 0);
-  const totalExpenses = filteredExpenses.reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
-  const netCashFlow = totalIncome - totalExpenses;
+  const filteredSavingsTransactions = filterByDate
+    ? data.savingsTransactions.filter(tx => isDateInRange(tx.date, startDate, endDate))
+    : data.savingsTransactions;
+  const filteredDebtRepayments = filterByDate
+    ? debtRepaymentsList.filter(rep => isDateInRange(rep.date, startDate, endDate))
+    : debtRepaymentsList;
 
   const resolvedGoals = resolveGoalsWithSavings(data.goals, data.savingsGoals);
   const archivedSavingsIds = new Set(
@@ -171,7 +174,20 @@ export async function generateXOSReportPDF(
     ).values()
   );
 
-  const totalSavings = uniqueSavingsGoals.reduce((acc, g) => acc + (Number(g.currentAmount) || 0), 0);
+  // Use authoritative financial totals so Credit Purchases don't inflate immediate cash outflow
+  // and direct repayments on Cash Borrowed / Credit Purchases reduce Available Balance / Net Cash Flow.
+  const financialTotals = calculateFinancialTotals(
+    filteredIncomes,
+    filteredExpenses,
+    uniqueSavingsGoals,
+    filteredSavingsTransactions,
+    { debts: debtsList, debtRepayments: filteredDebtRepayments }
+  );
+  const totalIncome = financialTotals.totalIncome;
+  const totalExpenses = financialTotals.totalExpenses;
+  const netCashFlow = financialTotals.netCashFlow;
+  const totalSavings = financialTotals.currentSavingsBalance;
+  const netPosition = financialTotals.availableBalance + totalSavings;
 
   const autoTableFn = (autoTable as unknown as { default?: typeof autoTable }).default || autoTable;
 
@@ -361,7 +377,7 @@ export async function generateXOSReportPDF(
     [
       { label: 'TOTAL SAVINGS SAVED', value: formatPdfCurrency(totalSavings, currencyCode) },
       { label: 'ACTIVE GOALS', value: `${resolvedGoals.length} active` },
-      { label: 'NET POSITION', value: formatPdfCurrency(netCashFlow + totalSavings, currencyCode) }
+      { label: 'NET POSITION', value: formatPdfCurrency(netPosition, currencyCode) }
     ]
   ];
 
@@ -694,7 +710,14 @@ export async function generateXOSReportPDF(
     );
     const debtSummary = calculateDebtSummary(filteredDebts, debtRepaymentsList);
 
-    const debtSubtitle = `To Receive: ${formatPdfCurrency(debtSummary.totalToReceive, currencyCode)} (Outstanding ${formatPdfCurrency(debtSummary.outstandingReceivables, currencyCode)})  |  To Pay: ${formatPdfCurrency(debtSummary.totalToPay, currencyCode)} (Outstanding ${formatPdfCurrency(debtSummary.outstandingPayables, currencyCode)})`;
+    const debtSubtitleParts = [
+      `To Receive: ${formatPdfCurrency(debtSummary.totalToReceive, currencyCode)} (Outstanding ${formatPdfCurrency(debtSummary.outstandingReceivables, currencyCode)})`,
+      `To Pay: ${formatPdfCurrency(debtSummary.totalToPay, currencyCode)} (Outstanding ${formatPdfCurrency(debtSummary.outstandingPayables, currencyCode)})`
+    ];
+    if (financialTotals.debtRepaymentOutflow > 0) {
+      debtSubtitleParts.push(`Direct Repayments Outflow: ${formatPdfCurrency(financialTotals.debtRepaymentOutflow, currencyCode)}`);
+    }
+    const debtSubtitle = debtSubtitleParts.join('  |  ');
 
     drawSectionHeader(
       'Debt & Obligations',
@@ -704,15 +727,30 @@ export async function generateXOSReportPDF(
 
     const debtRows: any[][] =
       activeResolvedDebts.length > 0
-        ? activeResolvedDebts.map(item => [
-            sanitizePdfText(item.debt.personName),
-            item.debt.direction === 'receive' ? 'Receive' : 'Pay',
-            sanitizePdfText(formatDate(item.debt.date, dateFormat)),
-            formatPdfCurrency(item.originalAmount, currencyCode),
-            formatPdfCurrency(item.totalPaid, currencyCode),
-            formatPdfCurrency(item.remainingBalance, currencyCode),
-            sanitizePdfText(item.status)
-          ])
+        ? activeResolvedDebts.map(item => {
+            const dType = resolveDebtType(item.debt);
+            const dirLabel =
+              dType === 'receivable'
+                ? 'Receive'
+                : dType === 'cash_borrowed'
+                  ? 'Borrowed'
+                  : dType === 'credit_purchase'
+                    ? 'Credit'
+                    : 'Pay';
+            const labelName =
+              dType === 'credit_purchase' && item.debt.itemTitle
+                ? `${item.debt.personName} (${item.debt.itemTitle})`
+                : item.debt.personName;
+            return [
+              sanitizePdfText(labelName),
+              dirLabel,
+              sanitizePdfText(formatDate(item.debt.date, dateFormat)),
+              formatPdfCurrency(item.originalAmount, currencyCode),
+              formatPdfCurrency(item.totalPaid, currencyCode),
+              formatPdfCurrency(item.remainingBalance, currencyCode),
+              sanitizePdfText(item.status)
+            ];
+          })
         : [[{
             content: 'No active debt obligations recorded for this period.',
             colSpan: 7,

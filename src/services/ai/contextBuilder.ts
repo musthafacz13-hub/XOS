@@ -19,6 +19,7 @@ import {
   calculateUnifiedGoalTotals,
   isSalaryConfigured,
   resolveAttendanceRecordSalary,
+  resolveDebtType,
   resolveDebtsWithRepayments,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
@@ -428,13 +429,31 @@ export function buildSelectiveXosContext(params: {
       params.data.incomes,
       params.data.expenses,
       activeSavingsGoals,
-      params.data.savingsTransactions
+      params.data.savingsTransactions,
+      { debts: debtsList, debtRepayments: debtRepaymentsList }
     );
-    const monthExpenses = calculateMonthlyExpenseTotal(params.data.expenses, targetMonth);
+    const monthExpensesList = params.data.expenses.filter(
+      e => typeof e.date === 'string' && e.date.startsWith(targetMonth)
+    );
+    const monthIncomesList = params.data.incomes.filter(
+      i => typeof i.date === 'string' && i.date.startsWith(targetMonth)
+    );
+    const monthSavingsTxList = params.data.savingsTransactions.filter(
+      tx => typeof tx.date === 'string' && tx.date.startsWith(targetMonth)
+    );
+    const monthDebtRepaymentsList = debtRepaymentsList.filter(
+      rep => typeof rep.date === 'string' && rep.date.startsWith(targetMonth)
+    );
+    const monthTotals = calculateFinancialTotals(
+      monthIncomesList,
+      monthExpensesList,
+      activeSavingsGoals,
+      monthSavingsTxList,
+      { debts: debtsList, debtRepayments: monthDebtRepaymentsList }
+    );
+    const monthExpenses = monthTotals.totalExpenses;
     const lastMonthExpenses = calculateMonthlyExpenseTotal(params.data.expenses, lastMonth);
-    const monthIncomes = params.data.incomes
-      .filter(i => typeof i.date === 'string' && i.date.startsWith(targetMonth))
-      .reduce((sum, i) => sum + (Number(i.amount) || 0), 0);
+    const monthIncomes = monthTotals.totalIncome;
     const lastMonthIncomes = params.data.incomes
       .filter(i => typeof i.date === 'string' && i.date.startsWith(lastMonth))
       .reduce((sum, i) => sum + (Number(i.amount) || 0), 0);
@@ -457,16 +476,34 @@ export function buildSelectiveXosContext(params: {
       allTimeTotalIncomeFormatted: fmt(globalTotals.totalIncome),
       allTimeTotalExpenses: globalTotals.totalExpenses,
       allTimeTotalExpensesFormatted: fmt(globalTotals.totalExpenses),
-      targetMonthIncome: Number(monthIncomes.toFixed(2)),
+      allTimeCashExpenses: globalTotals.cashExpenses,
+      allTimeCashExpensesFormatted: fmt(globalTotals.cashExpenses),
+      allTimeCreditPurchaseExpenses: globalTotals.creditPurchaseExpenses,
+      allTimeCreditPurchaseExpensesFormatted: fmt(globalTotals.creditPurchaseExpenses),
+      allTimeDebtRepaymentOutflow: globalTotals.debtRepaymentOutflow,
+      allTimeDebtRepaymentOutflowFormatted: fmt(globalTotals.debtRepaymentOutflow),
+      allTimeGoalAllocations: globalTotals.goalAllocations,
+      allTimeGoalAllocationsFormatted: fmt(globalTotals.goalAllocations),
+      allTimeTotalOutflow: globalTotals.totalOutflow,
+      allTimeTotalOutflowFormatted: fmt(globalTotals.totalOutflow),
+      allTimeNetCashFlow: globalTotals.netCashFlow,
+      allTimeNetCashFlowFormatted: fmt(globalTotals.netCashFlow),
+      targetMonthIncome: monthTotals.totalIncome,
       targetMonthIncomeFormatted: fmt(monthIncomes),
       lastMonthIncome: Number(lastMonthIncomes.toFixed(2)),
       lastMonthIncomeFormatted: fmt(lastMonthIncomes),
       targetMonthExpenses: monthExpenses,
       targetMonthExpensesFormatted: fmt(monthExpenses),
+      targetMonthCashExpenses: monthTotals.cashExpenses,
+      targetMonthCashExpensesFormatted: fmt(monthTotals.cashExpenses),
+      targetMonthCreditPurchaseExpenses: monthTotals.creditPurchaseExpenses,
+      targetMonthCreditPurchaseExpensesFormatted: fmt(monthTotals.creditPurchaseExpenses),
+      targetMonthDebtRepaymentOutflow: monthTotals.debtRepaymentOutflow,
+      targetMonthDebtRepaymentOutflowFormatted: fmt(monthTotals.debtRepaymentOutflow),
       lastMonthExpenses,
       lastMonthExpensesFormatted: fmt(lastMonthExpenses),
-      targetMonthNetCashFlow: Number((monthIncomes - monthExpenses).toFixed(2)),
-      targetMonthNetCashFlowFormatted: fmt(monthIncomes - monthExpenses),
+      targetMonthNetCashFlow: monthTotals.netCashFlow,
+      targetMonthNetCashFlowFormatted: fmt(monthTotals.netCashFlow),
       activeGoalsCount: goalTotals.activeGoalsCount,
       completedGoalsCount: goalTotals.completedGoalsCount,
       salaryConfigured: isSalaryConfigured(params.data.settings.salaryConfig),
@@ -529,11 +566,17 @@ export function buildSelectiveXosContext(params: {
     let recurringCount = 0;
     let debtLinkedExpenseCount = 0;
     let debtLinkedExpenseTotal = 0;
+    let creditPurchaseOriginCount = 0;
+    let creditPurchaseOriginTotal = 0;
     for (const exp of targetExpenses) {
       if (exp.isRecurring) recurringCount += 1;
       if (exp.debtRepaymentId) {
         debtLinkedExpenseCount += 1;
         debtLinkedExpenseTotal += Number(exp.amount) || 0;
+      }
+      if (exp.debtOriginId) {
+        creditPurchaseOriginCount += 1;
+        creditPurchaseOriginTotal += Number(exp.amount) || 0;
       }
     }
 
@@ -551,7 +594,8 @@ export function buildSelectiveXosContext(params: {
         paymentMethod: e.paymentMethod,
         isRecurring: Boolean(e.isRecurring),
         fromNote: Boolean(e.sourceNoteId),
-        linkedToDebtRepayment: Boolean(e.debtRepaymentId)
+        linkedToDebtRepayment: Boolean(e.debtRepaymentId),
+        linkedToDebtOrigin: Boolean(e.debtOriginId)
       }));
 
     const recentAllTimeTransactions =
@@ -568,7 +612,8 @@ export function buildSelectiveXosContext(params: {
               paymentMethod: e.paymentMethod,
               isRecurring: Boolean(e.isRecurring),
               fromNote: Boolean(e.sourceNoteId),
-              linkedToDebtRepayment: Boolean(e.debtRepaymentId)
+              linkedToDebtRepayment: Boolean(e.debtRepaymentId),
+              linkedToDebtOrigin: Boolean(e.debtOriginId)
             }))
         : undefined;
 
@@ -583,6 +628,12 @@ export function buildSelectiveXosContext(params: {
         ? {
             debtRepaymentLinkedCount: debtLinkedExpenseCount,
             debtRepaymentLinkedTotalFormatted: fmt(debtLinkedExpenseTotal)
+          }
+        : {}),
+      ...(creditPurchaseOriginCount > 0
+        ? {
+            creditPurchaseOriginCount,
+            creditPurchaseOriginTotalFormatted: fmt(creditPurchaseOriginTotal)
           }
         : {}),
       byCategory,
@@ -681,7 +732,8 @@ export function buildSelectiveXosContext(params: {
         source: i.source,
         date: i.date,
         syncedFromSalaryPayout: Boolean(i.salaryPayoutId),
-        linkedToDebtRepayment: Boolean(i.debtRepaymentId)
+        linkedToDebtRepayment: Boolean(i.debtRepaymentId),
+        linkedToDebtOrigin: Boolean(i.debtOriginId)
       }));
 
     const recentAllTimeEntries =
@@ -696,7 +748,8 @@ export function buildSelectiveXosContext(params: {
               source: i.source,
               date: i.date,
               syncedFromSalaryPayout: Boolean(i.salaryPayoutId),
-              linkedToDebtRepayment: Boolean(i.debtRepaymentId)
+              linkedToDebtRepayment: Boolean(i.debtRepaymentId),
+              linkedToDebtOrigin: Boolean(i.debtOriginId)
             }))
         : undefined;
 
@@ -704,6 +757,13 @@ export function buildSelectiveXosContext(params: {
     const debtLinkedIncomeTotal = Number(
       targetIncomes
         .filter(i => Boolean(i.debtRepaymentId))
+        .reduce((sum, i) => sum + (Number(i.amount) || 0), 0)
+        .toFixed(2)
+    );
+    const debtBorrowedOriginCount = targetIncomes.filter(i => Boolean(i.debtOriginId)).length;
+    const debtBorrowedOriginTotal = Number(
+      targetIncomes
+        .filter(i => Boolean(i.debtOriginId))
         .reduce((sum, i) => sum + (Number(i.amount) || 0), 0)
         .toFixed(2)
     );
@@ -722,6 +782,12 @@ export function buildSelectiveXosContext(params: {
         ? {
             debtRepaymentLinkedCount: debtLinkedIncomeCount,
             debtRepaymentLinkedTotalFormatted: fmt(debtLinkedIncomeTotal)
+          }
+        : {}),
+      ...(debtBorrowedOriginCount > 0
+        ? {
+            debtBorrowedOriginCount,
+            debtBorrowedOriginTotalFormatted: fmt(debtBorrowedOriginTotal)
           }
         : {}),
       bySource,
@@ -834,7 +900,8 @@ export function buildSelectiveXosContext(params: {
       params.data.incomes,
       params.data.expenses,
       activeSavingsGoals,
-      params.data.savingsTransactions
+      params.data.savingsTransactions,
+      { debts: debtsList, debtRepayments: debtRepaymentsList }
     );
 
     if (modulesSet.has('goals')) {
@@ -921,6 +988,9 @@ export function buildSelectiveXosContext(params: {
     const mapDebtItem = (item: (typeof activeDebts)[number]) => ({
       personName: item.debt.personName,
       direction: item.debt.direction === 'receive' ? 'to_receive' : 'to_pay',
+      debtType: resolveDebtType(item.debt),
+      itemTitle: item.debt.itemTitle || null,
+      expenseCategory: item.debt.expenseCategory || null,
       originalAmount: item.originalAmount,
       originalAmountFormatted: fmt(item.originalAmount),
       totalPaid: item.totalPaid,
@@ -956,7 +1026,7 @@ export function buildSelectiveXosContext(params: {
         archivedCount: debtSummary.archivedCount
       },
       doubleCountGuard:
-        'Repayments linked to Expense/Income records are already subtracted from remainingBalance; never add linked repayments on top of debt totals.',
+        'Repayments linked to Expense/Income records and origin records (cash_borrowed Debt Borrowed income / credit_purchase item expense) are already reflected in totals and remainingBalance; never add linked repayments or linked origin entries on top of debt totals.',
       items: activeDebts.slice(0, 15).map(mapDebtItem)
     };
   }
