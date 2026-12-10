@@ -249,8 +249,27 @@ async function withDebtLock<T>(debtId: string, task: () => Promise<T>): Promise<
 
 const EXPENSE_DASHBOARD_COLUMNS =
   'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, source_note_id, debt_repayment_id, debt_origin_id, created_at';
+const EXPENSE_DASHBOARD_LEGACY_COLUMNS =
+  'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, source_note_id, debt_repayment_id, created_at';
 const INCOME_DASHBOARD_COLUMNS =
   'id, user_id, title, amount, source, income_date, income_time, notes, salary_payout_id, debt_repayment_id, debt_origin_id, created_at';
+const INCOME_DASHBOARD_LEGACY_COLUMNS =
+  'id, user_id, title, amount, source, income_date, income_time, notes, salary_payout_id, debt_repayment_id, created_at';
+
+function isMissingColumnError(error: unknown, columnName?: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown };
+  const code = String(errObj.code || '').trim();
+  const text = `${String(errObj.message || '')} ${String(errObj.details || '')} ${String(errObj.hint || '')}`.toLowerCase();
+  const isUndefinedColumn =
+    code === '42703' ||
+    code === 'PGRST204' ||
+    (text.includes('column') && text.includes('does not exist')) ||
+    text.includes('could not find the');
+  if (!isUndefinedColumn) return false;
+  if (!columnName) return true;
+  return text.includes(columnName.toLowerCase());
+}
 const DASHBOARD_PERIOD_CACHE_TTL_MS = 30000;
 
 let dashboardFetchSeq = 0;
@@ -808,8 +827,11 @@ function normalizeDebtDirection(val: unknown): DebtDirection {
 }
 
 function normalizeDebtType(direction: DebtDirection, val: unknown): DebtType {
-  if (direction === 'receive') return 'receivable';
   const raw = String(val || '').trim().toLowerCase();
+  if (raw === 'item_debt') return 'item_debt';
+  if (direction === 'receive') {
+    return raw === 'money_lent' ? 'money_lent' : 'receivable';
+  }
   if (raw === 'cash_borrowed' || raw === 'credit_purchase' || raw === 'legacy') {
     return raw;
   }
@@ -1673,34 +1695,61 @@ export const repository = {
 
     const runPeriodQuery = (async (): Promise<DashboardPeriodFetchResult> => {
       try {
-        let expensesQuery: any = client
-          .from('expenses')
-          .select(EXPENSE_DASHBOARD_COLUMNS)
-          .eq('user_id', expectedUserId)
-          .gte('expense_date', bounds.startDate)
-          .lte('expense_date', bounds.endDate)
-          .order('expense_date', { ascending: false });
+        const buildExpensesQuery = (cols: string) => {
+          let q: any = client
+            .from('expenses')
+            .select(cols)
+            .eq('user_id', expectedUserId)
+            .gte('expense_date', bounds.startDate)
+            .lte('expense_date', bounds.endDate)
+            .order('expense_date', { ascending: false });
+          if (typeof q.abortSignal === 'function') {
+            q = q.abortSignal(controller.signal);
+          }
+          return q;
+        };
 
-        if (typeof expensesQuery.abortSignal === 'function') {
-          expensesQuery = expensesQuery.abortSignal(controller.signal);
-        }
+        const buildIncomesQuery = (cols: string) => {
+          let q: any = client
+            .from('incomes')
+            .select(cols)
+            .eq('user_id', expectedUserId)
+            .gte('income_date', bounds.startDate)
+            .lte('income_date', bounds.endDate)
+            .order('income_date', { ascending: false });
+          if (typeof q.abortSignal === 'function') {
+            q = q.abortSignal(controller.signal);
+          }
+          return q;
+        };
 
-        let incomesQuery: any = client
-          .from('incomes')
-          .select(INCOME_DASHBOARD_COLUMNS)
-          .eq('user_id', expectedUserId)
-          .gte('income_date', bounds.startDate)
-          .lte('income_date', bounds.endDate)
-          .order('income_date', { ascending: false });
-
-        if (typeof incomesQuery.abortSignal === 'function') {
-          incomesQuery = incomesQuery.abortSignal(controller.signal);
-        }
-
-        const [expensesRes, incomesRes] = await Promise.all([expensesQuery, incomesQuery]);
+        let [expensesRes, incomesRes] = await Promise.all([
+          buildExpensesQuery(EXPENSE_DASHBOARD_COLUMNS),
+          buildIncomesQuery(INCOME_DASHBOARD_COLUMNS)
+        ]);
 
         if (isStale()) {
           return { data: null, stale: true };
+        }
+
+        // Graceful fallback if debt_origin_id migration has not been applied yet on backend DB
+        const expMissingOriginCol = isMissingColumnError(expensesRes?.error, 'debt_origin_id');
+        const incMissingOriginCol = isMissingColumnError(incomesRes?.error, 'debt_origin_id');
+        if (expMissingOriginCol || incMissingOriginCol) {
+          const [expRetry, incRetry] = await Promise.all([
+            expMissingOriginCol
+              ? buildExpensesQuery(EXPENSE_DASHBOARD_LEGACY_COLUMNS)
+              : Promise.resolve(expensesRes),
+            incMissingOriginCol
+              ? buildIncomesQuery(INCOME_DASHBOARD_LEGACY_COLUMNS)
+              : Promise.resolve(incomesRes)
+          ]);
+          expensesRes = expRetry;
+          incomesRes = incRetry;
+
+          if (isStale()) {
+            return { data: null, stale: true };
+          }
         }
 
         if (expensesRes?.error) {
@@ -2708,10 +2757,19 @@ export const repository = {
 
     if (existing?.debtOriginId && updates.category !== undefined) {
       const trimmedCategory = updates.category.trim();
+      const originDebt = memoryState.debts.find(d => d.id === existing.debtOriginId);
+      const originType = originDebt ? resolveDebtType(originDebt) : undefined;
+      const isMoneyLentOrigin =
+        originType === 'money_lent' || (!originType && existing.category === 'Debt');
+
       if (!trimmedCategory) {
         throw new Error('Expense category is required.');
       }
-      if (trimmedCategory.toLowerCase() === 'debt') {
+      if (isMoneyLentOrigin) {
+        if (trimmedCategory !== 'Debt') {
+          throw new Error('Money Lent expense category must remain Debt.');
+        }
+      } else if (trimmedCategory.toLowerCase() === 'debt') {
         throw new Error('Credit Purchase expense category cannot be Debt; choose the actual item expense category.');
       }
     }
@@ -2889,6 +2947,16 @@ export const repository = {
       memoryState.debts = memoryState.debts.map(d => {
         if (d.id !== originDebtId) return d;
         const nextAmount = updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : d.originalAmount;
+        const dType = resolveDebtType(d);
+        if (dType === 'money_lent') {
+          return {
+            ...d,
+            originalAmount: nextAmount,
+            date: updates.date !== undefined ? updates.date : d.date,
+            notes: updates.notes !== undefined ? updates.notes.trim() : d.notes,
+            status: deriveDebtStatus(nextAmount, totalPaid)
+          };
+        }
         return {
           ...d,
           originalAmount: nextAmount,
@@ -2909,12 +2977,23 @@ export const repository = {
     const ctx = await requirePersistenceContext();
 
     if (ctx.mode === 'supabase') {
-      const { data, error } = await ctx.client
+      let { data, error } = await ctx.client
         .from('expenses')
         .delete()
         .eq('id', id)
         .eq('user_id', ctx.user.id)
         .select('id, debt_repayment_id, debt_origin_id');
+
+      if (isMissingColumnError(error, 'debt_origin_id')) {
+        const retry = await ctx.client
+          .from('expenses')
+          .delete()
+          .eq('id', id)
+          .eq('user_id', ctx.user.id)
+          .select('id, debt_repayment_id');
+        data = retry.data as any;
+        error = retry.error;
+      }
 
       if (error) {
         throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete expense.'));
@@ -3338,12 +3417,23 @@ export const repository = {
     const ctx = await requirePersistenceContext();
 
     if (ctx.mode === 'supabase') {
-      const { data, error } = await ctx.client
+      let { data, error } = await ctx.client
         .from('incomes')
         .delete()
         .eq('id', id)
         .eq('user_id', ctx.user.id)
         .select('id, debt_repayment_id, debt_origin_id');
+
+      if (isMissingColumnError(error, 'debt_origin_id')) {
+        const retry = await ctx.client
+          .from('incomes')
+          .delete()
+          .eq('id', id)
+          .eq('user_id', ctx.user.id)
+          .select('id, debt_repayment_id');
+        data = retry.data as any;
+        error = retry.error;
+      }
 
       if (error) {
         throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete income.'));
@@ -4309,25 +4399,51 @@ export const repository = {
     const direction: DebtDirection = input.direction === 'receive' ? 'receive' : 'pay';
     if (
       direction === 'receive' &&
-      (input.debtType === 'cash_borrowed' || input.debtType === 'credit_purchase')
+      (input.debtType === 'cash_borrowed' || input.debtType === 'credit_purchase' || input.debtType === 'legacy')
     ) {
-      throw new Error('Cash Borrowed and Credit Purchase types only apply to Money to Pay debts.');
+      throw new Error('Cash Borrowed and legacy payable types only apply to Money to Pay debts.');
+    }
+    if (
+      direction === 'pay' &&
+      (input.debtType === 'money_lent' || input.debtType === 'receivable')
+    ) {
+      throw new Error('Money Lent and Receivable types only apply to Money to Receive debts.');
     }
     const debtType: DebtType = normalizeDebtType(direction, input.debtType);
     const roundedAmount = Number(input.originalAmount.toFixed(2));
     const notes = input.notes?.trim() || '';
     const itemTitle =
-      debtType === 'credit_purchase'
-        ? (input.itemTitle?.trim() || `Credit Purchase: ${personName}`)
-        : undefined;
+      debtType === 'item_debt'
+        ? input.itemTitle?.trim()
+        : debtType === 'credit_purchase'
+          ? (input.itemTitle?.trim() || `Credit Purchase: ${personName}`)
+          : undefined;
     const expenseCategory: ExpenseCategory | undefined =
-      debtType === 'credit_purchase'
-        ? ((input.expenseCategory?.trim() || 'Other') as ExpenseCategory)
+      debtType === 'item_debt' || debtType === 'credit_purchase'
+        ? ((input.expenseCategory?.trim() || '') as ExpenseCategory)
         : undefined;
-    if (debtType === 'credit_purchase' && expenseCategory?.trim().toLowerCase() === 'debt') {
-      throw new Error('Credit Purchase expense category cannot be Debt; choose the actual item expense category.');
+
+    if (debtType === 'item_debt') {
+      if (!itemTitle) {
+        throw new Error('Item name is required for item purchase debts.');
+      }
+      const lowerCat = (expenseCategory || '').trim().toLowerCase();
+      if (!lowerCat || lowerCat === 'debt' || lowerCat === 'money') {
+        throw new Error('Item debt category must be a valid item category instead of Money or Debt.');
+      }
     }
-    const paymentMethod: PaymentMethod = input.paymentMethod || 'Credit Card';
+    if (debtType === 'credit_purchase') {
+      const resolvedCreditCategory = (expenseCategory || 'Other') as ExpenseCategory;
+      if (resolvedCreditCategory.trim().toLowerCase() === 'debt') {
+        throw new Error('Credit Purchase expense category cannot be Debt; choose the actual item expense category.');
+      }
+    }
+    const finalExpenseCategory: ExpenseCategory | undefined =
+      debtType === 'credit_purchase'
+        ? ((expenseCategory || 'Other') as ExpenseCategory)
+        : expenseCategory;
+
+    const paymentMethod: PaymentMethod = input.paymentMethod || (debtType === 'money_lent' ? 'Cash' : 'Credit Card');
     const currentTime = new Date().toTimeString().slice(0, 5);
     const idempotencyKey =
       input.idempotencyKey?.trim() ||
@@ -4343,7 +4459,12 @@ export const repository = {
     const ctx = await requirePersistenceContext();
 
     if (ctx.mode === 'supabase') {
-      if (debtType === 'cash_borrowed' || debtType === 'credit_purchase') {
+      if (
+        debtType === 'cash_borrowed' ||
+        debtType === 'money_lent' ||
+        debtType === 'item_debt' ||
+        debtType === 'credit_purchase'
+      ) {
         const formattedTime = normalizeDbTime(currentTime);
         const maxRetries = 2;
         let rpcResult: any = null;
@@ -4362,7 +4483,7 @@ export const repository = {
               p_due_date: input.dueDate || null,
               p_notes: notes,
               p_item_title: itemTitle || null,
-              p_expense_category: expenseCategory || null,
+              p_expense_category: finalExpenseCategory || null,
               p_payment_method: paymentMethod,
               p_debt_time: formattedTime,
               p_idempotency_key: idempotencyKey
@@ -4474,13 +4595,30 @@ export const repository = {
         createdAt: getTodayString()
       };
       memoryState.incomes = [newIncome, ...memoryState.incomes];
+    } else if (debtType === 'money_lent') {
+      originExpenseId = 'e_' + suffix;
+      const newExpense: Expense = {
+        id: originExpenseId,
+        title: `Money Lent: ${personName}`,
+        amount: roundedAmount,
+        category: 'Debt' as ExpenseCategory,
+        date: input.date,
+        time: currentTime,
+        paymentMethod,
+        notes: notes || `Money lent to ${personName}`,
+        isRecurring: false,
+        recurringFrequency: 'None',
+        debtOriginId: debtId,
+        createdAt: getTodayString()
+      };
+      memoryState.expenses = [newExpense, ...memoryState.expenses];
     } else if (debtType === 'credit_purchase') {
       originExpenseId = 'e_' + suffix;
       const newExpense: Expense = {
         id: originExpenseId,
         title: itemTitle!,
         amount: roundedAmount,
-        category: expenseCategory!,
+        category: finalExpenseCategory!,
         date: input.date,
         time: currentTime,
         paymentMethod,
@@ -4499,7 +4637,7 @@ export const repository = {
       direction,
       debtType,
       itemTitle,
-      expenseCategory,
+      expenseCategory: finalExpenseCategory,
       originIncomeId,
       originExpenseId,
       originalAmount: roundedAmount,
@@ -4556,9 +4694,9 @@ export const repository = {
     if (
       updates.direction !== undefined &&
       updates.direction !== existing.direction &&
-      (existingType === 'cash_borrowed' || existingType === 'credit_purchase')
+      (existingType === 'cash_borrowed' || existingType === 'money_lent' || existingType === 'credit_purchase')
     ) {
-      throw new Error('Cannot change direction for Cash Borrowed or Credit Purchase records.');
+      throw new Error('Cannot change direction for linked Money or Credit Purchase records.');
     }
 
     const nextAmount =
@@ -4568,17 +4706,29 @@ export const repository = {
     const nextStatus = deriveDebtStatus(nextAmount, totalPaid);
     const nextPersonName = updates.personName !== undefined ? updates.personName.trim() : existing.personName;
     const nextItemTitle =
-      existingType === 'credit_purchase'
-        ? (updates.itemTitle !== undefined
-            ? updates.itemTitle.trim() || `Credit Purchase: ${nextPersonName}`
-            : existing.itemTitle)
-        : existing.itemTitle;
+      existingType === 'item_debt'
+        ? (updates.itemTitle !== undefined ? updates.itemTitle.trim() : existing.itemTitle)
+        : existingType === 'credit_purchase'
+          ? (updates.itemTitle !== undefined
+              ? updates.itemTitle.trim() || `Credit Purchase: ${nextPersonName}`
+              : existing.itemTitle)
+          : existing.itemTitle;
     const nextExpenseCategory =
-      existingType === 'credit_purchase'
+      existingType === 'item_debt' || existingType === 'credit_purchase'
         ? (updates.expenseCategory !== undefined
             ? ((updates.expenseCategory.trim() || existing.expenseCategory || 'Other') as ExpenseCategory)
             : existing.expenseCategory)
         : existing.expenseCategory;
+
+    if (existingType === 'item_debt') {
+      if (!nextItemTitle) {
+        throw new Error('Item name is required for item purchase debts.');
+      }
+      const lowerCat = (nextExpenseCategory || '').trim().toLowerCase();
+      if (!lowerCat || lowerCat === 'debt' || lowerCat === 'money') {
+        throw new Error('Item debt category must be a valid item category instead of Money or Debt.');
+      }
+    }
     if (
       existingType === 'credit_purchase' &&
       nextExpenseCategory &&
@@ -4597,7 +4747,7 @@ export const repository = {
       if (updates.date !== undefined) dbPayload.debt_date = updates.date;
       if ('dueDate' in updates) dbPayload.due_date = updates.dueDate || null;
       if (updates.notes !== undefined) dbPayload.notes = updates.notes?.trim() || '';
-      if (existingType === 'credit_purchase') {
+      if (existingType === 'item_debt' || existingType === 'credit_purchase') {
         if (updates.itemTitle !== undefined) dbPayload.item_title = nextItemTitle;
         if (updates.expenseCategory !== undefined) dbPayload.expense_category = nextExpenseCategory;
       }
@@ -4685,6 +4835,26 @@ export const repository = {
               notes: updatedDebt.notes || `Cash borrowed from ${updatedDebt.personName}`
             }
           : i
+      );
+      invalidateDashboardPeriodCache(true);
+    } else if (existingType === 'money_lent' && existing.originExpenseId) {
+      const personChanged = updatedDebt.personName !== existing.personName;
+      const prevDefaultTitle = `Money Lent: ${existing.personName}`;
+      const nextDefaultTitle = `Money Lent: ${updatedDebt.personName}`;
+      memoryState.expenses = memoryState.expenses.map(e =>
+        e.id === existing.originExpenseId
+          ? {
+              ...e,
+              title:
+                personChanged || !e.title.trim() || e.title.trim() === prevDefaultTitle
+                  ? nextDefaultTitle
+                  : e.title,
+              amount: updatedDebt.originalAmount,
+              category: 'Debt' as ExpenseCategory,
+              date: updatedDebt.date,
+              notes: updatedDebt.notes || `Money lent to ${updatedDebt.personName}`
+            }
+          : e
       );
       invalidateDashboardPeriodCache(true);
     } else if (existingType === 'credit_purchase' && existing.originExpenseId) {
@@ -4968,8 +5138,10 @@ export const repository = {
       let createdIncome: Income | undefined;
 
       const targetDebtType = resolveDebtType(targetDebt);
-      if (targetDebt.direction === 'pay') {
-        if (targetDebtType === 'legacy') {
+      if (targetDebtType === 'item_debt') {
+        // Item / Purchase debts stay strictly inside the Debt module (no Expense or Income row).
+      } else if (targetDebt.direction === 'pay') {
+        if (targetDebtType === 'cash_borrowed' || targetDebtType === 'legacy') {
           createdExpense = {
             id: 'e_' + suffix,
             title: `Debt Repayment: ${targetDebt.personName}`,

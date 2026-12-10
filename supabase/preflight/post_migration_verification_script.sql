@@ -25,6 +25,8 @@ ORDER BY table_name, column_name;
 SELECT
   (SELECT COUNT(*) FROM public.debts) AS debts_total,
   (SELECT COUNT(*) FROM public.debts WHERE debt_type = 'cash_borrowed') AS cash_borrowed_total,
+  (SELECT COUNT(*) FROM public.debts WHERE debt_type = 'money_lent') AS money_lent_total,
+  (SELECT COUNT(*) FROM public.debts WHERE debt_type = 'item_debt') AS item_debt_total,
   (SELECT COUNT(*) FROM public.debts WHERE debt_type = 'credit_purchase') AS credit_purchase_total,
   (SELECT COUNT(*) FROM public.debt_repayments) AS repayments_total,
   (SELECT COUNT(*) FROM public.expenses WHERE debt_repayment_id IS NOT NULL) AS debt_linked_expenses,
@@ -133,6 +135,7 @@ ORDER BY indexname;
 SELECT
   (SELECT COUNT(*) FROM public.debts WHERE debt_type IS NULL) AS unclassified_debts,
   (SELECT COUNT(*) FROM public.debts WHERE origin_income_id IS NOT NULL AND debt_type <> 'cash_borrowed') AS invalid_origin_incomes,
-  (SELECT COUNT(*) FROM public.debts WHERE origin_expense_id IS NOT NULL AND debt_type <> 'credit_purchase') AS invalid_origin_expenses,
+  (SELECT COUNT(*) FROM public.debts WHERE origin_expense_id IS NOT NULL AND debt_type NOT IN ('money_lent', 'credit_purchase')) AS invalid_origin_expenses,
+  (SELECT COUNT(*) FROM public.debts WHERE debt_type = 'item_debt' AND (origin_income_id IS NOT NULL OR origin_expense_id IS NOT NULL)) AS invalid_item_debt_links,
   (SELECT COUNT(*) FROM public.expenses e LEFT JOIN public.debts d ON d.id = e.debt_origin_id WHERE e.debt_origin_id IS NOT NULL AND d.id IS NULL) AS orphaned_origin_expenses,
   (SELECT COUNT(*) FROM public.incomes i LEFT JOIN public.debts d ON d.id = i.debt_origin_id WHERE i.debt_origin_id IS NOT NULL AND d.id IS NULL) AS orphaned_origin_incomes;

@@ -563,9 +563,12 @@ export function buildSelectiveXosContext(params: {
     const prevMonthTotal = calculateMonthlyExpenseTotal(params.data.expenses, lastMonth);
     const currentMonthTotal = calculateMonthlyExpenseTotal(params.data.expenses, currentMonth);
 
+    const debtById = new Map(debtsList.map(d => [d.id, d]));
     let recurringCount = 0;
     let debtLinkedExpenseCount = 0;
     let debtLinkedExpenseTotal = 0;
+    let moneyLentOriginCount = 0;
+    let moneyLentOriginTotal = 0;
     let creditPurchaseOriginCount = 0;
     let creditPurchaseOriginTotal = 0;
     for (const exp of targetExpenses) {
@@ -575,8 +578,17 @@ export function buildSelectiveXosContext(params: {
         debtLinkedExpenseTotal += Number(exp.amount) || 0;
       }
       if (exp.debtOriginId) {
-        creditPurchaseOriginCount += 1;
-        creditPurchaseOriginTotal += Number(exp.amount) || 0;
+        const originDebt = debtById.get(exp.debtOriginId);
+        const isMoneyLentOrigin = originDebt
+          ? resolveDebtType(originDebt) === 'money_lent'
+          : exp.category === 'Debt';
+        if (isMoneyLentOrigin) {
+          moneyLentOriginCount += 1;
+          moneyLentOriginTotal += Number(exp.amount) || 0;
+        } else {
+          creditPurchaseOriginCount += 1;
+          creditPurchaseOriginTotal += Number(exp.amount) || 0;
+        }
       }
     }
 
@@ -628,6 +640,12 @@ export function buildSelectiveXosContext(params: {
         ? {
             debtRepaymentLinkedCount: debtLinkedExpenseCount,
             debtRepaymentLinkedTotalFormatted: fmt(debtLinkedExpenseTotal)
+          }
+        : {}),
+      ...(moneyLentOriginCount > 0
+        ? {
+            moneyLentOriginCount,
+            moneyLentOriginTotalFormatted: fmt(moneyLentOriginTotal)
           }
         : {}),
       ...(creditPurchaseOriginCount > 0
@@ -1026,7 +1044,7 @@ export function buildSelectiveXosContext(params: {
         archivedCount: debtSummary.archivedCount
       },
       doubleCountGuard:
-        'Repayments linked to Expense/Income records and origin records (cash_borrowed Debt Borrowed income / credit_purchase item expense) are already reflected in totals and remainingBalance; never add linked repayments or linked origin entries on top of debt totals.',
+        'Repayments linked to Expense/Income records and origin records (cash_borrowed Debt Borrowed income / money_lent Debt expense / legacy credit_purchase item expense) are already reflected in totals and remainingBalance; item_debt rows stay exclusively inside Debt; never add linked repayments or linked origin entries on top of debt totals.',
       items: activeDebts.slice(0, 15).map(mapDebtItem)
     };
   }

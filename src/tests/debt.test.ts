@@ -86,8 +86,10 @@ test('Debt Migration SQL defines tables, constraints, RLS, row locks, bidirectio
   assert.match(v2Sql, /ADD COLUMN IF NOT EXISTS debt_origin_id UUID/);
   assert.match(v2Sql, /CREATE OR REPLACE FUNCTION public\.xos_create_debt_with_accounting\(/);
   assert.match(v2Sql, /'Debt Borrowed'/);
+  assert.match(v2Sql, /'money_lent'/);
+  assert.match(v2Sql, /'item_debt'/);
   assert.match(v2Sql, /'credit_purchase'/);
-  assert.match(v2Sql, /COALESCE\(v_debt\.debt_type, 'legacy'\)\s*=\s*'legacy'/);
+  assert.match(v2Sql, /COALESCE\(v_debt\.debt_type, 'legacy'\)\s*IN\s*\('cash_borrowed',\s*'legacy'\)/);
   assert.match(v2Sql, /REVOKE ALL ON FUNCTION public\.xos_create_debt_with_accounting[\s\S]*FROM PUBLIC, anon/);
   assert.match(v2Sql, /GRANT EXECUTE ON FUNCTION public\.xos_create_debt_with_accounting[\s\S]*TO authenticated/);
 });
@@ -706,6 +708,21 @@ test('Mocked Supabase RLS isolation, atomic RPC concurrency, refresh re-hydratio
             created_at: new Date().toISOString()
           };
           db.incomes.push(incRow);
+        } else if (args.p_direction === 'receive' && dType === 'money_lent') {
+          expRow = {
+            id: nextUuid(),
+            user_id: currentAuthUser,
+            title: `Money Lent: ${args.p_person_name}`,
+            amount: args.p_original_amount,
+            category: 'Debt',
+            expense_date: args.p_debt_date,
+            expense_time: '12:00:00',
+            payment_method: args.p_payment_method || 'Cash',
+            notes: args.p_notes || `Money lent to ${args.p_person_name}`,
+            debt_origin_id: debtId,
+            created_at: new Date().toISOString()
+          };
+          db.expenses.push(expRow);
         } else if (args.p_direction === 'pay' && dType === 'credit_purchase') {
           expRow = {
             id: nextUuid(),
@@ -729,8 +746,16 @@ test('Mocked Supabase RLS isolation, atomic RPC concurrency, refresh re-hydratio
           person_name: args.p_person_name,
           direction: args.p_direction,
           debt_type: dType,
-          item_title: dType === 'credit_purchase' ? (args.p_item_title || `Credit Purchase: ${args.p_person_name}`) : null,
-          expense_category: dType === 'credit_purchase' ? (args.p_expense_category || 'Other') : null,
+          item_title:
+            dType === 'item_debt'
+              ? args.p_item_title
+              : dType === 'credit_purchase'
+                ? (args.p_item_title || `Credit Purchase: ${args.p_person_name}`)
+                : null,
+          expense_category:
+            dType === 'item_debt' || dType === 'credit_purchase'
+              ? (args.p_expense_category || 'Other')
+              : null,
           origin_income_id: incRow?.id || null,
           origin_expense_id: expRow?.id || null,
           original_amount: args.p_original_amount,
@@ -787,8 +812,10 @@ test('Mocked Supabase RLS isolation, atomic RPC concurrency, refresh re-hydratio
           let expRow: any = null;
           let incRow: any = null;
           const debtType = debt.debt_type || 'legacy';
-          if (debt.direction === 'pay') {
-            if (debtType === 'legacy') {
+          if (debtType === 'item_debt') {
+            // Item debts stay strictly in the Debt module
+          } else if (debt.direction === 'pay') {
+            if (debtType === 'legacy' || debtType === 'cash_borrowed') {
               expRow = {
                 id: nextUuid(),
                 user_id: currentAuthUser,
@@ -992,7 +1019,7 @@ test('Rejects NaN, Infinity, and sub-cent (<0.01) amounts on debts, transactions
   }
 });
 
-test('Cash Borrowed example: Borrow Rs.300 from Father -> +300 Income & Available Money, 0 Expense, repayments reduce debt without duplication', async () => {
+test('Cash Borrowed example: Borrow Rs.300 from Father -> +300 Income & Available Money, repayments create Debt Expenses without double-counting', async () => {
   resetLocalWorkspace();
 
   const borrowed = await repository.addDebt({
@@ -1027,7 +1054,7 @@ test('Cash Borrowed example: Borrow Rs.300 from Father -> +300 Income & Availabl
   let debtSummary = calculateDebtSummary(repository.getDebts(), repository.getDebtRepayments());
   assert.equal(debtSummary.outstandingPayables, 300);
 
-  // Partial repayment ₹100 -> reduces debt to 200 and available money to 200, creates NO expense and NO duplicate income
+  // Partial repayment ₹100 -> reduces debt to 200 and available money to 200, creates 1 linked 'Debt' expense (no double-count in debtRepaymentOutflow)
   const rep1 = await repository.recordDebtTransaction({
     debtId: borrowed.id,
     amount: 100,
@@ -1035,10 +1062,13 @@ test('Cash Borrowed example: Borrow Rs.300 from Father -> +300 Income & Availabl
     paymentMethod: 'Cash',
     idempotencyKey: 'cash-borrow-rep-1'
   });
-  assert.equal(rep1.expense, undefined);
+  assert.ok(rep1.expense);
+  assert.equal(rep1.expense.category, 'Debt');
+  assert.equal(rep1.expense.amount, 100);
+  assert.equal(rep1.expense.debtRepaymentId, rep1.repayment.id);
   assert.equal(rep1.income, undefined);
   assert.equal(rep1.debt.status, 'Partially Paid');
-  assert.equal(repository.getExpenses().length, 0);
+  assert.equal(repository.getExpenses().length, 1);
   assert.equal(repository.getIncomes().length, 1);
 
   totals = calculateFinancialTotals(
@@ -1049,8 +1079,9 @@ test('Cash Borrowed example: Borrow Rs.300 from Father -> +300 Income & Availabl
     { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
   );
   assert.equal(totals.totalIncome, 300);
-  assert.equal(totals.totalExpenses, 0);
-  assert.equal(totals.debtRepaymentOutflow, 100);
+  assert.equal(totals.totalExpenses, 100);
+  assert.equal(totals.cashExpenses, 100);
+  assert.equal(totals.debtRepaymentOutflow, 0);
   assert.equal(totals.totalOutflow, 100);
   assert.equal(totals.availableBalance, 200);
 
@@ -1063,7 +1094,8 @@ test('Cash Borrowed example: Borrow Rs.300 from Father -> +300 Income & Availabl
     idempotencyKey: 'cash-borrow-rep-2'
   });
   assert.equal(rep2.debt.status, 'Paid');
-  assert.equal(repository.getExpenses().length, 0);
+  assert.ok(rep2.expense);
+  assert.equal(repository.getExpenses().length, 2);
   assert.equal(repository.getIncomes().length, 1);
 
   totals = calculateFinancialTotals(
@@ -1074,8 +1106,9 @@ test('Cash Borrowed example: Borrow Rs.300 from Father -> +300 Income & Availabl
     { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
   );
   assert.equal(totals.totalIncome, 300);
-  assert.equal(totals.totalExpenses, 0);
-  assert.equal(totals.debtRepaymentOutflow, 300);
+  assert.equal(totals.totalExpenses, 300);
+  assert.equal(totals.cashExpenses, 300);
+  assert.equal(totals.debtRepaymentOutflow, 0);
   assert.equal(totals.totalOutflow, 300);
   assert.equal(totals.availableBalance, 0);
 
@@ -1355,22 +1388,59 @@ test('Mocked Supabase RPCs persist Cash Borrowed and Credit Purchase across refr
       if (fn === 'xos_record_debt_transaction') {
         const debt = db.debts.find(d => d.id === args.p_debt_id)!;
         const paid = db.debt_repayments.filter(r => r.debt_id === debt.id).reduce((s, r) => s + Number(r.amount), 0);
+        const repId = nextUuid();
+        let exp: any = null;
+        let inc: any = null;
+        if (debt.debt_type === 'item_debt') {
+          // Strict Debt-only module
+        } else if (debt.direction === 'pay') {
+          if (debt.debt_type === 'cash_borrowed' || debt.debt_type === 'legacy') {
+            exp = {
+              id: nextUuid(),
+              user_id: USER_A,
+              title: `Debt Repayment: ${debt.person_name}`,
+              amount: args.p_amount,
+              category: 'Debt',
+              expense_date: args.p_transaction_date,
+              expense_time: args.p_transaction_time || '12:00:00',
+              payment_method: args.p_payment_method || 'Cash',
+              notes: args.p_notes || '',
+              debt_repayment_id: repId,
+              created_at: new Date().toISOString()
+            };
+            db.expenses.push(exp);
+          }
+        } else {
+          inc = {
+            id: nextUuid(),
+            user_id: USER_A,
+            title: `Debt Collection: ${debt.person_name}`,
+            amount: args.p_amount,
+            source: 'Debt Collection',
+            income_date: args.p_transaction_date,
+            income_time: args.p_transaction_time || '12:00:00',
+            notes: args.p_notes || '',
+            debt_repayment_id: repId,
+            created_at: new Date().toISOString()
+          };
+          db.incomes.push(inc);
+        }
         const rep = {
-          id: nextUuid(),
+          id: repId,
           debt_id: debt.id,
           user_id: USER_A,
           amount: args.p_amount,
           transaction_date: args.p_transaction_date,
           payment_method: args.p_payment_method || 'Cash',
           notes: args.p_notes || '',
-          linked_expense_id: null,
-          linked_income_id: null,
+          linked_expense_id: exp?.id || null,
+          linked_income_id: inc?.id || null,
           idempotency_key: args.p_idempotency_key,
           created_at: new Date().toISOString()
         };
         db.debt_repayments.push(rep);
         debt.status = deriveDebtStatus(debt.original_amount, paid + Number(args.p_amount));
-        return { data: { debt, repayment: rep, expense: null, income: null, idempotent_replay: false }, error: null };
+        return { data: { debt, repayment: rep, expense: exp, income: inc, idempotent_replay: false }, error: null };
       }
       return { data: null, error: { message: `Unknown RPC ${fn}` } };
     }
@@ -1419,8 +1489,7 @@ test('Mocked Supabase RPCs persist Cash Borrowed and Credit Purchase across refr
 
   assert.equal(repository.getDebts().length, 2);
   assert.equal(repository.getIncomes().length, 1);
-  assert.equal(repository.getExpenses().length, 1);
-  assert.equal(repository.getExpenses()[0].category, 'Shopping');
+  assert.equal(repository.getExpenses().length, 2); // Shopping origin (200) + Debt repayment (300)
   assert.equal(repository.getIncomes()[0].source, 'Debt Borrowed');
 
   const totals = calculateFinancialTotals(
@@ -1431,8 +1500,10 @@ test('Mocked Supabase RPCs persist Cash Borrowed and Credit Purchase across refr
     { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
   );
   assert.equal(totals.totalIncome, 300);
-  assert.equal(totals.totalExpenses, 200);
-  assert.equal(totals.debtRepaymentOutflow, 500);
+  assert.equal(totals.totalExpenses, 500);
+  assert.equal(totals.cashExpenses, 300);
+  assert.equal(totals.creditPurchaseExpenses, 200);
+  assert.equal(totals.debtRepaymentOutflow, 200);
   assert.equal(totals.availableBalance, -200); // 300 borrowed - 300 cash repaid - 200 credit repaid
 });
 
@@ -1528,7 +1599,7 @@ test('Debt invariants: netCashFlow, totalOutflow, availableBalance across Cash B
   assert.equal(totals.netCashFlow, 1150); // 1300 - (150 + 0)
   assert.equal(totals.availableBalance, 1150); // 1300 - 150
 
-  // 3) Partial repayments: ₹120 on Cash Borrowed, ₹80 on Credit Purchase -> reduce Available & Net Cash Flow without adding Expenses
+  // 3) Partial repayments: ₹120 on Cash Borrowed (creates 'Debt' expense), ₹80 on Credit Purchase -> reduce Available & Net Cash Flow without double-counting
   await repository.recordDebtTransaction({
     debtId: cashDebt.id,
     amount: 120,
@@ -1550,13 +1621,14 @@ test('Debt invariants: netCashFlow, totalOutflow, availableBalance across Cash B
     { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
   );
   assert.equal(totals.totalIncome, 1300);
-  assert.equal(totals.totalExpenses, 350); // Never duplicated
-  assert.equal(totals.debtRepaymentOutflow, 200);
-  assert.equal(totals.totalOutflow, 350); // 150 cash + 200 repayments
-  assert.equal(totals.netCashFlow, 950); // 1300 - (150 + 200)
+  assert.equal(totals.totalExpenses, 470); // 150 groceries + 200 credit purchase + 120 cash borrowed repayment
+  assert.equal(totals.cashExpenses, 270);
+  assert.equal(totals.debtRepaymentOutflow, 80); // Only unlinked creditDebt repayment
+  assert.equal(totals.totalOutflow, 350); // 270 cash + 80 credit repayment
+  assert.equal(totals.netCashFlow, 950); // 1300 - (270 + 80)
   assert.equal(totals.availableBalance, 950);
 
-  // 4) Legacy payable + Receivable regression
+  // 4) Legacy payable + Receivable + Money Lent + Item Debt regression
   const legacyDebt = await repository.addDebt({
     personName: 'Legacy Friend',
     direction: 'pay',
@@ -1568,6 +1640,15 @@ test('Debt invariants: netCashFlow, totalOutflow, availableBalance across Cash B
     personName: 'Client',
     direction: 'receive',
     originalAmount: 400,
+    date: '2026-12-06'
+  });
+  const itemDebt = await repository.addDebt({
+    personName: 'Tailor',
+    direction: 'pay',
+    debtType: 'item_debt',
+    itemTitle: 'Jacket',
+    expenseCategory: 'Clothing',
+    originalAmount: 600,
     date: '2026-12-06'
   });
 
@@ -1583,6 +1664,12 @@ test('Debt invariants: netCashFlow, totalOutflow, availableBalance across Cash B
     date: '2026-12-07',
     idempotencyKey: 'inv-recv-1'
   });
+  await repository.recordDebtTransaction({
+    debtId: itemDebt.id,
+    amount: 300,
+    date: '2026-12-07',
+    idempotencyKey: 'inv-item-1'
+  });
 
   totals = calculateFinancialTotals(
     repository.getIncomes(),
@@ -1591,12 +1678,12 @@ test('Debt invariants: netCashFlow, totalOutflow, availableBalance across Cash B
     [],
     { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
   );
-  // Income adds 250 Debt Collection; Expenses adds 100 Legacy Debt repayment (linkedExpenseId present -> excluded from debtRepaymentOutflow)
+  // Income adds 250 Debt Collection; Expenses adds 100 Legacy Debt repayment; Item Debt adds 0 Income/Expense/Cash
   assert.equal(totals.totalIncome, 1550);
-  assert.equal(totals.totalExpenses, 450);
-  assert.equal(totals.cashExpenses, 250);
-  assert.equal(totals.debtRepaymentOutflow, 200);
-  assert.equal(totals.totalOutflow, 450); // 250 cash + 200 direct repayments
+  assert.equal(totals.totalExpenses, 570);
+  assert.equal(totals.cashExpenses, 370);
+  assert.equal(totals.debtRepaymentOutflow, 80); // Item debt excluded
+  assert.equal(totals.totalOutflow, 450); // 370 cash + 80 credit repayment
   assert.equal(totals.netCashFlow, 1100);
   assert.equal(totals.availableBalance, 1100);
 });
@@ -1786,7 +1873,7 @@ test('addDebt idempotencyKey deduplicates retries in local mode and mocked Supab
   assert.equal(repository.getIncomes().length, 1);
 });
 
-test('Recent Activity deduplicates Cash Borrowed and Credit Purchase while preserving Legacy & Receivable entries', async () => {
+test('Recent Activity deduplicates Cash Borrowed, Money Lent, Credit Purchase and excludes Item Debt', async () => {
   resetLocalWorkspace();
 
   const cashDebt = await repository.addDebt({
@@ -1797,11 +1884,18 @@ test('Recent Activity deduplicates Cash Borrowed and Credit Purchase while prese
     date: '2026-12-08'
   });
   await repository.addDebt({
+    personName: 'Rohan',
+    direction: 'receive',
+    debtType: 'money_lent',
+    originalAmount: 2000,
+    date: '2026-12-08'
+  });
+  await repository.addDebt({
     personName: 'Boutique',
     direction: 'pay',
-    debtType: 'credit_purchase',
+    debtType: 'item_debt',
     itemTitle: 'T-shirt',
-    expenseCategory: 'Shopping',
+    expenseCategory: 'Clothing',
     originalAmount: 200,
     date: '2026-12-08'
   });
@@ -1813,7 +1907,7 @@ test('Recent Activity deduplicates Cash Borrowed and Credit Purchase while prese
     date: '2026-12-08'
   });
   await repository.addDebt({
-    personName: 'Rohan',
+    personName: 'Client',
     direction: 'receive',
     originalAmount: 400,
     date: '2026-12-08'
@@ -1837,17 +1931,19 @@ test('Recent Activity deduplicates Cash Borrowed and Credit Purchase while prese
 
   // Expected items:
   // 1. Income from Cash Borrowed (income:...) - NO duplicate debt:... card
-  // 2. Expense from Credit Purchase (expense:...) - NO duplicate debt:... card
-  // 3. Debt creation card for Legacy payable (debt:...)
-  // 4. Debt creation card for Receivable (debt:...)
-  // 5. Direct repayment card for Cash Borrowed (debt_rep:...)
+  // 2. Expense from Money Lent (expense:...) - NO duplicate debt:... card
+  // 3. Linked 'Debt' Expense from Cash Borrowed repayment (expense:...)
+  // 4. Debt creation card for Legacy payable (debt:...)
+  // 5. Debt creation card for Receivable (debt:...)
+  // Item Debt is strictly inside Debt module (0 activity cards).
   assert.equal(activity.length, 5);
   assert.equal(activity.filter(item => item.id.startsWith('debt:')).length, 2);
-  assert.equal(activity.filter(item => item.id.startsWith('debt_rep:')).length, 1);
-  assert.equal(activity.filter(item => item.type === 'debt_pay').length, 2);
+  assert.equal(activity.filter(item => item.id.startsWith('debt_rep:')).length, 0);
+  assert.equal(activity.filter(item => item.type === 'debt_pay').length, 1);
   assert.equal(activity.filter(item => item.type === 'debt_receive').length, 1);
   assert.equal(activity.filter(item => item.type === 'income').length, 1);
-  assert.equal(activity.filter(item => item.type === 'expense').length, 1);
+  assert.equal(activity.filter(item => item.type === 'expense').length, 2);
+  assert.ok(activity.some(item => item.category.includes('Money Lent')));
 });
 
 test('PDF export, AI context builder, ReportsView, and DashboardView stay aligned on Debt accounting', async () => {
@@ -1875,6 +1971,15 @@ test('PDF export, AI context builder, ReportsView, and DashboardView stay aligne
     originalAmount: 200,
     date: '2026-12-08'
   });
+  const itemDebt = await repository.addDebt({
+    personName: 'Tailor',
+    direction: 'pay',
+    debtType: 'item_debt',
+    itemTitle: 'Shirt',
+    expenseCategory: 'Clothing',
+    originalAmount: 400,
+    date: '2026-12-08'
+  });
   await repository.recordDebtTransaction({
     debtId: cashDebt.id,
     amount: 100,
@@ -1886,6 +1991,12 @@ test('PDF export, AI context builder, ReportsView, and DashboardView stay aligne
     amount: 50,
     date: '2026-12-09',
     idempotencyKey: 'pdf-ai-credit-1'
+  });
+  await repository.recordDebtTransaction({
+    debtId: itemDebt.id,
+    amount: 150,
+    date: '2026-12-09',
+    idempotencyKey: 'pdf-ai-item-1'
   });
 
   // 1. PDF Export generates valid blob with Debt & Obligations summary & no crash
@@ -1907,6 +2018,7 @@ test('PDF export, AI context builder, ReportsView, and DashboardView stay aligne
   assert.ok(pdfBlob.size > 2000);
   const pdfText = new TextDecoder('latin1').decode(new Uint8Array(await pdfBlob.arrayBuffer()));
   assert.ok(pdfText.startsWith('%PDF'));
+  assert.match(pdfText, /Item Pay/);
 
   // 2. AI Context Builder exposes aligned totals & doubleCountGuard
   const aiContext = buildSelectiveXosContext({
@@ -1927,10 +2039,10 @@ test('PDF export, AI context builder, ReportsView, and DashboardView stay aligne
   });
   const overview = aiContext.groundedContext.overview as Record<string, any>;
   assert.equal(overview.allTimeTotalIncome, 1300);
-  assert.equal(overview.allTimeTotalExpenses, 200);
-  assert.equal(overview.allTimeCashExpenses, 0);
+  assert.equal(overview.allTimeTotalExpenses, 300); // 200 Shopping + 100 Cash Borrowed repayment Debt expense
+  assert.equal(overview.allTimeCashExpenses, 100);
   assert.equal(overview.allTimeCreditPurchaseExpenses, 200);
-  assert.equal(overview.allTimeDebtRepaymentOutflow, 150);
+  assert.equal(overview.allTimeDebtRepaymentOutflow, 50); // creditDebt only; itemDebt excluded
   assert.equal(overview.allTimeTotalOutflow, 150);
   assert.equal(overview.allTimeNetCashFlow, 1150);
   assert.equal(overview.targetMonthNetCashFlow, 1150);
@@ -1945,9 +2057,10 @@ test('PDF export, AI context builder, ReportsView, and DashboardView stay aligne
   assert.match(aiIncome.debtBorrowedOriginTotalFormatted, /300/);
 
   const aiDebt = aiContext.groundedContext.debt as Record<string, any>;
-  assert.match(aiDebt.doubleCountGuard, /origin records/i);
+  assert.match(aiDebt.doubleCountGuard, /item_debt rows stay exclusively inside Debt/i);
   assert.match(OVELIS_AI_SYSTEM_SPECIFICATION, /Cash Borrowed/i);
-  assert.match(OVELIS_AI_SYSTEM_SPECIFICATION, /Credit Purchase/i);
+  assert.match(OVELIS_AI_SYSTEM_SPECIFICATION, /Money Lent/i);
+  assert.match(OVELIS_AI_SYSTEM_SPECIFICATION, /Item Debt/i);
 
   // 3. ReportsView & DashboardView structural invariants
   const reportsSrc = fs.readFileSync(
@@ -1992,3 +2105,374 @@ test('Local repository updateDebt preserves customized Cash Borrowed income titl
   linkedInc = repository.getIncomes().find(i => i.id === cashDebt.originIncomeId);
   assert.equal(linkedInc?.title, 'Debt Borrowed: Uncle Raj');
 });
+
+test('Case B (Money Lent / receive): creates Debt Expense on lend, Debt Collection Income on collect, and never double-counts', async () => {
+  resetLocalWorkspace();
+
+  await repository.addIncome({
+    title: 'Salary',
+    amount: 5000,
+    source: 'Salary',
+    date: '2026-12-01'
+  });
+
+  const lentDebt = await repository.addDebt({
+    personName: 'Rohan',
+    direction: 'receive',
+    debtType: 'money_lent',
+    originalAmount: 2000,
+    date: '2026-12-08',
+    paymentMethod: 'Bank Transfer',
+    notes: 'Short loan'
+  });
+
+  assert.equal(lentDebt.debtType, 'money_lent');
+  assert.ok(lentDebt.originExpenseId);
+  assert.equal(repository.getExpenses().length, 1);
+  assert.equal(repository.getExpenses()[0].category, 'Debt');
+  assert.equal(repository.getExpenses()[0].amount, 2000);
+  assert.equal(repository.getExpenses()[0].debtOriginId, lentDebt.id);
+  assert.equal(repository.getIncomes().length, 1); // Only initial Salary
+
+  let totals = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    [],
+    [],
+    { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
+  );
+  assert.equal(totals.totalIncome, 5000);
+  assert.equal(totals.totalExpenses, 2000);
+  assert.equal(totals.cashExpenses, 2000);
+  assert.equal(totals.creditPurchaseExpenses, 0);
+  assert.equal(totals.availableBalance, 3000);
+
+  // Guard: cannot change category away from Debt on Money Lent origin expense
+  await assert.rejects(
+    () => repository.updateExpense(lentDebt.originExpenseId!, { category: 'Shopping' }),
+    /must remain Debt/i
+  );
+
+  // Collect ₹500 partial -> Debt remaining ₹1,500, Income +₹500 (Debt Collection), Available Balance ₹3,500
+  const col1 = await repository.recordDebtTransaction({
+    debtId: lentDebt.id,
+    amount: 500,
+    date: '2026-12-09',
+    paymentMethod: 'Digital Wallet',
+    idempotencyKey: 'lent-col-1'
+  });
+  assert.equal(col1.debt.status, 'Partially Paid');
+  assert.ok(col1.income);
+  assert.equal(col1.income.source, 'Debt Collection');
+  assert.equal(col1.income.amount, 500);
+  assert.equal(col1.expense, undefined);
+
+  totals = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    [],
+    [],
+    { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
+  );
+  assert.equal(totals.totalIncome, 5500);
+  assert.equal(totals.totalExpenses, 2000);
+  assert.equal(totals.availableBalance, 3500);
+
+  const summary = calculateDebtSummary(repository.getDebts(), repository.getDebtRepayments());
+  assert.equal(summary.totalToReceive, 2000);
+  assert.equal(summary.totalCollected, 500);
+  assert.equal(summary.outstandingReceivables, 1500);
+
+  // Delete collection income -> restores receivable to 2000 Pending
+  await repository.deleteIncome(col1.income.id);
+  const afterDelCol = calculateDebtSummary(repository.getDebts(), repository.getDebtRepayments());
+  assert.equal(afterDelCol.outstandingReceivables, 2000);
+
+  // Delete Money Lent debt -> deletes origin Expense too
+  await repository.deleteDebt(lentDebt.id);
+  assert.equal(repository.getDebts().length, 0);
+  assert.equal(repository.getExpenses().length, 0);
+});
+
+test('Case C (Item Debt / pay & receive): validates required title/category and stays strictly in Debt module with 0 Income/Expense', async () => {
+  resetLocalWorkspace();
+
+  await repository.addIncome({
+    title: 'Salary',
+    amount: 3000,
+    source: 'Salary',
+    date: '2026-12-01'
+  });
+
+  // Scenario 5: missing item title & invalid category ('Money' / 'Debt') fail cleanly
+  await assert.rejects(
+    () =>
+      repository.addDebt({
+        personName: 'Tailor',
+        direction: 'pay',
+        debtType: 'item_debt',
+        itemTitle: '   ',
+        expenseCategory: 'Clothing',
+        originalAmount: 1500,
+        date: '2026-12-08'
+      }),
+    /Item name is required/i
+  );
+
+  for (const invalidCat of ['Money', 'Debt', '']) {
+    await assert.rejects(
+      () =>
+        repository.addDebt({
+          personName: 'Tailor',
+          direction: 'pay',
+          debtType: 'item_debt',
+          itemTitle: 'T-shirt',
+          expenseCategory: invalidCat,
+          originalAmount: 1500,
+          date: '2026-12-08'
+        }),
+      /valid item category/i
+    );
+  }
+
+  // Scenario 6: valid Item Debt creation (Clothing / T-shirt, ₹1,500) -> 1 Debt ONLY, 0 Expense, 0 Income, Available Money unchanged (3000)
+  const itemDebt = await repository.addDebt({
+    personName: 'Tailor',
+    direction: 'pay',
+    debtType: 'item_debt',
+    itemTitle: 'T-shirt',
+    expenseCategory: 'Clothing',
+    originalAmount: 1500,
+    date: '2026-12-08'
+  });
+  assert.equal(itemDebt.debtType, 'item_debt');
+  assert.equal(itemDebt.itemTitle, 'T-shirt');
+  assert.equal(itemDebt.expenseCategory, 'Clothing');
+  assert.equal(itemDebt.originExpenseId, undefined);
+  assert.equal(itemDebt.originIncomeId, undefined);
+  assert.equal(repository.getExpenses().length, 0);
+  assert.equal(repository.getIncomes().length, 1); // Initial Salary only
+
+  // Unpaid Item Debt allows direction toggle before any repayment
+  const flipped = await repository.updateDebt(itemDebt.id, { direction: 'receive' });
+  assert.equal(flipped.direction, 'receive');
+  await repository.updateDebt(itemDebt.id, { direction: 'pay' });
+
+  // Scenario 7: partial ₹500 -> Partially Paid, then ₹1,000 -> Paid; 0 Expense, 0 Income, Available Money unchanged
+  const rep1 = await repository.recordDebtTransaction({
+    debtId: itemDebt.id,
+    amount: 500,
+    date: '2026-12-09',
+    idempotencyKey: 'item-rep-1'
+  });
+  assert.equal(rep1.debt.status, 'Partially Paid');
+  assert.equal(rep1.expense, undefined);
+  assert.equal(rep1.income, undefined);
+  assert.equal(repository.getExpenses().length, 0);
+  assert.equal(repository.getIncomes().length, 1);
+
+  // Direction lock once repayments exist
+  await assert.rejects(
+    () => repository.updateDebt(itemDebt.id, { direction: 'receive' }),
+    /cannot change direction/i
+  );
+
+  const rep2 = await repository.recordDebtTransaction({
+    debtId: itemDebt.id,
+    amount: 1000,
+    date: '2026-12-10',
+    idempotencyKey: 'item-rep-2'
+  });
+  assert.equal(rep2.debt.status, 'Paid');
+  assert.equal(repository.getExpenses().length, 0);
+  assert.equal(repository.getIncomes().length, 1);
+
+  const totals = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    [],
+    [],
+    { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
+  );
+  assert.equal(totals.totalIncome, 3000);
+  assert.equal(totals.totalExpenses, 0);
+  assert.equal(totals.debtRepaymentOutflow, 0);
+  assert.equal(totals.availableBalance, 3000);
+
+  // Delete repayment reverts to Partially Paid without touching Expense/Income
+  await repository.deleteDebtRepayment(rep2.repayment.id);
+  const resolved = resolveDebtsWithRepayments(repository.getDebts(), repository.getDebtRepayments());
+  assert.equal(resolved[0].status, 'Partially Paid');
+  assert.equal(resolved[0].remainingBalance, 1000);
+});
+
+test('Scenario 15 regression: dashboard and delete fallback gracefully when backend DB lacks debt_origin_id (42703)', async () => {
+  apiOptimization.invalidateCache();
+  let expSelectWithOriginAttempts = 0;
+  let incSelectWithOriginAttempts = 0;
+  const legacyExpenseRows = [
+    {
+      id: 'e-legacy-1',
+      user_id: USER_A,
+      title: 'Groceries',
+      amount: 180,
+      category: 'Food & Dining',
+      expense_date: '2026-12-08',
+      expense_time: '10:00:00',
+      payment_method: 'Cash',
+      notes: 'Legacy schema row',
+      is_recurring: false,
+      recurrence_frequency: 'None',
+      recurrence_end_date: null,
+      source_note_id: null,
+      debt_repayment_id: null,
+      created_at: '2026-12-08T10:00:00.000Z'
+    }
+  ];
+  const legacyIncomeRows = [
+    {
+      id: 'i-legacy-1',
+      user_id: USER_A,
+      title: 'Salary',
+      amount: 5000,
+      source: 'Salary',
+      income_date: '2026-12-01',
+      income_time: '09:00:00',
+      notes: '',
+      salary_payout_id: null,
+      debt_repayment_id: null,
+      created_at: '2026-12-01T09:00:00.000Z'
+    }
+  ];
+
+  const mockSupabase = {
+    auth: {
+      getSession: async () => ({
+        data: {
+          session: {
+            user: {
+              id: USER_A,
+              email: `${USER_A}@test.local`,
+              created_at: '2026-01-01T00:00:00.000Z'
+            }
+          }
+        },
+        error: null
+      })
+    },
+    from: (table: string) => {
+      let selectedCols = '*';
+      let isDelete = false;
+      let eqId: string | null = null;
+      const run = async () => {
+        if (table === 'expenses') {
+          if (selectedCols.includes('debt_origin_id')) {
+            expSelectWithOriginAttempts += 1;
+            return {
+              data: null,
+              error: { code: '42703', message: 'column expenses.debt_origin_id does not exist' }
+            };
+          }
+          const rows = eqId ? legacyExpenseRows.filter(r => r.id === eqId) : legacyExpenseRows;
+          if (isDelete) {
+            return { data: rows.map(r => ({ id: r.id, debt_repayment_id: r.debt_repayment_id })), error: null };
+          }
+          return { data: rows, error: null };
+        }
+        if (table === 'incomes') {
+          if (selectedCols.includes('debt_origin_id')) {
+            incSelectWithOriginAttempts += 1;
+            return {
+              data: null,
+              error: { code: '42703', message: 'column incomes.debt_origin_id does not exist' }
+            };
+          }
+          const rows = eqId ? legacyIncomeRows.filter(r => r.id === eqId) : legacyIncomeRows;
+          if (isDelete) {
+            return { data: rows.map(r => ({ id: r.id, debt_repayment_id: r.debt_repayment_id })), error: null };
+          }
+          return { data: rows, error: null };
+        }
+        return { data: [], error: null };
+      };
+      const q: any = {
+        select(cols: string) {
+          selectedCols = cols || '*';
+          return q;
+        },
+        delete() {
+          isDelete = true;
+          return q;
+        },
+        eq(col: string, val: any) {
+          if (col === 'id') eqId = val;
+          return q;
+        },
+        gte: () => q,
+        lte: () => q,
+        order: () => q,
+        limit: () => q,
+        abortSignal: () => q,
+        maybeSingle: async () => {
+          const r = await run();
+          return { data: Array.isArray(r.data) ? (r.data[0] || null) : r.data, error: r.error };
+        },
+        then: (res: any, rej: any) => run().then(res, rej)
+      };
+      return q;
+    }
+  };
+
+  configureRepositoryBackendForTests(mockSupabase as unknown as SupabaseClient, true);
+  repository.setActiveUserId(USER_A);
+
+  const periodRes = await repository.fetchDashboardPeriodData(
+    { preset: 'this_month' },
+    { forceRefresh: true, now: new Date('2026-12-10T10:00:00Z'), utcOffsetMinutes: 330 }
+  );
+  assert.equal(periodRes.stale, false);
+  assert.ok(periodRes.data);
+  assert.equal(periodRes.data.expenses.length, 1);
+  assert.equal(periodRes.data.expenses[0].id, 'e-legacy-1');
+  assert.equal(periodRes.data.incomes.length, 1);
+  assert.equal(periodRes.data.incomes[0].id, 'i-legacy-1');
+  assert.equal(expSelectWithOriginAttempts, 1);
+  assert.equal(incSelectWithOriginAttempts, 1);
+
+  // Also ensure deleteExpense / deleteIncome succeed even when debt_origin_id is missing in DB
+  repository.saveExpenses([
+    {
+      id: 'e-legacy-1',
+      title: 'Groceries',
+      amount: 180,
+      category: 'Food & Dining',
+      date: '2026-12-08',
+      paymentMethod: 'Cash',
+      notes: '',
+      isRecurring: false,
+      recurringFrequency: 'None',
+      createdAt: '2026-12-08T10:00:00.000Z'
+    }
+  ]);
+  await repository.deleteExpense('e-legacy-1');
+  assert.equal(repository.getExpenses().length, 0);
+  assert.equal(expSelectWithOriginAttempts, 2); // 1 from period fetch + 1 from delete().select() fallback
+
+  repository.saveIncomes([
+    {
+      id: 'i-legacy-1',
+      title: 'Salary',
+      amount: 5000,
+      source: 'Salary',
+      date: '2026-12-01',
+      notes: '',
+      createdAt: '2026-12-01T09:00:00.000Z'
+    }
+  ]);
+  await repository.deleteIncome('i-legacy-1');
+  assert.equal(repository.getIncomes().length, 0);
+  assert.equal(incSelectWithOriginAttempts, 2);
+
+  resetLocalWorkspace();
+});
+

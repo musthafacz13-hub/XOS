@@ -386,6 +386,7 @@ test('Disposable PostgreSQL verification: 20261208 migration, accounting invaria
     assert.equal(Number(afterCreateCounts.rows[0].debt_cnt), 4);
 
     // 7. Partial repayment + idempotent replay + overpayment denial + full repayment
+    // Cash Borrowed creates 1 linked 'Debt' Expense per repayment without creating Income.
     const repay1 = await asUser(db, USER_A, async () => {
       const r = await db.query<{ res: any }>(
         `SELECT public.xos_record_debt_transaction($1, 120, '2026-12-09', 'Cash', 'First part', '10:00:00', 'rep-cash-1') AS res`,
@@ -394,7 +395,10 @@ test('Disposable PostgreSQL verification: 20261208 migration, accounting invaria
       return r.rows[0].res;
     });
     assert.equal(repay1.debt.status, 'Partially Paid');
-    assert.equal(repay1.expense, null); // No duplicate Expense for Cash Borrowed!
+    assert.ok(repay1.expense);
+    assert.equal(repay1.expense.category, 'Debt');
+    assert.equal(Number(repay1.expense.amount), 120);
+    assert.equal(repay1.expense.debt_repayment_id, repay1.repayment.id);
     assert.equal(repay1.income, null);
 
     // Replay same repayment key
@@ -407,6 +411,7 @@ test('Disposable PostgreSQL verification: 20261208 migration, accounting invaria
     });
     assert.equal(repay1Replay.idempotent_replay, true);
     assert.equal(repay1Replay.repayment.id, repay1.repayment.id);
+    assert.equal(repay1Replay.expense.id, repay1.expense.id);
 
     // Concurrent/overpayment check: trying to pay 200 when remaining is 180 fails cleanly
     await assert.rejects(
@@ -478,7 +483,7 @@ test('Disposable PostgreSQL verification: 20261208 migration, accounting invaria
     );
     assert.equal(incomeNoteAfterArchive.rows[0].notes, 'Train fare');
 
-    // Delete single repayment via RPC (xos_delete_debt_transaction) -> reverts status
+    // Delete single repayment via RPC (xos_delete_debt_transaction) -> reverts status & deletes linked 'Debt' expense
     const delRepay = await asUser(db, USER_A, async () => {
       const r = await db.query<{ res: any }>(
         `SELECT public.xos_delete_debt_transaction($1) AS res`,
@@ -487,6 +492,152 @@ test('Disposable PostgreSQL verification: 20261208 migration, accounting invaria
       return r.rows[0].res;
     });
     assert.equal(delRepay.debt.status, 'Partially Paid');
+    assert.equal(delRepay.deleted_expense_id, repay2.expense.id);
+    const delRepayExpLeft = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.expenses WHERE id = $1`,
+      [repay2.expense.id]
+    );
+    assert.equal(Number(delRepayExpLeft.rows[0].cnt), 0);
+
+    // 7b. Case B (Money Lent / receive) and Case C (Item Debt / pay & receive) in PostgreSQL
+    const lentCreate = await asUser(db, USER_A, async () => {
+      const r = await db.query<{ res: any }>(
+        `SELECT public.xos_create_debt_with_accounting(
+          'Rohan', 'receive', 'money_lent', 2000, '2026-12-09', NULL, 'Short-term cash', NULL, NULL, 'Bank Transfer', '13:00:00', 'idem-lent-pg-1'
+        ) AS res`
+      );
+      return r.rows[0].res;
+    });
+    assert.equal(lentCreate.debt.debt_type, 'money_lent');
+    assert.ok(lentCreate.expense);
+    assert.equal(lentCreate.expense.category, 'Debt');
+    assert.equal(Number(lentCreate.expense.amount), 2000);
+    assert.equal(lentCreate.income, null);
+
+    const lentCollect = await asUser(db, USER_A, async () => {
+      const r = await db.query<{ res: any }>(
+        `SELECT public.xos_record_debt_transaction($1, 500, '2026-12-10', 'UPI', 'Part returned', '13:15:00', 'rep-lent-pg-1') AS res`,
+        [lentCreate.debt.id]
+      );
+      return r.rows[0].res;
+    });
+    assert.equal(lentCollect.debt.status, 'Partially Paid');
+    assert.ok(lentCollect.income);
+    assert.equal(lentCollect.income.source, 'Debt Collection');
+    assert.equal(lentCollect.expense, null);
+
+    // Reject changing category of Money Lent origin expense away from Debt
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(`UPDATE public.expenses SET category = 'Shopping' WHERE id = $1`, [lentCreate.expense.id])
+        ),
+      /Money Lent expense category must remain Debt/i
+    );
+
+    // Clean up Money Lent debt via RPC -> deletes repayments, Debt Collection income, and Debt origin expense
+    await asUser(db, USER_A, async () => {
+      await db.query(`SELECT public.xos_delete_debt($1)`, [lentCreate.debt.id]);
+    });
+    const lentCleanupLeft = await db.query<{ e_cnt: string; i_cnt: string; d_cnt: string }>(
+      `SELECT
+         (SELECT COUNT(*) FROM public.expenses WHERE id = $1) AS e_cnt,
+         (SELECT COUNT(*) FROM public.incomes WHERE id = $2) AS i_cnt,
+         (SELECT COUNT(*) FROM public.debts WHERE id = $3) AS d_cnt`,
+      [lentCreate.expense.id, lentCollect.income.id, lentCreate.debt.id]
+    );
+    assert.equal(Number(lentCleanupLeft.rows[0].e_cnt), 0);
+    assert.equal(Number(lentCleanupLeft.rows[0].i_cnt), 0);
+    assert.equal(Number(lentCleanupLeft.rows[0].d_cnt), 0);
+
+    // Case C: Item / Purchase Debt rejects missing item title and Money/Debt categories
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `SELECT public.xos_create_debt_with_accounting(
+              'Tailor', 'pay', 'item_debt', 1500, '2026-12-09', NULL, '', '', 'Clothing', 'Cash', '14:00:00', 'idem-item-bad-1'
+            )`
+          )
+        ),
+      /Item name is required/i
+    );
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `SELECT public.xos_create_debt_with_accounting(
+              'Tailor', 'pay', 'item_debt', 1500, '2026-12-09', NULL, '', 'T-shirt', 'Money', 'Cash', '14:00:00', 'idem-item-bad-2'
+            )`
+          )
+        ),
+      /valid item category/i
+    );
+
+    const expBeforeItem = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.expenses WHERE user_id = $1`,
+      [USER_A]
+    );
+    const incBeforeItem = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.incomes WHERE user_id = $1`,
+      [USER_A]
+    );
+
+    const itemPay = await asUser(db, USER_A, async () => {
+      const r = await db.query<{ res: any }>(
+        `SELECT public.xos_create_debt_with_accounting(
+          'Tailor', 'pay', 'item_debt', 1500, '2026-12-09', NULL, 'Unpaid shirt', 'T-shirt', 'Clothing', 'Cash', '14:05:00', 'idem-item-pg-1'
+        ) AS res`
+      );
+      return r.rows[0].res;
+    });
+    assert.equal(itemPay.debt.debt_type, 'item_debt');
+    assert.equal(itemPay.expense, null);
+    assert.equal(itemPay.income, null);
+
+    // Unpaid item_debt can flip direction cleanly
+    await asUser(db, USER_A, async () => {
+      await db.query(`UPDATE public.debts SET direction = 'receive' WHERE id = $1 AND user_id = $2`, [itemPay.debt.id, USER_A]);
+      await db.query(`UPDATE public.debts SET direction = 'pay' WHERE id = $1 AND user_id = $2`, [itemPay.debt.id, USER_A]);
+    });
+
+    const itemRep1 = await asUser(db, USER_A, async () => {
+      const r = await db.query<{ res: any }>(
+        `SELECT public.xos_record_debt_transaction($1, 500, '2026-12-10', 'Cash', 'First 500', '14:15:00', 'rep-item-pg-1') AS res`,
+        [itemPay.debt.id]
+      );
+      return r.rows[0].res;
+    });
+    assert.equal(itemRep1.debt.status, 'Partially Paid');
+    assert.equal(itemRep1.expense, null);
+    assert.equal(itemRep1.income, null);
+
+    const itemRep2 = await asUser(db, USER_A, async () => {
+      const r = await db.query<{ res: any }>(
+        `SELECT public.xos_record_debt_transaction($1, 1000, '2026-12-11', 'UPI', 'Final 1000', '14:30:00', 'rep-item-pg-2') AS res`,
+        [itemPay.debt.id]
+      );
+      return r.rows[0].res;
+    });
+    assert.equal(itemRep2.debt.status, 'Paid');
+    assert.equal(itemRep2.expense, null);
+    assert.equal(itemRep2.income, null);
+
+    const expAfterItem = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.expenses WHERE user_id = $1`,
+      [USER_A]
+    );
+    const incAfterItem = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.incomes WHERE user_id = $1`,
+      [USER_A]
+    );
+    assert.equal(Number(expAfterItem.rows[0].cnt), Number(expBeforeItem.rows[0].cnt));
+    assert.equal(Number(incAfterItem.rows[0].cnt), Number(incBeforeItem.rows[0].cnt));
+
+    // Delete item debt via RPC
+    await asUser(db, USER_A, async () => {
+      await db.query(`SELECT public.xos_delete_debt($1)`, [itemPay.debt.id]);
+    });
 
     // Delete direct legacy repayment expense directly from public.expenses (must NOT fail on RI_ConstraintTrigger!)
     await asUser(db, USER_A, async () => {

@@ -2,7 +2,13 @@ import type { ExpenseCategory, PaymentMethod } from './index';
 
 export type DebtDirection = 'receive' | 'pay';
 
-export type DebtType = 'cash_borrowed' | 'credit_purchase' | 'receivable' | 'legacy';
+export type DebtType =
+  | 'cash_borrowed'
+  | 'money_lent'
+  | 'item_debt'
+  | 'credit_purchase'
+  | 'receivable'
+  | 'legacy';
 
 export type DebtStatus = 'Pending' | 'Partially Paid' | 'Paid';
 

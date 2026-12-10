@@ -150,7 +150,13 @@ export const ReportsView: React.FC = () => {
     });
 
     filteredExpenses.forEach(e => {
-      if (e.debtOriginId || creditOriginExpenseIds.has(e.id)) return;
+      const originDebt = e.debtOriginId ? debtById.get(e.debtOriginId) : undefined;
+      const isCreditPurchaseOrigin =
+        creditOriginExpenseIds.has(e.id) ||
+        (originDebt
+          ? resolveDebtType(originDebt) === 'credit_purchase'
+          : Boolean(e.debtOriginId && e.category !== 'Debt'));
+      if (isCreditPurchaseOrigin) return;
       if (!dateMap[e.date]) dateMap[e.date] = { date: e.date, income: 0, expense: 0 };
       dateMap[e.date].expense += e.amount;
     });
@@ -158,7 +164,7 @@ export const ReportsView: React.FC = () => {
     filteredDebtRepayments.forEach(rep => {
       if (!rep || rep.linkedExpenseId || rep.linkedIncomeId) return;
       const parent = debtById.get(rep.debtId);
-      if (parent && parent.direction !== 'pay') return;
+      if (!parent || parent.direction !== 'pay' || resolveDebtType(parent) === 'item_debt') return;
       if (!dateMap[rep.date]) dateMap[rep.date] = { date: rep.date, income: 0, expense: 0 };
       dateMap[rep.date].expense += rep.amount;
     });
@@ -528,18 +534,24 @@ export const ReportsView: React.FC = () => {
                           <tr key={item.debt.id} className="text-[#1d1d1f]">
                             <td className="py-2.5 px-3 font-medium">
                               <div>{item.debt.personName}</div>
-                              {dType === 'credit_purchase' && item.debt.itemTitle && (
+                              {(dType === 'item_debt' || dType === 'credit_purchase') && item.debt.itemTitle && (
                                 <div className="text-[11px] font-normal text-[#6e6e73]">{item.debt.itemTitle}</div>
                               )}
                             </td>
                             <td className="py-2.5 px-3 text-[#6e6e73]">
-                              {dType === 'receivable'
-                                ? 'Money to Receive'
-                                : dType === 'cash_borrowed'
-                                  ? 'Cash Borrowed'
-                                  : dType === 'credit_purchase'
-                                    ? 'Credit Purchase'
-                                    : 'Money to Pay'}
+                              {dType === 'money_lent'
+                                ? 'Money Lent'
+                                : dType === 'receivable'
+                                  ? 'Money to Receive'
+                                  : dType === 'cash_borrowed'
+                                    ? 'Cash Borrowed'
+                                    : dType === 'item_debt'
+                                      ? item.debt.expenseCategory
+                                        ? `Item · ${item.debt.expenseCategory}`
+                                        : 'Item Purchase'
+                                      : dType === 'credit_purchase'
+                                        ? 'Credit Purchase'
+                                        : 'Money to Pay'}
                             </td>
                           <td className="py-2.5 px-3 text-[#6e6e73] whitespace-nowrap">
                             {formatHumanDate(item.debt.date)}

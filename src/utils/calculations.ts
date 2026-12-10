@@ -345,7 +345,10 @@ export function calculateEstimatedSalary(
 }
 
 export function resolveDebtType(debt: Pick<DebtRecord, 'direction' | 'debtType'>): DebtType {
-  if (debt.direction === 'receive') return 'receivable';
+  if (debt.debtType === 'item_debt') return 'item_debt';
+  if (debt.direction === 'receive') {
+    return debt.debtType === 'money_lent' ? 'money_lent' : 'receivable';
+  }
   if (
     debt.debtType === 'cash_borrowed' ||
     debt.debtType === 'credit_purchase' ||
@@ -372,31 +375,45 @@ export function calculateFinancialTotals(
   const totalExpenses = expenses.reduce((sum, item) => sum + (item.amount || 0), 0);
 
   const debtById = new Map<string, DebtRecord>();
+  const creditPurchaseDebtIds = new Set<string>();
   const originCreditExpenseIds = new Set<string>();
   for (const d of options?.debts || []) {
     if (!d || !d.id) continue;
     debtById.set(d.id, d);
-    if (resolveDebtType(d) === 'credit_purchase' && d.originExpenseId) {
-      originCreditExpenseIds.add(d.originExpenseId);
+    if (resolveDebtType(d) === 'credit_purchase') {
+      creditPurchaseDebtIds.add(d.id);
+      if (d.originExpenseId) {
+        originCreditExpenseIds.add(d.originExpenseId);
+      }
     }
   }
 
-  // Credit-purchase expenses count toward Expense Summary immediately,
-  // while cash outflow occurs only when the corresponding Debt is repaid.
+  // Legacy credit_purchase origin expenses count toward Expense Summary immediately,
+  // while cash outflow occurs when repaid. Money Lent (money_lent) origin expenses
+  // in category 'Debt' ARE immediate cash outflows reducing Available Money.
   const creditPurchaseExpenses = expenses
-    .filter(e => Boolean(e.debtOriginId) || originCreditExpenseIds.has(e.id))
+    .filter(e => {
+      if (originCreditExpenseIds.has(e.id)) return true;
+      if (!e.debtOriginId) return false;
+      if (creditPurchaseDebtIds.has(e.debtOriginId)) return true;
+      if (!debtById.has(e.debtOriginId)) {
+        return e.category !== 'Debt';
+      }
+      return false;
+    })
     .reduce((sum, e) => sum + (e.amount || 0), 0);
   const cashExpenses = Math.max(0, totalExpenses - creditPurchaseExpenses);
 
-  // Repayments for cash_borrowed & credit_purchase reduce Available Money and count as
-  // cash outflow without creating duplicate 'Debt' Expense rows. Repayments with linkedExpenseId
-  // belong to legacy payables and are already included in cashExpenses.
+  // cash_borrowed & legacy repayments create linked 'Debt' Expenses (already in cashExpenses).
+  // item_debt repayments stay strictly inside the Debt module without affecting Income/Expense/Cash.
+  // Only unlinked pay-direction repayments on non-item_debt records (e.g. legacy credit_purchase) count here.
   const debtRepaymentOutflow = (options?.debtRepayments || [])
     .filter(rep => {
       if (!rep || rep.linkedExpenseId || rep.linkedIncomeId) return false;
       const parentDebt = debtById.get(rep.debtId);
-      if (parentDebt && parentDebt.direction !== 'pay') return false;
-      return true;
+      if (!parentDebt) return false;
+      if (parentDebt.direction !== 'pay') return false;
+      return resolveDebtType(parentDebt) !== 'item_debt';
     })
     .reduce((sum, rep) => sum + (rep.amount || 0), 0);
 
@@ -884,19 +901,30 @@ export function buildDashboardRecentActivity(
   );
 
   const items: DashboardRecentActivityItem[] = [
-    ...params.expenses.map((e) => ({
-      id: `expense:${e.id}`,
-      title: e.title,
-      amount: -Math.abs(e.amount),
-      date: e.date,
-      createdAt: e.createdAt,
-      type: 'expense' as const,
-      category: e.debtOriginId
-        ? `${e.category} · Credit Purchase`
-        : e.debtRepaymentId
-          ? `${e.category} · Repayment`
-          : e.category
-    })),
+    ...params.expenses.map((e) => {
+      const originDebt = e.debtOriginId ? debtById.get(e.debtOriginId) : undefined;
+      const originLabel =
+        originDebt && resolveDebtType(originDebt) === 'money_lent'
+          ? 'Money Lent'
+          : originDebt && resolveDebtType(originDebt) === 'credit_purchase'
+            ? 'Credit Purchase'
+            : e.category === 'Debt'
+              ? 'Money Lent'
+              : 'Credit Purchase';
+      return {
+        id: `expense:${e.id}`,
+        title: e.title,
+        amount: -Math.abs(e.amount),
+        date: e.date,
+        createdAt: e.createdAt,
+        type: 'expense' as const,
+        category: e.debtOriginId
+          ? `${e.category} · ${originLabel}`
+          : e.debtRepaymentId
+            ? `${e.category} · Repayment`
+            : e.category
+      };
+    }),
     ...params.incomes.map((i) => ({
       id: `income:${i.id}`,
       title: i.title,
@@ -932,6 +960,9 @@ export function buildDashboardRecentActivity(
       .filter((d) => {
         if (!d || d.isArchived) return false;
         const dType = resolveDebtType(d);
+        if (dType === 'item_debt') {
+          return false;
+        }
         if (
           dType === 'cash_borrowed' &&
           (presentIncomeDebtOriginIds.has(d.id) ||
@@ -940,7 +971,7 @@ export function buildDashboardRecentActivity(
           return false;
         }
         if (
-          dType === 'credit_purchase' &&
+          (dType === 'credit_purchase' || dType === 'money_lent') &&
           (presentExpenseDebtOriginIds.has(d.id) ||
             (d.originExpenseId ? presentExpenseIds.has(d.originExpenseId) : false))
         ) {
@@ -953,32 +984,41 @@ export function buildDashboardRecentActivity(
         return {
           id: `debt:${d.id}`,
           title:
-            d.direction === 'receive'
-              ? `To Receive: ${d.personName}`
-              : dType === 'cash_borrowed'
-                ? `Cash Borrowed: ${d.personName}`
-                : dType === 'credit_purchase'
-                  ? `Credit Purchase: ${d.itemTitle || d.personName}`
-                  : `To Pay: ${d.personName}`,
+            dType === 'money_lent'
+              ? `Money Lent: ${d.personName}`
+              : d.direction === 'receive'
+                ? `To Receive: ${d.personName}`
+                : dType === 'cash_borrowed'
+                  ? `Cash Borrowed: ${d.personName}`
+                  : dType === 'credit_purchase'
+                    ? `Credit Purchase: ${d.itemTitle || d.personName}`
+                    : `To Pay: ${d.personName}`,
           amount: d.direction === 'receive' ? Math.abs(d.originalAmount) : -Math.abs(d.originalAmount),
           date: d.date,
           createdAt: d.createdAt,
           type: (d.direction === 'receive' ? 'debt_receive' : 'debt_pay') as DashboardRecentActivityType,
           category:
-            d.direction === 'receive'
-              ? `Receivable · ${d.status}`
-              : dType === 'cash_borrowed'
-                ? `Cash Borrowed · ${d.status}`
-                : dType === 'credit_purchase'
-                  ? `Credit Purchase · ${d.status}`
-                  : `Payable · ${d.status}`
+            dType === 'money_lent'
+              ? `Money Lent · ${d.status}`
+              : d.direction === 'receive'
+                ? `Receivable · ${d.status}`
+                : dType === 'cash_borrowed'
+                  ? `Cash Borrowed · ${d.status}`
+                  : dType === 'credit_purchase'
+                    ? `Credit Purchase · ${d.status}`
+                    : `Payable · ${d.status}`
         };
       }),
     ...(params.debtRepayments || [])
       .filter((rep) => {
         if (!rep || rep.linkedExpenseId || rep.linkedIncomeId) return false;
         const parent = debtById.get(rep.debtId);
-        return Boolean(parent && !parent.isArchived && parent.direction === 'pay');
+        return Boolean(
+          parent &&
+            !parent.isArchived &&
+            parent.direction === 'pay' &&
+            resolveDebtType(parent) !== 'item_debt'
+        );
       })
       .map((rep) => {
         const parent = debtById.get(rep.debtId);

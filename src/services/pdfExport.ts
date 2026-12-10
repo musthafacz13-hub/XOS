@@ -730,15 +730,21 @@ export async function generateXOSReportPDF(
         ? activeResolvedDebts.map(item => {
             const dType = resolveDebtType(item.debt);
             const dirLabel =
-              dType === 'receivable'
-                ? 'Receive'
-                : dType === 'cash_borrowed'
-                  ? 'Borrowed'
-                  : dType === 'credit_purchase'
-                    ? 'Credit'
-                    : 'Pay';
+              dType === 'money_lent'
+                ? 'Lent'
+                : dType === 'receivable'
+                  ? 'Receive'
+                  : dType === 'cash_borrowed'
+                    ? 'Borrowed'
+                    : dType === 'item_debt'
+                      ? item.debt.direction === 'receive'
+                        ? 'Item Recv'
+                        : 'Item Pay'
+                      : dType === 'credit_purchase'
+                        ? 'Credit'
+                        : 'Pay';
             const labelName =
-              dType === 'credit_purchase' && item.debt.itemTitle
+              (dType === 'item_debt' || dType === 'credit_purchase') && item.debt.itemTitle
                 ? `${item.debt.personName} (${item.debt.itemTitle})`
                 : item.debt.personName;
             return [

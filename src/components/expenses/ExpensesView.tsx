@@ -3,6 +3,7 @@ import { CreditCard, Plus, Trash2, Edit3 } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Expense, ExpenseCategory, PaymentMethod, RecurrenceFrequency } from '../../types';
+import { resolveDebtType } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -208,6 +209,20 @@ export const ExpensesView: React.FC = () => {
     return Array.from(merged);
   }, [expenseCategoryOptions, data.expenses]);
 
+  const debtById = useMemo(
+    () => new Map(data.debts.map(d => [d.id, d])),
+    [data.debts]
+  );
+
+  const isMoneyLentOriginExpense = (exp: Expense | null | undefined): boolean => {
+    if (!exp?.debtOriginId) return false;
+    const originDebt = debtById.get(exp.debtOriginId);
+    if (originDebt) {
+      return resolveDebtType(originDebt) === 'money_lent';
+    }
+    return exp.category === 'Debt';
+  };
+
   const modalCategoryOptions = useMemo(() => {
     if (category && !expenseCategoryOptions.includes(category)) {
       return [category, ...expenseCategoryOptions];
@@ -357,7 +372,7 @@ export const ExpensesView: React.FC = () => {
                         {exp.category} · {exp.paymentMethod}
                         {exp.sourceNoteId ? ' · From Note' : ''}
                         {exp.debtRepaymentId ? ' · Debt Repayment' : ''}
-                        {exp.debtOriginId ? ' · Credit Purchase' : ''}
+                        {exp.debtOriginId ? (isMoneyLentOriginExpense(exp) ? ' · Money Lent' : ' · Credit Purchase') : ''}
                       </span>
                     </div>
                     <div className="text-right shrink-0">
@@ -423,7 +438,9 @@ export const ExpensesView: React.FC = () => {
                             <span className="ml-2 text-xs font-normal text-[#0071e3]">· Debt Repayment</span>
                           )}
                           {exp.debtOriginId && (
-                            <span className="ml-2 text-xs font-normal text-[#0071e3]">· Credit Purchase</span>
+                            <span className="ml-2 text-xs font-normal text-[#0071e3]">
+                              {isMoneyLentOriginExpense(exp) ? '· Money Lent' : '· Credit Purchase'}
+                            </span>
                           )}
                         </span>
                         {exp.notes && <span className="text-xs text-[#6e6e73] block mt-0.5">{exp.notes}</span>}
@@ -530,7 +547,9 @@ export const ExpensesView: React.FC = () => {
 
           {editingExpense?.debtOriginId && (
             <div className="p-3 text-xs bg-[#e8f2ff] border border-[#0071e3]/20 text-[#004c99] rounded-xl leading-relaxed">
-              This expense originated from a Credit Purchase Debt. Updating the amount, title, category, or date automatically updates the linked Debt.
+              {isMoneyLentOriginExpense(editingExpense)
+                ? 'This expense originated from a Money Lent Debt. Updating the amount or date automatically updates the linked Debt.'
+                : 'This expense originated from a Credit Purchase Debt. Updating the amount, title, category, or date automatically updates the linked Debt.'}
             </div>
           )}
 
@@ -574,8 +593,12 @@ export const ExpensesView: React.FC = () => {
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                disabled={Boolean(editingExpense?.debtRepaymentId)}
-                title={editingExpense?.debtRepaymentId ? 'Debt-linked expense category must remain Debt.' : undefined}
+                disabled={Boolean(editingExpense?.debtRepaymentId || isMoneyLentOriginExpense(editingExpense))}
+                title={
+                  editingExpense?.debtRepaymentId || isMoneyLentOriginExpense(editingExpense)
+                    ? 'Debt-linked expense category must remain Debt.'
+                    : undefined
+                }
                 className={`${SELECT_CLASS} disabled:opacity-60 disabled:cursor-not-allowed`}
               >
                 {modalCategoryOptions.map(c => (
@@ -680,7 +703,9 @@ export const ExpensesView: React.FC = () => {
             return 'Deleting this Debt-linked expense will also remove the linked repayment record and restore the Debt remaining balance. Continue?';
           }
           if (target?.debtOriginId) {
-            return 'Deleting this Credit Purchase expense will also remove the linked Debt record and any repayment history. Continue?';
+            return isMoneyLentOriginExpense(target)
+              ? 'Deleting this Money Lent expense will also remove the linked Debt record and any collection history. Continue?'
+              : 'Deleting this Credit Purchase expense will also remove the linked Debt record and any repayment history. Continue?';
           }
           return 'Are you sure you want to permanently delete this expense from your records?';
         })()}

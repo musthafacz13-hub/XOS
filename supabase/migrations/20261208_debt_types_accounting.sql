@@ -1,17 +1,21 @@
 -- ============================================================================
 -- Migration: 20261208_debt_types_accounting.sql
 -- Description:
---   Separates payable Debts into explicit accounting flows while keeping
---   receivables and legacy debt records completely intact and immutable:
---     1. cash_borrowed: Borrowed cash -> adds Income ('Debt Borrowed') + Debt
---        on creation; repayments reduce Debt balance & Available Money without
---        duplicating Income or creating an Expense.
---     2. credit_purchase: Item purchased on credit -> adds Expense under the
---        chosen non-'Debt' category + Debt on creation (without adding Income
---        or reducing Available Money until paid); repayments reduce Debt
---        balance & Available Money without duplicating the original Expense.
---     3. receivable & legacy: Preserves all pre-existing Debt records,
---        balances, and updated_at timestamps without retroactive mutation.
+--   Separates Debt into Money vs Item/Purchase flows while keeping existing
+--   legacy debt records completely intact and immutable:
+--     1. cash_borrowed (Money to Pay, category 'Money'): adds Income
+--        ('Debt Borrowed') + Debt on creation; repayments create a linked
+--        'Debt' Expense and reduce Debt balance + Available Money.
+--     2. money_lent (Money to Receive, category 'Money'): adds Expense
+--        ('Debt') + Debt on creation (reducing Available Money immediately);
+--        collections create a linked 'Debt Collection' Income and reduce Debt
+--        balance + increase Available Money.
+--     3. item_debt (Item / Purchase category): saves item_title + category
+--        exclusively inside the Debt module; neither creation nor repayments
+--        create Expense or Income rows.
+--     4. receivable & legacy (and historical credit_purchase if present):
+--        preserves all pre-existing Debt records, balances, and updated_at
+--        timestamps without retroactive mutation.
 -- ============================================================================
 
 -- ============================================================================
@@ -78,11 +82,15 @@ BEGIN
 
   IF pg_catalog.to_regclass('public.debt_repayments') IS NOT NULL THEN
     ALTER TABLE public.debt_repayments
+      ADD COLUMN IF NOT EXISTS linked_expense_id UUID NULL,
+      ADD COLUMN IF NOT EXISTS linked_income_id UUID NULL,
+      ADD COLUMN IF NOT EXISTS idempotency_key TEXT NULL,
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
   END IF;
 
   IF pg_catalog.to_regclass('public.expenses') IS NOT NULL THEN
     ALTER TABLE public.expenses
+      ADD COLUMN IF NOT EXISTS debt_repayment_id UUID NULL,
       ADD COLUMN IF NOT EXISTS debt_origin_id UUID NULL;
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_debt_origin_unique
@@ -96,6 +104,7 @@ BEGIN
 
   IF pg_catalog.to_regclass('public.incomes') IS NOT NULL THEN
     ALTER TABLE public.incomes
+      ADD COLUMN IF NOT EXISTS debt_repayment_id UUID NULL,
       ADD COLUMN IF NOT EXISTS debt_origin_id UUID NULL;
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_incomes_debt_origin_unique
@@ -161,23 +170,39 @@ BEGIN
     RAISE EXCEPTION 'Idempotency key is too long.';
   END IF;
 
+  NEW.debt_type := COALESCE(
+    NULLIF(btrim(COALESCE(NEW.debt_type, '')), ''),
+    CASE WHEN NEW.direction = 'receive' THEN 'receivable' ELSE 'legacy' END
+  );
+
+  IF NEW.debt_type NOT IN ('cash_borrowed', 'money_lent', 'item_debt', 'credit_purchase', 'receivable', 'legacy') THEN
+    RAISE EXCEPTION 'Invalid debt type.';
+  END IF;
+
   IF NEW.direction = 'receive' THEN
-    IF NEW.debt_type IN ('cash_borrowed', 'credit_purchase') THEN
-      RAISE EXCEPTION 'Cash Borrowed and Credit Purchase types only apply to Money to Pay debts.';
+    IF NEW.debt_type IN ('cash_borrowed', 'credit_purchase', 'legacy') THEN
+      RAISE EXCEPTION 'Cash Borrowed and legacy payable types only apply to Money to Pay debts.';
     END IF;
-    NEW.debt_type := 'receivable';
   ELSE
-    NEW.debt_type := COALESCE(NULLIF(btrim(COALESCE(NEW.debt_type, '')), ''), 'legacy');
-    IF NEW.debt_type NOT IN ('cash_borrowed', 'credit_purchase', 'legacy') THEN
-      RAISE EXCEPTION 'Invalid payable debt type.';
+    IF NEW.debt_type IN ('money_lent', 'receivable') THEN
+      RAISE EXCEPTION 'Money Lent and Receivable types only apply to Money to Receive debts.';
     END IF;
   END IF;
 
-  IF NEW.debt_type <> 'credit_purchase' THEN
+  IF NEW.debt_type = 'item_debt' THEN
+    IF NEW.item_title IS NULL THEN
+      RAISE EXCEPTION 'Item name is required for item purchase debts.';
+    END IF;
+    IF NEW.expense_category IS NULL OR lower(NEW.expense_category) IN ('debt', 'money') THEN
+      RAISE EXCEPTION 'Item debt category must be a valid item category instead of Money or Debt.';
+    END IF;
+  ELSIF NEW.debt_type = 'credit_purchase' THEN
+    IF lower(COALESCE(NEW.expense_category, '')) = 'debt' THEN
+      RAISE EXCEPTION 'Credit Purchase expense category cannot be Debt; choose the actual item expense category.';
+    END IF;
+  ELSE
     NEW.item_title := NULL;
     NEW.expense_category := NULL;
-  ELSIF lower(COALESCE(NEW.expense_category, '')) = 'debt' THEN
-    RAISE EXCEPTION 'Credit Purchase expense category cannot be Debt; choose the actual item expense category.';
   END IF;
 
   IF NEW.origin_income_id IS NOT NULL AND NEW.origin_expense_id IS NOT NULL THEN
@@ -186,14 +211,14 @@ BEGIN
   IF NEW.origin_income_id IS NOT NULL AND NEW.debt_type <> 'cash_borrowed' THEN
     RAISE EXCEPTION 'Origin income links are restricted to Cash Borrowed debts.';
   END IF;
-  IF NEW.origin_expense_id IS NOT NULL AND NEW.debt_type <> 'credit_purchase' THEN
-    RAISE EXCEPTION 'Origin expense links are restricted to Credit Purchase debts.';
+  IF NEW.origin_expense_id IS NOT NULL AND NEW.debt_type NOT IN ('money_lent', 'credit_purchase') THEN
+    RAISE EXCEPTION 'Origin expense links are restricted to Money Lent or Credit Purchase debts.';
   END IF;
 
   IF TG_OP = 'INSERT' THEN
     IF COALESCE(v_is_reset, '') <> 'true' AND COALESCE(v_is_sync, '') <> 'true' THEN
-      IF NEW.debt_type IN ('cash_borrowed', 'credit_purchase') THEN
-        RAISE EXCEPTION 'Cash Borrowed and Credit Purchase debts must be created through xos_create_debt_with_accounting.';
+      IF NEW.debt_type IN ('cash_borrowed', 'money_lent', 'item_debt', 'credit_purchase') THEN
+        RAISE EXCEPTION 'Structured debt entries must be created through xos_create_debt_with_accounting.';
       END IF;
       IF NEW.origin_income_id IS NOT NULL OR NEW.origin_expense_id IS NOT NULL THEN
         RAISE EXCEPTION 'Cannot manually attach debt origin ledger links.';
@@ -229,8 +254,8 @@ BEGIN
       RAISE EXCEPTION 'Cannot modify debt idempotency key.';
     END IF;
     IF NEW.direction IS DISTINCT FROM OLD.direction
-       AND OLD.debt_type IN ('cash_borrowed', 'credit_purchase') THEN
-      RAISE EXCEPTION 'Cannot change direction for Cash Borrowed or Credit Purchase debts.';
+       AND OLD.debt_type IN ('cash_borrowed', 'money_lent', 'credit_purchase') THEN
+      RAISE EXCEPTION 'Cannot change direction for linked Money or Credit Purchase debts.';
     END IF;
   END IF;
 
@@ -257,10 +282,13 @@ BEGIN
       WHERE e.id = NEW.origin_expense_id
         AND e.user_id = NEW.user_id
         AND e.debt_origin_id = NEW.id
-        AND lower(btrim(COALESCE(e.category, ''))) <> 'debt'
+        AND (
+          (NEW.debt_type = 'money_lent' AND btrim(COALESCE(e.category, '')) = 'Debt')
+          OR (NEW.debt_type = 'credit_purchase' AND lower(btrim(COALESCE(e.category, ''))) <> 'debt')
+        )
     ) INTO v_origin_ok;
     IF NOT v_origin_ok THEN
-      RAISE EXCEPTION 'Origin expense link must reference a matching Credit Purchase expense owned by the user.';
+      RAISE EXCEPTION 'Origin expense link must reference a matching debt expense owned by the user.';
     END IF;
   END IF;
 
@@ -324,7 +352,7 @@ BEGIN
         ELSE 'legacy'
       END
       WHERE debt_type IS NULL
-         OR debt_type NOT IN ('cash_borrowed', 'credit_purchase', 'receivable', 'legacy');
+         OR debt_type NOT IN ('cash_borrowed', 'money_lent', 'item_debt', 'credit_purchase', 'receivable', 'legacy');
 
       PERFORM pg_catalog.set_config('app.ovelis_debt_migration', COALESCE(v_prev_mig, ''), true);
     EXCEPTION WHEN OTHERS THEN
@@ -346,7 +374,7 @@ BEGIN
 
     ALTER TABLE public.debts
       ADD CONSTRAINT chk_debts_debt_type
-      CHECK (debt_type IN ('cash_borrowed', 'credit_purchase', 'receivable', 'legacy'));
+      CHECK (debt_type IN ('cash_borrowed', 'money_lent', 'item_debt', 'credit_purchase', 'receivable', 'legacy'));
 
     IF EXISTS (
       SELECT 1 FROM pg_constraint
@@ -361,7 +389,7 @@ BEGIN
       CHECK (
         NOT (origin_income_id IS NOT NULL AND origin_expense_id IS NOT NULL)
         AND (origin_income_id IS NULL OR debt_type = 'cash_borrowed')
-        AND (origin_expense_id IS NULL OR debt_type = 'credit_purchase')
+        AND (origin_expense_id IS NULL OR debt_type IN ('money_lent', 'credit_purchase'))
       );
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_debts_origin_income_unique
@@ -564,6 +592,47 @@ BEGIN
         v_inc_date_col
       )
       USING v_person_changed, v_prev_default_title, v_next_title, NEW.original_amount, NEW.debt_date, v_notes_changed, v_next_note, NEW.origin_income_id, NEW.user_id;
+
+      PERFORM pg_catalog.set_config('app.ovelis_debt_sync', COALESCE(v_prev_sync, ''), true);
+    EXCEPTION WHEN OTHERS THEN
+      PERFORM pg_catalog.set_config('app.ovelis_debt_sync', COALESCE(v_prev_sync, ''), true);
+      RAISE;
+    END;
+  ELSIF NEW.debt_type = 'money_lent'
+        AND NEW.origin_expense_id IS NOT NULL
+        AND pg_catalog.to_regclass('public.expenses') IS NOT NULL THEN
+    v_prev_sync := v_is_sync;
+    BEGIN
+      PERFORM pg_catalog.set_config('app.ovelis_debt_sync', 'true', true);
+
+      SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'expenses' AND column_name = 'expense_date'
+      ) THEN 'expense_date' ELSE 'date' END
+      INTO v_exp_date_col;
+
+      v_prev_default_title := 'Money Lent: ' || OLD.person_name;
+      v_next_title := 'Money Lent: ' || NEW.person_name;
+      v_next_note := CASE
+        WHEN btrim(COALESCE(NEW.notes, '')) <> '' THEN btrim(NEW.notes)
+        ELSE 'Money lent to ' || NEW.person_name
+      END;
+
+      EXECUTE format(
+        'UPDATE public.expenses
+         SET title = CASE
+               WHEN $1 OR NULLIF(btrim(title), '''') IS NULL OR btrim(title) = $2
+                 THEN $3
+               ELSE title
+             END,
+             amount = $4,
+             category = ''Debt'',
+             %I = $5,
+             notes = CASE WHEN $6 THEN $7 ELSE COALESCE(NULLIF(btrim(notes), ''''), $7) END
+         WHERE id = $8 AND user_id = $9',
+        v_exp_date_col
+      )
+      USING v_person_changed, v_prev_default_title, v_next_title, NEW.original_amount, NEW.debt_date, v_notes_changed, v_next_note, NEW.origin_expense_id, NEW.user_id;
 
       PERFORM pg_catalog.set_config('app.ovelis_debt_sync', COALESCE(v_prev_sync, ''), true);
     EXCEPTION WHEN OTHERS THEN
@@ -845,6 +914,7 @@ DECLARE
   v_is_reset TEXT;
   v_is_sync TEXT;
   v_paid NUMERIC(12, 2);
+  v_origin_debt_type TEXT;
 BEGIN
   v_is_reset := pg_catalog.current_setting('app.ovelis_reset_user_data', true);
   v_is_sync := pg_catalog.current_setting('app.ovelis_debt_sync', true);
@@ -913,6 +983,13 @@ BEGIN
       RAISE EXCEPTION 'Transaction amount must be a finite number greater than zero.';
     END IF;
 
+    -- Serialize with concurrent repayments on the parent debt before checking category/paid total
+    SELECT debt_type
+    INTO v_origin_debt_type
+    FROM public.debts
+    WHERE id = OLD.debt_origin_id AND user_id = NEW.user_id
+    FOR UPDATE;
+
     IF TG_TABLE_NAME = 'incomes' THEN
       IF btrim(COALESCE(to_jsonb(NEW)->>'source', '')) <> 'Debt Borrowed' THEN
         RAISE EXCEPTION 'Cash Borrowed income source must remain Debt Borrowed.';
@@ -921,16 +998,16 @@ BEGIN
       IF btrim(COALESCE(to_jsonb(NEW)->>'category', '')) = '' THEN
         RAISE EXCEPTION 'Expense category is required.';
       END IF;
-      IF lower(btrim(COALESCE(to_jsonb(NEW)->>'category', ''))) = 'debt' THEN
-        RAISE EXCEPTION 'Credit Purchase expense category cannot be Debt; choose the actual item expense category.';
+      IF v_origin_debt_type = 'money_lent' THEN
+        IF btrim(COALESCE(to_jsonb(NEW)->>'category', '')) <> 'Debt' THEN
+          RAISE EXCEPTION 'Money Lent expense category must remain Debt.';
+        END IF;
+      ELSE
+        IF lower(btrim(COALESCE(to_jsonb(NEW)->>'category', ''))) = 'debt' THEN
+          RAISE EXCEPTION 'Credit Purchase expense category cannot be Debt; choose the actual item expense category.';
+        END IF;
       END IF;
     END IF;
-
-    -- Serialize with concurrent repayments on the parent debt before checking paid total
-    PERFORM 1
-    FROM public.debts
-    WHERE id = OLD.debt_origin_id AND user_id = NEW.user_id
-    FOR UPDATE;
 
     SELECT COALESCE(ROUND(SUM(amount), 2), 0.00)
     INTO v_paid
@@ -960,6 +1037,7 @@ DECLARE
   v_rep_id UUID;
   v_rep_debt_id UUID;
   v_origin_debt_id UUID;
+  v_origin_debt_type TEXT;
   v_new_date DATE;
 BEGIN
   v_is_reset := pg_catalog.current_setting('app.ovelis_reset_user_data', true);
@@ -1014,7 +1092,9 @@ BEGIN
     END IF;
 
     IF v_origin_debt_id IS NOT NULL THEN
-      PERFORM 1 FROM public.debts
+      SELECT debt_type
+      INTO v_origin_debt_type
+      FROM public.debts
       WHERE id = v_origin_debt_id AND user_id = COALESCE(NEW.user_id, OLD.user_id)
       FOR UPDATE;
 
@@ -1052,15 +1132,25 @@ BEGIN
           CURRENT_DATE
         );
 
-        UPDATE public.debts
-        SET
-          original_amount = ROUND(NEW.amount, 2),
-          debt_date = v_new_date,
-          item_title = btrim(NEW.title),
-          expense_category = btrim(NEW.category),
-          notes = btrim(COALESCE(NEW.notes, '')),
-          updated_at = NOW()
-        WHERE id = v_origin_debt_id AND user_id = NEW.user_id;
+        IF v_origin_debt_type = 'money_lent' THEN
+          UPDATE public.debts
+          SET
+            original_amount = ROUND(NEW.amount, 2),
+            debt_date = v_new_date,
+            notes = btrim(COALESCE(NEW.notes, '')),
+            updated_at = NOW()
+          WHERE id = v_origin_debt_id AND user_id = NEW.user_id;
+        ELSE
+          UPDATE public.debts
+          SET
+            original_amount = ROUND(NEW.amount, 2),
+            debt_date = v_new_date,
+            item_title = btrim(NEW.title),
+            expense_category = btrim(NEW.category),
+            notes = btrim(COALESCE(NEW.notes, '')),
+            updated_at = NOW()
+          WHERE id = v_origin_debt_id AND user_id = NEW.user_id;
+        END IF;
       END IF;
     END IF;
 
@@ -1420,18 +1510,29 @@ BEGIN
   END IF;
 
   IF v_direction = 'receive' THEN
-    IF NULLIF(btrim(COALESCE(p_debt_type, '')), '') IN ('cash_borrowed', 'credit_purchase') THEN
-      RAISE EXCEPTION 'Cash Borrowed and Credit Purchase types only apply to Money to Pay debts.';
+    v_debt_type := COALESCE(NULLIF(btrim(COALESCE(p_debt_type, '')), ''), 'receivable');
+    IF v_debt_type NOT IN ('money_lent', 'item_debt', 'receivable') THEN
+      RAISE EXCEPTION 'Invalid receivable debt type.';
     END IF;
-    v_debt_type := 'receivable';
   ELSE
     v_debt_type := COALESCE(NULLIF(btrim(COALESCE(p_debt_type, '')), ''), 'legacy');
-    IF v_debt_type NOT IN ('cash_borrowed', 'credit_purchase', 'legacy') THEN
+    IF v_debt_type NOT IN ('cash_borrowed', 'item_debt', 'credit_purchase', 'legacy') THEN
       RAISE EXCEPTION 'Invalid payable debt type.';
     END IF;
   END IF;
 
-  IF v_debt_type = 'credit_purchase' THEN
+  IF v_debt_type = 'item_debt' THEN
+    IF v_item_title IS NULL THEN
+      RAISE EXCEPTION 'Item name is required for item purchase debts.';
+    END IF;
+    IF char_length(v_item_title) > 200 THEN
+      v_item_title := left(v_item_title, 200);
+    END IF;
+    IF NULLIF(btrim(COALESCE(p_expense_category, '')), '') IS NULL
+       OR lower(v_category) IN ('debt', 'money') THEN
+      RAISE EXCEPTION 'Item debt category must be a valid item category instead of Money or Debt.';
+    END IF;
+  ELSIF v_debt_type = 'credit_purchase' THEN
     IF lower(v_category) = 'debt' THEN
       RAISE EXCEPTION 'Credit Purchase expense category cannot be Debt; choose the actual item expense category.';
     END IF;
@@ -1542,6 +1643,40 @@ BEGIN
 
       UPDATE public.debts
       SET origin_income_id = v_income_id, updated_at = NOW()
+      WHERE id = v_debt.id
+      RETURNING * INTO v_debt;
+    ELSIF v_debt_type = 'money_lent' THEN
+      SELECT
+        CASE WHEN EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'expenses' AND column_name = 'expense_date'
+        ) THEN 'expense_date' ELSE 'date' END,
+        CASE WHEN EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'expenses' AND column_name = 'expense_time'
+        ) THEN 'expense_time' ELSE 'time' END
+      INTO v_exp_date_col, v_exp_time_col;
+
+      EXECUTE format(
+        'INSERT INTO public.expenses (user_id, title, amount, category, %I, %I, payment_method, notes, debt_origin_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, to_jsonb(expenses.*)',
+        v_exp_date_col, v_exp_time_col
+      )
+      INTO v_expense_id, v_expense_json
+      USING
+        v_uid,
+        'Money Lent: ' || v_person,
+        v_amount,
+        'Debt',
+        p_debt_date,
+        v_time,
+        v_method,
+        CASE WHEN v_notes <> '' THEN v_notes ELSE 'Money lent to ' || v_person END,
+        v_debt.id;
+
+      UPDATE public.debts
+      SET origin_expense_id = v_expense_id, updated_at = NOW()
       WHERE id = v_debt.id
       RETURNING * INTO v_debt;
     ELSIF v_debt_type = 'credit_purchase' THEN
@@ -1745,10 +1880,13 @@ BEGIN
     )
     RETURNING * INTO v_repayment;
 
-    IF v_debt.direction = 'pay' THEN
-      -- Legacy payables create a linked 'Debt' expense upon repayment;
-      -- cash_borrowed & credit_purchase already accounted at origin and settle balance without duplicating Expense/Income.
-      IF COALESCE(v_debt.debt_type, 'legacy') = 'legacy' THEN
+    IF COALESCE(v_debt.debt_type, '') = 'item_debt' THEN
+      -- Item / Purchase debts stay strictly inside the Debt module (no Expense or Income rows).
+      NULL;
+    ELSIF v_debt.direction = 'pay' THEN
+      -- Cash Borrowed (Money to Pay) and Legacy payables create a linked 'Debt' expense upon repayment;
+      -- historical credit_purchase (if any) settles balance without duplicating origin Expense.
+      IF COALESCE(v_debt.debt_type, 'legacy') IN ('cash_borrowed', 'legacy') THEN
         v_title := 'Debt Repayment: ' || v_debt.person_name;
         v_ledger_note := CASE
           WHEN v_notes <> '' THEN v_notes
