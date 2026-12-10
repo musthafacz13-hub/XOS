@@ -15,6 +15,7 @@ import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/for
 import { calculateUnifiedGoalTotals, resolveGoalsWithSavings } from '../../utils/calculations';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { XOSModuleIcon } from '../icons/XOSIcons';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
@@ -69,6 +70,7 @@ export const GoalsAndSavingsView: React.FC = () => {
   const [isDeleting, setIsDeleting] = useState(false);
   const isDeletingRef = useRef(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -323,14 +325,24 @@ export const GoalsAndSavingsView: React.FC = () => {
         title="Goals & Savings"
         description="One connected savings account per goal. Deposit, withdraw, and track progress automatically."
         actions={
-          <button
-            onClick={openCreateModal}
-            type="button"
-            className={PRIMARY_BUTTON_CLASS}
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Goal &amp; Account</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setIsActivityLogOpen(true)}
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              <History className="w-4 h-4" />
+              <span>Activity Log</span>
+            </button>
+            <button
+              onClick={openCreateModal}
+              type="button"
+              className={PRIMARY_BUTTON_CLASS}
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Goal &amp; Account</span>
+            </button>
+          </div>
         }
       />
 
@@ -884,6 +896,12 @@ export const GoalsAndSavingsView: React.FC = () => {
           setDeleteError(null);
           setDeleteTargetId(null);
         }}
+      />
+
+      <SectionActivityLogModal
+        isOpen={isActivityLogOpen}
+        onClose={() => setIsActivityLogOpen(false)}
+        section="savings"
       />
     </div>
   );

@@ -15,6 +15,7 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme, ThemeMode } from '../../context/ThemeContext';
 import { repository, SettingsBundleSaveError, SettingsBundleSection } from '../../services/repository';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
@@ -44,6 +45,7 @@ const SETTINGS_SELECT_CLASS = `${SELECT_CLASS} pl-3.5 pr-9 appearance-none curso
 export const SettingsView: React.FC = () => {
   const data = useXOSData();
   const { user, signOut } = useAuth();
+  const { theme, setTheme } = useTheme();
 
   const resolvedProfileName =
     data.settings.profile.name || user?.user_metadata?.display_name || user?.user_metadata?.full_name || '';
@@ -602,7 +604,29 @@ export const SettingsView: React.FC = () => {
             </p>
           </div>
 
-          <div className="md:col-span-8 grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="md:col-span-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Appearance Theme */}
+            <div>
+              <label htmlFor="theme-mode-select" className={LABEL_CLASS}>
+                Appearance
+              </label>
+              <div className="relative">
+                <select
+                  id="theme-mode-select"
+                  value={theme}
+                  onChange={(e) => setTheme(e.target.value as ThemeMode)}
+                  className={SETTINGS_SELECT_CLASS}
+                >
+                  <option value="light">Light Mode</option>
+                  <option value="dark">Dark Mode</option>
+                </select>
+                <ChevronDown className="w-4 h-4 text-[#86868b] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
+              </div>
+              <p className="text-xs text-[#6e6e73] mt-1.5">
+                Syncs across header &amp; modals.
+              </p>
+            </div>
+
             {/* Primary Currency */}
             <div>
               <label htmlFor="currency-select" className={LABEL_CLASS}>

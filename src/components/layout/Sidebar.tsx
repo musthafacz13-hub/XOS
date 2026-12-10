@@ -8,7 +8,6 @@ import { motion, useReducedMotion } from 'motion/react';
 import { UserSettings } from '../../types';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { useAuth } from '../../context/AuthContext';
-import { XOSLogo } from '../common/XOSLogo';
 import { XOSIconName, XOSModuleIcon } from '../icons/XOSIcons';
 import { MOTION_SPRINGS } from '../../utils/motion';
 
@@ -103,28 +102,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       }`}
       aria-label="Primary Desktop Navigation"
     >
-      {/* Brand Header */}
-      <div className="h-16 flex items-center justify-between px-4 border-b border-black/[0.06]">
-        <div className="flex items-center gap-2.5 overflow-hidden">
-          <div className="shrink-0">
-            <XOSLogo size="md" />
-          </div>
-          {!collapsed && (
-            <div className="flex flex-col min-w-0">
-              <span className="font-semibold text-[15px] text-[#1d1d1f] tracking-[-0.02em] leading-none truncate">
-                OVELIS
-              </span>
-              <span className="text-[11px] text-[#86868b] font-normal mt-1 truncate">
-                Personal OS
-              </span>
-            </div>
-          )}
-        </div>
+      {/* Workspace Navigation Header */}
+      <div className="h-12 flex items-center justify-between px-3.5 border-b border-black/[0.06]">
+        {!collapsed && (
+          <span className="px-1 text-[11px] font-medium uppercase tracking-[0.06em] text-[#86868b] truncate">
+            Workspace
+          </span>
+        )}
 
         <button
           onClick={() => setCollapsed(!collapsed)}
           type="button"
-          className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.04] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] cursor-pointer"
+          className={`min-h-[32px] min-w-[32px] flex items-center justify-center rounded-xl text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.04] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] cursor-pointer ${
+            collapsed ? 'mx-auto' : ''
+          }`}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >

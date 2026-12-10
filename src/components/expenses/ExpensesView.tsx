@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useEffect, useState, useMemo, useRef, useId } from 'react';
-import { CreditCard, Plus, Trash2, Edit3 } from 'lucide-react';
+import { CreditCard, History, Plus, Trash2, Edit3 } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Expense, ExpenseCategory, PaymentMethod, RecurrenceFrequency } from '../../types';
@@ -7,6 +7,7 @@ import { resolveDebtType } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   ActionIconButton,
@@ -42,6 +43,7 @@ export const ExpensesView: React.FC = () => {
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
 
   // Modal state
   const baseFormId = useId();
@@ -236,14 +238,24 @@ export const ExpensesView: React.FC = () => {
         title="Expenses"
         description="Log, categorize, and analyze your personal expenditures."
         actions={
-          <button
-            onClick={openCreateModal}
-            type="button"
-            className={PRIMARY_BUTTON_CLASS}
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Expense</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setIsActivityLogOpen(true)}
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              <History className="w-4 h-4" />
+              <span>Activity Log</span>
+            </button>
+            <button
+              onClick={openCreateModal}
+              type="button"
+              className={PRIMARY_BUTTON_CLASS}
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Expense</span>
+            </button>
+          </div>
         }
       />
 
@@ -732,6 +744,12 @@ export const ExpensesView: React.FC = () => {
           setDeleteError(null);
           setDeleteTargetId(null);
         }}
+      />
+
+      <SectionActivityLogModal
+        isOpen={isActivityLogOpen}
+        onClose={() => setIsActivityLogOpen(false)}
+        section="expenses"
       />
     </div>
   );

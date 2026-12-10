@@ -8,6 +8,8 @@ import { SplashScreen } from './components/common/SplashScreen';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
+import { useAppUpdates } from './hooks/useAppUpdates';
 import { useXOSData } from './hooks/useXOSData';
 import { DateRangeFilter } from './types';
 import { clearAuthUrlParams } from './utils/authValidation';
@@ -84,6 +86,9 @@ const AuthCallbackView = lazy(() =>
 
 const QuickActionModal = lazy(() =>
   import('./components/modals/QuickActionModal').then(m => ({ default: m.QuickActionModal }))
+);
+const AppUpdatesInboxModal = lazy(() =>
+  import('./components/updates/AppUpdatesInboxModal').then(m => ({ default: m.AppUpdatesInboxModal }))
 );
 const NotFoundView = lazy(() =>
   import('./components/common/NotFoundView').then(m => ({ default: m.NotFoundView }))
@@ -169,6 +174,21 @@ function XOSApplication() {
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
   const [hasOpenedQuickAction, setHasOpenedQuickAction] = useState(false);
   const [quickActionDefault, setQuickActionDefault] = useState<'expense' | 'income' | 'attendance' | 'goal' | 'savings'>('expense');
+
+  // Centralized App Updates Inbox State
+  const appUpdates = useAppUpdates(user?.id);
+  const [isInboxOpen, setIsInboxOpen] = useState(false);
+  const [hasOpenedInbox, setHasOpenedInbox] = useState(false);
+
+  const handleOpenInbox = useCallback(() => {
+    setHasOpenedInbox(true);
+    setIsInboxOpen(true);
+    void appUpdates.refresh();
+  }, [appUpdates]);
+
+  const handleCloseInbox = useCallback(() => {
+    setIsInboxOpen(false);
+  }, []);
 
   const handleOpenQuickAction = useCallback((action: 'expense' | 'income' | 'attendance' | 'goal' | 'savings' = 'expense') => {
     setQuickActionDefault(action);
@@ -357,91 +377,117 @@ function XOSApplication() {
 
   // 3. Authenticated Workspace
   return (
-    <div className="min-h-screen min-h-[100dvh] flex bg-white text-[#1d1d1f] antialiased">
+    <div className="min-h-screen min-h-[100dvh] flex flex-col bg-white text-[#1d1d1f] antialiased">
       <OfflineIndicator />
-      {/* Desktop Sidebar */}
-      <Sidebar
+
+      {/* Global Top App Header (Unified across Desktop & Mobile) */}
+      <Header
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        collapsed={collapsed}
-        setCollapsed={setCollapsed}
+        dateFilter={dateFilter}
+        setDateFilter={setDateFilter}
+        isDateCustomizeOpen={isDateCustomizeOpen}
+        setIsDateCustomizeOpen={setIsDateCustomizeOpen}
+        unreadUpdatesCount={appUpdates.unreadCount}
+        onOpenInbox={handleOpenInbox}
         settings={data.settings}
+        isAiActive={isAiActive}
       />
 
-      {/* Main Workspace Frame */}
-      <div className="flex-1 flex flex-col min-w-0 pb-32 md:pb-8 print:pb-0">
-        {/* Top Navigation Header */}
-        <Header
-          activeTab={activeTab}
-          dateFilter={dateFilter}
-          setDateFilter={setDateFilter}
-          isDateCustomizeOpen={isDateCustomizeOpen}
-          setIsDateCustomizeOpen={setIsDateCustomizeOpen}
-          onOpenQuickAction={handleOpenQuickAction}
-          settings={data.settings}
-          isAiActive={isAiActive}
-        />
-
-        {/* Workspace Body Content with Instant-Mount GPU-Composited Transitions */}
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto relative overflow-x-clip print:p-0 print:max-w-none print:overflow-visible">
-          <Suspense fallback={<WorkspaceViewFallback />}>
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={TAB_TRANSITION}
-              className="w-full"
-            >
-              {activeTab === 'dashboard' && (
-                <DashboardView
-                  dateFilter={dateFilter}
-                  onOpenQuickAction={handleOpenQuickAction}
-                  onNavigateTab={setActiveTab}
-                  onEditCustomDateRange={() => setIsDateCustomizeOpen(true)}
-                />
-              )}
-
-              {(activeTab === 'goals' || activeTab === 'savings') && <GoalsAndSavingsView />}
-              {activeTab === 'expenses' && <ExpensesView />}
-              {activeTab === 'income' && <IncomeView />}
-              {activeTab === 'debt' && <DebtView />}
-              {activeTab === 'attendance' && <WorkView />}
-              {activeTab === 'salary' && <SalaryView />}
-              {activeTab === 'reports' && <ReportsView />}
-              {activeTab === 'notes' && <NotesView />}
-              {activeTab === 'calculator' && <CalculatorView />}
-              {activeTab === 'ai-agent' && <AiAgentView onActivityChange={setIsAiActive} />}
-              {activeTab === 'settings' && <SettingsView />}
-            </motion.div>
-          </Suspense>
-        </main>
-
-        {/* Mobile Navigation Bar */}
-        <MobileBottomNav
+      <div className="flex-1 flex min-w-0">
+        {/* Desktop Sidebar */}
+        <Sidebar
           activeTab={activeTab}
           setActiveTab={setActiveTab}
+          collapsed={collapsed}
+          setCollapsed={setCollapsed}
           settings={data.settings}
         />
 
-        {/* Global Quick Activity Log Modal (Lazy-loaded on first open) */}
-        {hasOpenedQuickAction && (
-          <Suspense fallback={null}>
-            <QuickActionModal
-              isOpen={isQuickActionOpen}
-              onClose={handleCloseQuickAction}
-              defaultAction={quickActionDefault}
-            />
-          </Suspense>
-        )}
+        {/* Main Workspace Frame */}
+        <div className="flex-1 flex flex-col min-w-0 pb-32 md:pb-8 print:pb-0">
+          {/* Workspace Body Content with Instant-Mount GPU-Composited Transitions */}
+          <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto relative overflow-x-clip print:p-0 print:max-w-none print:overflow-visible">
+            <Suspense fallback={<WorkspaceViewFallback />}>
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={TAB_TRANSITION}
+                className="w-full"
+              >
+                {activeTab === 'dashboard' && (
+                  <DashboardView
+                    dateFilter={dateFilter}
+                    onOpenQuickAction={handleOpenQuickAction}
+                    onNavigateTab={setActiveTab}
+                    onEditCustomDateRange={() => setIsDateCustomizeOpen(true)}
+                  />
+                )}
+
+                {(activeTab === 'goals' || activeTab === 'savings') && <GoalsAndSavingsView />}
+                {activeTab === 'expenses' && <ExpensesView />}
+                {activeTab === 'income' && <IncomeView />}
+                {activeTab === 'debt' && <DebtView />}
+                {activeTab === 'attendance' && <WorkView />}
+                {activeTab === 'salary' && <SalaryView />}
+                {activeTab === 'reports' && <ReportsView />}
+                {activeTab === 'notes' && <NotesView />}
+                {activeTab === 'calculator' && <CalculatorView />}
+                {activeTab === 'ai-agent' && <AiAgentView onActivityChange={setIsAiActive} />}
+                {activeTab === 'settings' && <SettingsView />}
+              </motion.div>
+            </Suspense>
+          </main>
+
+          {/* Mobile Navigation Bar */}
+          <MobileBottomNav
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            settings={data.settings}
+          />
+        </div>
       </div>
+
+      {/* Dashboard Quick Action Modal (Lazy-loaded on first open) */}
+      {hasOpenedQuickAction && (
+        <Suspense fallback={null}>
+          <QuickActionModal
+            isOpen={isQuickActionOpen}
+            onClose={handleCloseQuickAction}
+            defaultAction={quickActionDefault}
+          />
+        </Suspense>
+      )}
+
+      {/* Centralized App Updates Inbox Modal (Lazy-loaded on first open) */}
+      {hasOpenedInbox && (
+        <Suspense fallback={null}>
+          <AppUpdatesInboxModal
+            isOpen={isInboxOpen}
+            onClose={handleCloseInbox}
+            updates={appUpdates.updates}
+            unreadCount={appUpdates.unreadCount}
+            isPublisher={appUpdates.isPublisher}
+            isLoading={appUpdates.isLoading}
+            error={appUpdates.error}
+            onRefresh={appUpdates.refresh}
+            onMarkAsRead={appUpdates.markAsRead}
+            onMarkAllAsRead={appUpdates.markAllAsRead}
+            onSaveUpdate={appUpdates.saveUpdate}
+            onSetStatus={appUpdates.setUpdateStatus}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
 
 export default function App() {
   return (
-    <AuthProvider>
-      <XOSApplication />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <XOSApplication />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

@@ -237,4 +237,5 @@ export interface DateRangeFilter {
 
 export * from './notes';
 export * from './debt';
+export * from './updates';
 

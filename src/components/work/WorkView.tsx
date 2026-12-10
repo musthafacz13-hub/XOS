@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useId } from 'react';
-import { CalendarCheck, Plus, ChevronLeft, ChevronRight, Trash2, Edit3, AlertCircle } from 'lucide-react';
+import { CalendarCheck, History, Plus, ChevronLeft, ChevronRight, Trash2, Edit3, AlertCircle } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
 import {
   AttendanceDayType,
@@ -17,6 +17,7 @@ import {
 import { formatCurrency, formatHumanDate, getIstTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   ActionIconButton,
@@ -242,20 +243,32 @@ export const WorkView: React.FC = () => {
 
   const todayRecord = attendanceByDate.get(todayStr);
 
+  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Work & Attendance"
         description="Mark daily attendance as Present (Full Day or Half Day), Absent, or Holiday."
         actions={
-          <button
-            onClick={() => openLogModalForDate(todayStr)}
-            type="button"
-            className={PRIMARY_BUTTON_CLASS}
-          >
-            <Plus className="w-4 h-4" />
-            <span>{todayRecord ? 'Update Today' : 'Mark Attendance'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setIsActivityLogOpen(true)}
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              <History className="w-4 h-4" />
+              <span>Activity Log</span>
+            </button>
+            <button
+              onClick={() => openLogModalForDate(todayStr)}
+              type="button"
+              className={PRIMARY_BUTTON_CLASS}
+            >
+              <Plus className="w-4 h-4" />
+              <span>{todayRecord ? 'Update Today' : 'Mark Attendance'}</span>
+            </button>
+          </div>
         }
       />
 
@@ -741,6 +754,12 @@ export const WorkView: React.FC = () => {
           setDeleteError(null);
           setDeleteTargetId(null);
         }}
+      />
+
+      <SectionActivityLogModal
+        isOpen={isActivityLogOpen}
+        onClose={() => setIsActivityLogOpen(false)}
+        section="attendance"
       />
     </div>
   );

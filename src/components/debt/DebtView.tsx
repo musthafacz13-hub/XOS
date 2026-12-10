@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Edit3,
   Eye,
+  History,
   Plus,
   Trash2
 } from 'lucide-react';
@@ -32,6 +33,7 @@ import {
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import {
   ActionIconButton,
   FilterBar,
@@ -123,6 +125,7 @@ export const DebtView: React.FC = () => {
   const [deleteRepaymentError, setDeleteRepaymentError] = useState<string | null>(null);
 
   const [actionFeedbackError, setActionFeedbackError] = useState<string | null>(null);
+  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
 
   const debtFormId = `${baseFormId}-debt-${debtModalSeq}`;
   const txFormId = `${baseFormId}-tx-${txModalSeq}`;
@@ -438,14 +441,24 @@ export const DebtView: React.FC = () => {
         title="Debt"
         description="Manage money to receive and money to pay separately from routine spending until settled."
         actions={
-          <button
-            onClick={() => openCreateModal(activeDirection)}
-            type="button"
-            className={PRIMARY_BUTTON_CLASS}
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Debt</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setIsActivityLogOpen(true)}
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              <History className="w-4 h-4" />
+              <span>Activity Log</span>
+            </button>
+            <button
+              onClick={() => openCreateModal(activeDirection)}
+              type="button"
+              className={PRIMARY_BUTTON_CLASS}
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Debt</span>
+            </button>
+          </div>
         }
       />
 
@@ -1438,6 +1451,12 @@ export const DebtView: React.FC = () => {
           setDeleteRepaymentError(null);
           setDeleteRepaymentId(null);
         }}
+      />
+
+      <SectionActivityLogModal
+        isOpen={isActivityLogOpen}
+        onClose={() => setIsActivityLogOpen(false)}
+        section="debt"
       />
     </div>
   );

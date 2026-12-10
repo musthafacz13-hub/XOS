@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useId } from 'react';
-import { Calculator, Plus, Trash2, Check, AlertCircle, Edit3 } from 'lucide-react';
+import { Calculator, History, Plus, Trash2, Check, AlertCircle, Edit3 } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
 import {
   AttendanceDayType,
@@ -17,6 +17,7 @@ import {
 import { formatCurrency, formatHumanDate, getIstTodayString, getMonthString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   ActionIconButton,
@@ -204,18 +205,30 @@ export const SalaryView: React.FC = () => {
     [monthDailyRecords.length]
   );
 
+  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Salary"
         description="Monthly earnings calculated directly from your saved attendance records."
         actions={
-          <SegmentedControl
-            options={tabOptions}
-            value={activeTab}
-            onChange={setActiveTab}
-            ariaLabel="Salary section views"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setIsActivityLogOpen(true)}
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              <History className="w-4 h-4" />
+              <span>Activity Log</span>
+            </button>
+            <SegmentedControl
+              options={tabOptions}
+              value={activeTab}
+              onChange={setActiveTab}
+              ariaLabel="Salary section views"
+            />
+          </div>
         }
       />
 
@@ -647,6 +660,12 @@ export const SalaryView: React.FC = () => {
           setDeleteDailyError(null);
           setDeleteDailyTargetId(null);
         }}
+      />
+
+      <SectionActivityLogModal
+        isOpen={isActivityLogOpen}
+        onClose={() => setIsActivityLogOpen(false)}
+        section="salary"
       />
     </div>
   );

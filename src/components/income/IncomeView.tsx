@@ -1,11 +1,12 @@
 import React, { useDeferredValue, useEffect, useState, useMemo, useRef, useId } from 'react';
-import { TrendingUp, Plus, Trash2, Edit3 } from 'lucide-react';
+import { TrendingUp, History, Plus, Trash2, Edit3 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Income, IncomeSource } from '../../types';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   ActionIconButton,
@@ -40,6 +41,7 @@ export const IncomeView: React.FC = () => {
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
 
   // Modal State
   const baseFormId = useId();
@@ -206,14 +208,24 @@ export const IncomeView: React.FC = () => {
         title="Income"
         description="Track salaries, freelance earnings, investments, and other revenue streams."
         actions={
-          <button
-            onClick={openCreateModal}
-            type="button"
-            className={PRIMARY_BUTTON_CLASS}
-          >
-            <Plus className="w-4 h-4" />
-            <span>Log Income</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setIsActivityLogOpen(true)}
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              <History className="w-4 h-4" />
+              <span>Activity Log</span>
+            </button>
+            <button
+              onClick={openCreateModal}
+              type="button"
+              className={PRIMARY_BUTTON_CLASS}
+            >
+              <Plus className="w-4 h-4" />
+              <span>Log Income</span>
+            </button>
+          </div>
         }
       />
 
@@ -632,6 +644,12 @@ export const IncomeView: React.FC = () => {
           setDeleteError(null);
           setDeleteTargetId(null);
         }}
+      />
+
+      <SectionActivityLogModal
+        isOpen={isActivityLogOpen}
+        onClose={() => setIsActivityLogOpen(false)}
+        section="income"
       />
     </div>
   );
