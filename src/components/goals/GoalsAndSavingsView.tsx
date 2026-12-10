@@ -12,9 +12,18 @@ import {
 import { useXOSData } from '../../hooks/useXOSData';
 import { Goal, GoalCategory, GoalPriority, SavingsGoal } from '../../types';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
-import { calculateUnifiedGoalTotals, resolveGoalsWithSavings } from '../../utils/calculations';
+import {
+  calculateUnifiedGoalTotals,
+  filterRecordsByDateRange,
+  resolveGoalsWithSavings
+} from '../../utils/calculations';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import {
+  SectionDateFilterBar,
+  SectionDatePreset,
+  formatSectionPeriodLabel
+} from '../common/SectionDateFilterBar';
 import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { XOSModuleIcon } from '../icons/XOSIcons';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
@@ -37,6 +46,9 @@ import {
 export const GoalsAndSavingsView: React.FC = () => {
   const data = useXOSData();
 
+  const [datePreset, setDatePreset] = useState<SectionDatePreset>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
   const [activeTab, setActiveTab] = useState<'all' | 'active' | 'completed'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -262,9 +274,37 @@ export const GoalsAndSavingsView: React.FC = () => {
     }
   };
 
+  const periodSavingsTransactions = useMemo(
+    () => filterRecordsByDateRange(data.savingsTransactions, datePreset, customStart, customEnd),
+    [data.savingsTransactions, datePreset, customStart, customEnd]
+  );
+
+  const periodResolvedGoals = useMemo(() => {
+    if (datePreset === 'all') return resolvedGoals;
+    const activeSavingsIds = new Set(periodSavingsTransactions.map(tx => tx.savingsGoalId));
+    return resolvedGoals.filter(item => {
+      const createdDate = (item.goal.createdAt || '').slice(0, 10);
+      const createdInPeriod =
+        Boolean(createdDate) &&
+        filterRecordsByDateRange([{ date: createdDate }], datePreset, customStart, customEnd).length > 0;
+      const hasTxInPeriod = Boolean(item.savingsGoal?.id && activeSavingsIds.has(item.savingsGoal.id));
+      return createdInPeriod || hasTxInPeriod;
+    });
+  }, [resolvedGoals, periodSavingsTransactions, datePreset, customStart, customEnd]);
+
+  const periodDepositsTotal = useMemo(
+    () =>
+      periodSavingsTransactions
+        .filter(tx => tx.type === 'deposit')
+        .reduce((sum, tx) => sum + (tx.amount || 0), 0),
+    [periodSavingsTransactions]
+  );
+
+  const activePeriodLabel = formatSectionPeriodLabel(datePreset, customStart, customEnd);
+
   const goalTotals = useMemo(
-    () => calculateUnifiedGoalTotals(resolvedGoals),
-    [resolvedGoals]
+    () => calculateUnifiedGoalTotals(periodResolvedGoals),
+    [periodResolvedGoals]
   );
 
   const {
@@ -279,7 +319,7 @@ export const GoalsAndSavingsView: React.FC = () => {
 
   const filteredResolvedGoals = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    return resolvedGoals.filter(item => {
+    return periodResolvedGoals.filter(item => {
       if (activeTab === 'active' && !item.isActive) return false;
       if (activeTab === 'completed' && !item.isCompleted) return false;
       if (selectedCategory !== 'all' && item.goal.category !== selectedCategory) return false;
@@ -291,7 +331,7 @@ export const GoalsAndSavingsView: React.FC = () => {
       }
       return true;
     });
-  }, [resolvedGoals, activeTab, selectedCategory, searchQuery]);
+  }, [periodResolvedGoals, activeTab, selectedCategory, searchQuery]);
 
   const selectedGoalTransactions = useMemo(() => {
     if (!selectedResolvedGoal?.savingsGoal) return [];
@@ -346,12 +386,24 @@ export const GoalsAndSavingsView: React.FC = () => {
         }
       />
 
+      <SectionDateFilterBar
+        preset={datePreset}
+        onPresetChange={setDatePreset}
+        customStart={customStart}
+        customEnd={customEnd}
+        onCustomStartChange={setCustomStart}
+        onCustomEndChange={setCustomEnd}
+        ariaLabel="Filter goals and savings by date"
+      />
+
       {/* Unified Savings Progress Stage */}
       <section aria-label="Goals & Savings Summary" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           <div className="lg:col-span-6 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#6e6e73]">Total Saved Across Goals</span>
+              <span className="text-xs font-medium text-[#6e6e73]">
+                Total Saved Across Goals{datePreset !== 'all' ? ` · ${activePeriodLabel}` : ''}
+              </span>
               <span className="text-[#0071e3]">
                 <XOSModuleIcon name="goals" isActive size={16} />
               </span>
@@ -370,6 +422,7 @@ export const GoalsAndSavingsView: React.FC = () => {
               </div>
               <p className="text-xs text-[#86868b] font-mono tabular-nums">
                 Target sum: {formatCurrency(totalTargetAmount, data.settings.currency)} · {overallProgress}% funded
+                {datePreset !== 'all' ? ` · +${formatCurrency(periodDepositsTotal, data.settings.currency)} deposited` : ''}
               </p>
             </div>
           </div>
@@ -436,10 +489,10 @@ export const GoalsAndSavingsView: React.FC = () => {
         <EmptyState
           icon={Target}
           iconName="goals"
-          title="No unified goal & savings accounts found"
+          title={datePreset !== 'all' && resolvedGoals.length > 0 ? `No goals active in ${activePeriodLabel}` : 'No unified goal & savings accounts found'}
           description={
-            searchQuery || activeTab !== 'all' || selectedCategory !== 'all'
-              ? 'No records match your search or filter criteria.'
+            datePreset !== 'all' || searchQuery || activeTab !== 'all' || selectedCategory !== 'all'
+              ? 'No records match your date, search, or filter criteria.'
               : 'Create your first goal to automatically establish its connected savings account.'
           }
           actionLabel="Create Goal"

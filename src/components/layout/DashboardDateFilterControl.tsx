@@ -25,6 +25,7 @@ interface DashboardDateFilterControlProps {
   isCustomizeOpen: boolean;
   setIsCustomizeOpen: React.Dispatch<React.SetStateAction<boolean>>;
   accountCreatedAtOverride?: string | null;
+  popoverAlign?: 'left' | 'right';
 }
 
 export const DashboardDateFilterControl: React.FC<DashboardDateFilterControlProps> = ({
@@ -32,7 +33,8 @@ export const DashboardDateFilterControl: React.FC<DashboardDateFilterControlProp
   setDateFilter,
   isCustomizeOpen,
   setIsCustomizeOpen,
-  accountCreatedAtOverride
+  accountCreatedAtOverride,
+  popoverAlign = 'left'
 }) => {
   const { user } = useAuth();
   const createdAt = accountCreatedAtOverride !== undefined ? accountCreatedAtOverride : user?.created_at;
@@ -299,7 +301,7 @@ export const DashboardDateFilterControl: React.FC<DashboardDateFilterControlProp
         <select
           value={visibleControlValue}
           onChange={(e) => handlePresetSelection(e.target.value as DashboardDateFilterPreset)}
-          className="min-h-[40px] max-w-[140px] px-2.5 py-1.5 text-base sm:text-xs font-medium text-[#1d1d1f] bg-[#f5f5f7] border border-transparent rounded-xl focus:outline-none focus:bg-white focus:border-[#0071e3]"
+          className="w-full sm:w-44 min-h-[40px] px-3 py-1.5 text-base sm:text-xs font-medium text-[#1d1d1f] bg-[#f5f5f7] border border-transparent rounded-xl focus:outline-none focus:bg-white focus:border-[#0071e3]"
           aria-label="Filter timeline"
         >
           {DASHBOARD_DATE_FILTER_OPTIONS.map((opt) => (
@@ -324,7 +326,9 @@ export const DashboardDateFilterControl: React.FC<DashboardDateFilterControlProp
           <div
             role="dialog"
             aria-label="Customize dashboard date range"
-            className="absolute right-0 top-[calc(100%+8px)] w-[340px] bg-white rounded-2xl border border-black/[0.08] shadow-[0_12px_36px_rgba(0,0,0,0.12)] p-4 z-40"
+            className={`absolute ${
+              popoverAlign === 'right' ? 'right-0' : 'left-0'
+            } top-[calc(100%+8px)] w-[340px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-black/[0.08] shadow-[0_12px_36px_rgba(0,0,0,0.12)] p-4 z-40`}
           >
             {renderRangeForm('desktop')}
           </div>

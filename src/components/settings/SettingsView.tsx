@@ -5,7 +5,9 @@ import {
   Loader2,
   ChevronDown,
   X,
-  ShieldCheck
+  ShieldCheck,
+  Sun,
+  Moon
 } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
 import { CURRENCIES, formatCurrency } from '../../utils/formatters';
@@ -15,7 +17,7 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme, ThemeMode } from '../../context/ThemeContext';
+import { useTheme } from '../../context/ThemeContext';
 import { repository, SettingsBundleSaveError, SettingsBundleSection } from '../../services/repository';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
@@ -593,7 +595,84 @@ export const SettingsView: React.FC = () => {
           </div>
         </section>
 
-        {/* B. Preferences */}
+        {/* B. Appearance */}
+        <section aria-labelledby="settings-appearance-heading" className="grid grid-cols-1 md:grid-cols-12 gap-5 md:gap-10 py-7">
+          <div className="md:col-span-4 space-y-1">
+            <h3 id="settings-appearance-heading" className="text-[15px] font-semibold text-[#1d1d1f] tracking-[-0.01em]">
+              Appearance
+            </h3>
+            <p className="text-xs text-[#6e6e73] leading-relaxed">
+              Choose Light Mode or Dark Mode across your OVELIS workspace.
+            </p>
+          </div>
+
+          <div className="md:col-span-8">
+            <div className="rounded-2xl bg-white border border-black/[0.08] p-4 sm:p-5 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="group" aria-label="Theme mode">
+                <button
+                  type="button"
+                  onClick={() => setTheme('light')}
+                  aria-pressed={theme === 'light'}
+                  className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-left transition-all ${
+                    theme === 'light'
+                      ? 'bg-[#f5f5f7] border-[#0071e3] dark:border-[#2997ff] text-[#1d1d1f]'
+                      : 'bg-white border-black/[0.08] text-[#6e6e73] hover:text-[#1d1d1f] hover:border-black/[0.14] dark:hover:border-white/20'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                      theme === 'light'
+                        ? 'bg-[#0071e3] text-white'
+                        : 'bg-[#f5f5f7] text-[#6e6e73]'
+                    }`}>
+                      <Sun className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[#1d1d1f]">Light Mode</p>
+                      <p className="text-xs text-[#6e6e73]">Clean bright surface</p>
+                    </div>
+                  </div>
+                  {theme === 'light' && (
+                    <Check className="w-4 h-4 text-[#0071e3] dark:text-[#2997ff] shrink-0" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTheme('dark')}
+                  aria-pressed={theme === 'dark'}
+                  className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-left transition-all ${
+                    theme === 'dark'
+                      ? 'bg-[#f5f5f7] border-[#0071e3] dark:border-[#2997ff] text-[#1d1d1f]'
+                      : 'bg-white border-black/[0.08] text-[#6e6e73] hover:text-[#1d1d1f] hover:border-black/[0.14] dark:hover:border-white/20'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                      theme === 'dark'
+                        ? 'bg-[#0071e3] dark:bg-[#2997ff] text-white'
+                        : 'bg-[#f5f5f7] text-[#6e6e73]'
+                    }`}>
+                      <Moon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[#1d1d1f]">Dark Mode</p>
+                      <p className="text-xs text-[#6e6e73]">Low-glare dark surface</p>
+                    </div>
+                  </div>
+                  {theme === 'dark' && (
+                    <Check className="w-4 h-4 text-[#0071e3] dark:text-[#2997ff] shrink-0" />
+                  )}
+                </button>
+              </div>
+              <p className="text-xs text-[#6e6e73]">
+                Applies immediately across the entire app and is remembered on this device.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* C. Preferences */}
         <section aria-labelledby="settings-preferences-heading" className="grid grid-cols-1 md:grid-cols-12 gap-5 md:gap-10 py-7">
           <div className="md:col-span-4 space-y-1">
             <h3 id="settings-preferences-heading" className="text-[15px] font-semibold text-[#1d1d1f] tracking-[-0.01em]">
@@ -604,28 +683,7 @@ export const SettingsView: React.FC = () => {
             </p>
           </div>
 
-          <div className="md:col-span-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Appearance Theme */}
-            <div>
-              <label htmlFor="theme-mode-select" className={LABEL_CLASS}>
-                Appearance
-              </label>
-              <div className="relative">
-                <select
-                  id="theme-mode-select"
-                  value={theme}
-                  onChange={(e) => setTheme(e.target.value as ThemeMode)}
-                  className={SETTINGS_SELECT_CLASS}
-                >
-                  <option value="light">Light Mode</option>
-                  <option value="dark">Dark Mode</option>
-                </select>
-                <ChevronDown className="w-4 h-4 text-[#86868b] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
-              </div>
-              <p className="text-xs text-[#6e6e73] mt-1.5">
-                Syncs across header &amp; modals.
-              </p>
-            </div>
+          <div className="md:col-span-8 grid grid-cols-1 sm:grid-cols-3 gap-4">
 
             {/* Primary Currency */}
             <div>

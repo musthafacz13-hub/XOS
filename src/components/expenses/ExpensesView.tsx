@@ -3,10 +3,15 @@ import { CreditCard, History, Plus, Trash2, Edit3 } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Expense, ExpenseCategory, PaymentMethod, RecurrenceFrequency } from '../../types';
-import { resolveDebtType } from '../../utils/calculations';
+import { filterRecordsByDateRange, resolveDebtType } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import {
+  SectionDateFilterBar,
+  SectionDatePreset,
+  formatSectionPeriodLabel
+} from '../common/SectionDateFilterBar';
 import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
@@ -29,6 +34,9 @@ const CHART_COLORS = ['#0071e3', '#1d1d1f', '#5ac8fa', '#6e6e73', '#aeaeb2', '#0
 export const ExpensesView: React.FC = () => {
   const data = useXOSData();
 
+  const [datePreset, setDatePreset] = useState<SectionDatePreset>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -37,7 +45,7 @@ export const ExpensesView: React.FC = () => {
 
   useEffect(() => {
     setVisibleLimit(50);
-  }, [deferredSearchQuery, selectedCategory, selectedPaymentMethod]);
+  }, [datePreset, customStart, customEnd, deferredSearchQuery, selectedCategory, selectedPaymentMethod]);
 
   // Confirmation dialog state
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -158,9 +166,14 @@ export const ExpensesView: React.FC = () => {
     setDeleteTargetId(id);
   };
 
+  const dateFilteredExpenses = useMemo(
+    () => filterRecordsByDateRange(data.expenses, datePreset, customStart, customEnd),
+    [data.expenses, datePreset, customStart, customEnd]
+  );
+
   const filteredExpenses = useMemo(() => {
     const q = deferredSearchQuery.toLowerCase();
-    return data.expenses.filter(e => {
+    return dateFilteredExpenses.filter(e => {
       if (selectedCategory !== 'all' && e.category !== selectedCategory) return false;
       if (selectedPaymentMethod !== 'all' && e.paymentMethod !== selectedPaymentMethod) return false;
       if (q) {
@@ -172,7 +185,9 @@ export const ExpensesView: React.FC = () => {
       }
       return true;
     });
-  }, [data.expenses, selectedCategory, selectedPaymentMethod, deferredSearchQuery]);
+  }, [dateFilteredExpenses, selectedCategory, selectedPaymentMethod, deferredSearchQuery]);
+
+  const activePeriodLabel = formatSectionPeriodLabel(datePreset, customStart, customEnd);
 
   const visibleExpenses = useMemo(
     () => filteredExpenses.slice(0, visibleLimit),
@@ -259,11 +274,21 @@ export const ExpensesView: React.FC = () => {
         }
       />
 
+      <SectionDateFilterBar
+        preset={datePreset}
+        onPresetChange={setDatePreset}
+        customStart={customStart}
+        customEnd={customEnd}
+        onCustomStartChange={setCustomStart}
+        onCustomEndChange={setCustomEnd}
+        ariaLabel="Filter expenses by date"
+      />
+
       {/* Unified Summary & Distribution Stage */}
       <section aria-label="Expense Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
-            <span className="text-xs font-medium text-[#6e6e73]">Total Expenses</span>
+            <span className="text-xs font-medium text-[#6e6e73]">Total Expenses · {activePeriodLabel}</span>
             <div>
               <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1d1d1f] leading-tight">
                 {formatCurrency(totalExpenseSum, data.settings.currency)}
@@ -362,10 +387,10 @@ export const ExpensesView: React.FC = () => {
         <EmptyState
           icon={CreditCard}
           iconName="expenses"
-          title="No expenses recorded yet"
+          title={datePreset !== 'all' && data.expenses.length > 0 ? 'No expenses in this period' : 'No expenses recorded yet'}
           description={
-            searchQuery || selectedCategory !== 'all' || selectedPaymentMethod !== 'all'
-              ? 'No transactions found with the active filters.'
+            datePreset !== 'all' || searchQuery || selectedCategory !== 'all' || selectedPaymentMethod !== 'all'
+              ? 'No transactions found with the active date or filter criteria.'
               : 'Keep track of where your money goes by recording your first expense entry.'
           }
           actionLabel="Log Expense"

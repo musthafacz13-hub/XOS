@@ -205,6 +205,17 @@ export const SalaryView: React.FC = () => {
     [monthDailyRecords.length]
   );
 
+  const thisMonthStr = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }, []);
+
+  const lastMonthStr = useMemo(() => {
+    const now = new Date();
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+  }, []);
+
   const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
 
   return (
@@ -232,33 +243,63 @@ export const SalaryView: React.FC = () => {
         }
       />
 
+      {/* Unified Salary Month Filter Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-0.5 bg-[#f5f5f7] p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setSelectedMonth(thisMonthStr)}
+              aria-pressed={selectedMonth === thisMonthStr}
+              className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                selectedMonth === thisMonthStr
+                  ? 'bg-white text-[#1d1d1f] font-semibold shadow-2xs ring-1 ring-black/[0.06]'
+                  : 'text-[#6e6e73] hover:text-[#1d1d1f]'
+              }`}
+            >
+              This Month
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedMonth(lastMonthStr)}
+              aria-pressed={selectedMonth === lastMonthStr}
+              className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                selectedMonth === lastMonthStr
+                  ? 'bg-white text-[#1d1d1f] font-semibold shadow-2xs ring-1 ring-black/[0.06]'
+                  : 'text-[#6e6e73] hover:text-[#1d1d1f]'
+              }`}
+            >
+              Last Month
+            </button>
+          </div>
+
+          <input
+            type="month"
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            aria-label="Select salary month"
+            className="min-h-[40px] px-3 py-1.5 text-sm sm:text-xs font-mono font-medium border border-black/[0.12] rounded-xl bg-white focus:outline-none focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15"
+          />
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-3">
+          <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+            Total: {formatCurrency(monthlySummary.earnedSalary, currency)}
+          </span>
+          <button
+            type="button"
+            onClick={() => openDailyModal()}
+            className={PRIMARY_BUTTON_CLASS}
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Day</span>
+          </button>
+        </div>
+      </div>
+
       {/* SUMMARY TAB */}
       {activeTab === 'summary' && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <Calculator className="w-4 h-4 text-[#0071e3]" />
-              <span className="text-sm font-medium text-[#1d1d1f]">Monthly Period</span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="month"
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                aria-label="Select salary month"
-                className="min-h-[40px] px-3 py-1.5 text-sm sm:text-xs font-mono font-medium border border-black/[0.12] rounded-xl bg-white focus:outline-none focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15"
-              />
-              <button
-                type="button"
-                onClick={() => openDailyModal()}
-                className={PRIMARY_BUTTON_CLASS}
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Day</span>
-              </button>
-            </div>
-          </div>
 
           <section aria-label="Monthly Salary Summary" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5 space-y-4">
             <div className="rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -320,29 +361,6 @@ export const SalaryView: React.FC = () => {
       {/* DAILY TAB */}
       {activeTab === 'daily' && (
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <input
-                type="month"
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                aria-label="Filter daily entries by month"
-                className="min-h-[40px] px-3 py-1.5 text-sm sm:text-xs font-mono font-medium border border-black/[0.12] rounded-xl bg-white focus:outline-none focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15"
-              />
-              <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
-                Total: {formatCurrency(monthlySummary.earnedSalary, currency)}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => openDailyModal()}
-              className={PRIMARY_BUTTON_CLASS}
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Day</span>
-            </button>
-          </div>
 
           {dailyBannerMessage && (
             <div className="p-3.5 rounded-2xl bg-[#f5f5f7] text-xs text-[#1d1d1f] flex items-center justify-between gap-2">

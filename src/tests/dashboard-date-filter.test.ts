@@ -67,8 +67,16 @@ function runDashboardDateFilterTests() {
   const filterUtilSrc = fs.readFileSync(path.join(rootDir, 'src/utils/dateRangeFilter.ts'), 'utf8');
 
   assert(
-    appSrc.includes("useState<DateRangeFilter>({ preset: 'this_month' })"),
-    'Default Dashboard filter state in App.tsx is This Month'
+    dashboardSrc.includes("useState<DateRangeFilter>({ preset: 'this_month' })") &&
+      dashboardSrc.includes('<DashboardDateFilterControl'),
+    'DashboardView owns its own DateRangeFilter state (default This Month) and renders DashboardDateFilterControl inside the section'
+  );
+  assert(
+    !appSrc.includes('DashboardDateFilterControl') &&
+      !headerSrc.includes('DashboardDateFilterControl') &&
+      !headerSrc.includes('useTheme') &&
+      !headerSrc.includes('toggleTheme'),
+    'App shell and minimal Global Header do not render global date filters or theme toggles'
   );
   assert(
     normalizeDashboardPreset('last_month') === 'this_month' &&

@@ -9,6 +9,7 @@ import {
   sortAppUpdatesNewestFirst
 } from '../services/appUpdatesService';
 import { AppUpdate } from '../types';
+import { filterRecordsByDateRange } from '../utils/calculations';
 
 test('Section-Specific Activity Log Builders & App Updates Utilities', async (t) => {
   await t.test('Builds strictly scoped activity logs for Expenses, Income, Debt, Savings, Attendance, and Salary', () => {
@@ -224,6 +225,16 @@ test('Section-Specific Activity Log Builders & App Updates Utilities', async (t)
 
     assert.ok(!headerSrc.includes('Log Activity') && !headerSrc.includes('onOpenQuickAction'), 'Global Header removes generic Log Activity button');
     assert.ok(headerSrc.includes('OVELIS') && headerSrc.includes('Inbox') && headerSrc.includes('unreadUpdatesCount'), 'Global Header displays OVELIS brand with Inbox button and unread state');
+    assert.ok(
+      !headerSrc.includes('useTheme') &&
+        !headerSrc.includes('toggleTheme') &&
+        !headerSrc.includes('Sun') &&
+        !headerSrc.includes('Moon') &&
+        !headerSrc.includes('DashboardDateFilterControl') &&
+        !headerSrc.includes('NAV_ITEMS') &&
+        !headerSrc.includes('todayStr'),
+      'Global Header contains ONLY OVELIS brand and Inbox action without theme toggles, date filters, or section labels'
+    );
     assert.ok(!sidebarSrc.includes('XOSLogo') && !sidebarSrc.includes('Personal OS'), 'Sidebar removes duplicate OVELIS brand header');
 
     const sectionPairs = [
@@ -250,5 +261,85 @@ test('Section-Specific Activity Log Builders & App Updates Utilities', async (t)
       const content = fs.readFileSync(path.join(rootDir, relPath), 'utf8');
       assert.ok(!content.includes('Activity Log') && !content.includes('Log Activity'), `${relPath} does not render an unrelated Log button`);
     }
+  });
+
+  await t.test('Per-section independent date filters & Settings-only Light/Dark theme control', () => {
+    const rootDir = process.cwd();
+
+    const sectionFilterViews = [
+      ['src/components/dashboard/DashboardView.tsx', 'DashboardDateFilterControl'],
+      ['src/components/expenses/ExpensesView.tsx', 'SectionDateFilterBar'],
+      ['src/components/income/IncomeView.tsx', 'SectionDateFilterBar'],
+      ['src/components/work/WorkView.tsx', 'SectionDateFilterBar'],
+      ['src/components/debt/DebtView.tsx', 'SectionDateFilterBar'],
+      ['src/components/goals/GoalsAndSavingsView.tsx', 'SectionDateFilterBar'],
+      ['src/components/salary/SalaryView.tsx', 'selectedMonth']
+    ] as const;
+
+    for (const [relPath, marker] of sectionFilterViews) {
+      const content = fs.readFileSync(path.join(rootDir, relPath), 'utf8');
+      assert.ok(content.includes(marker), `${relPath} renders its own section-local date filter (${marker})`);
+    }
+
+    const settingsSrc = fs.readFileSync(path.join(rootDir, 'src/components/settings/SettingsView.tsx'), 'utf8');
+    assert.ok(
+      settingsSrc.includes('useTheme') && settingsSrc.includes('Light Mode') && settingsSrc.includes('Dark Mode'),
+      'SettingsView provides Light Mode and Dark Mode theme controls'
+    );
+
+    const componentsDir = path.join(rootDir, 'src/components');
+    const walk = (dir: string): string[] => {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const files: string[] = [];
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...walk(full));
+        } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+          files.push(full);
+        }
+      }
+      return files;
+    };
+
+    const themeConsumers = walk(componentsDir)
+      .filter((filePath) => fs.readFileSync(filePath, 'utf8').includes('useTheme'))
+      .map((filePath) => path.relative(rootDir, filePath).replace(/\\/g, '/'));
+
+    assert.deepStrictEqual(
+      themeConsumers,
+      ['src/components/settings/SettingsView.tsx'],
+      'Theme controls exist exclusively inside SettingsView'
+    );
+
+    const refNow = new Date(2026, 11, 10, 12, 0, 0); // 2026-12-10
+    const records = [
+      { id: '1', date: '2026-01-15' },
+      { id: '2', date: '2026-11-20' },
+      { id: '3', date: '2026-12-03' },
+      { id: '4', date: '2026-12-10' }
+    ];
+
+    assert.strictEqual(filterRecordsByDateRange(records, 'all', undefined, undefined, refNow).length, 4);
+    assert.deepStrictEqual(
+      filterRecordsByDateRange(records, 'today', undefined, undefined, refNow).map((r) => r.id),
+      ['4']
+    );
+    assert.deepStrictEqual(
+      filterRecordsByDateRange(records, 'this_month', undefined, undefined, refNow).map((r) => r.id),
+      ['3', '4']
+    );
+    assert.deepStrictEqual(
+      filterRecordsByDateRange(records, 'last_month', undefined, undefined, refNow).map((r) => r.id),
+      ['2']
+    );
+    assert.deepStrictEqual(
+      filterRecordsByDateRange(records, 'this_year', undefined, undefined, refNow).length,
+      4
+    );
+    assert.deepStrictEqual(
+      filterRecordsByDateRange(records, 'custom', '2026-11-01', '2026-12-05', refNow).map((r) => r.id),
+      ['2', '3']
+    );
   });
 });

@@ -22,6 +22,7 @@ import {
 } from '../../types';
 import {
   calculateDebtSummary,
+  filterRecordsByDateRange,
   resolveDebtType,
   resolveDebtsWithRepayments
 } from '../../utils/calculations';
@@ -33,6 +34,11 @@ import {
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import {
+  SectionDateFilterBar,
+  SectionDatePreset,
+  formatSectionPeriodLabel
+} from '../common/SectionDateFilterBar';
 import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import {
   ActionIconButton,
@@ -71,6 +77,9 @@ export const DebtView: React.FC = () => {
   const baseFormId = useId();
 
   // Section & Filter state
+  const [datePreset, setDatePreset] = useState<SectionDatePreset>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
   const [activeDirection, setActiveDirection] = useState<DebtDirection>('receive');
   const [archiveMode, setArchiveMode] = useState<ArchiveViewMode>('active');
   const [statusFilter, setStatusFilter] = useState<StatusFilterMode>('all');
@@ -80,7 +89,7 @@ export const DebtView: React.FC = () => {
 
   useEffect(() => {
     setVisibleLimit(50);
-  }, [activeDirection, archiveMode, statusFilter, deferredSearchQuery]);
+  }, [datePreset, customStart, customEnd, activeDirection, archiveMode, statusFilter, deferredSearchQuery]);
 
   // Create / Edit Debt Modal state
   const [debtModalSeq, setDebtModalSeq] = useState(0);
@@ -130,19 +139,31 @@ export const DebtView: React.FC = () => {
   const debtFormId = `${baseFormId}-debt-${debtModalSeq}`;
   const txFormId = `${baseFormId}-tx-${txModalSeq}`;
 
-  const resolvedDebts = useMemo(
+  const periodDebts = useMemo(
+    () => filterRecordsByDateRange(data.debts, datePreset, customStart, customEnd),
+    [data.debts, datePreset, customStart, customEnd]
+  );
+
+  const allResolvedDebts = useMemo(
     () => resolveDebtsWithRepayments(data.debts, data.debtRepayments),
     [data.debts, data.debtRepayments]
   );
 
-  const summary = useMemo(
-    () => calculateDebtSummary(data.debts, data.debtRepayments),
-    [data.debts, data.debtRepayments]
+  const resolvedDebts = useMemo(
+    () => resolveDebtsWithRepayments(periodDebts, data.debtRepayments),
+    [periodDebts, data.debtRepayments]
   );
 
+  const summary = useMemo(
+    () => calculateDebtSummary(periodDebts, data.debtRepayments),
+    [periodDebts, data.debtRepayments]
+  );
+
+  const activePeriodLabel = formatSectionPeriodLabel(datePreset, customStart, customEnd);
+
   const selectedDebtItem = useMemo(
-    () => resolvedDebts.find(item => item.debt.id === selectedDebtId) || null,
-    [resolvedDebts, selectedDebtId]
+    () => allResolvedDebts.find(item => item.debt.id === selectedDebtId) || null,
+    [allResolvedDebts, selectedDebtId]
   );
 
   const itemCategoryOptions = useMemo(() => {
@@ -462,6 +483,16 @@ export const DebtView: React.FC = () => {
         }
       />
 
+      <SectionDateFilterBar
+        preset={datePreset}
+        onPresetChange={setDatePreset}
+        customStart={customStart}
+        customEnd={customEnd}
+        onCustomStartChange={setCustomStart}
+        onCustomEndChange={setCustomEnd}
+        ariaLabel="Filter debt records by date"
+      />
+
       {actionFeedbackError && (
         <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
           {actionFeedbackError}
@@ -592,15 +623,17 @@ export const DebtView: React.FC = () => {
           icon={isReceiveSection ? ArrowDownLeft : ArrowUpRight}
           iconName="debt"
           title={
-            archiveMode === 'archived'
-              ? `No archived ${isReceiveSection ? 'receivable' : 'payable'} debts`
-              : isReceiveSection
-                ? 'No Money to Receive recorded'
-                : 'No Money to Pay recorded'
+            datePreset !== 'all' && data.debts.length > 0
+              ? `No debts recorded in ${activePeriodLabel}`
+              : archiveMode === 'archived'
+                ? `No archived ${isReceiveSection ? 'receivable' : 'payable'} debts`
+                : isReceiveSection
+                  ? 'No Money to Receive recorded'
+                  : 'No Money to Pay recorded'
           }
           description={
-            searchQuery || statusFilter !== 'all'
-              ? 'No debt records match your current search or status filter.'
+            datePreset !== 'all' || searchQuery || statusFilter !== 'all'
+              ? 'No debt records match your active date, search, or status filter.'
               : isReceiveSection
                 ? 'Track money lent (creates Debt Expense now & Debt Collection Income later) or items owed to you.'
                 : 'Track cash borrowed (adds Income & Available Money) or item purchases separately from spending.'

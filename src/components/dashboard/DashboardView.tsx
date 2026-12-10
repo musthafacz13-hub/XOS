@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   TrendingUp,
   TrendingDown,
   Target,
+  Calendar,
   CalendarCheck,
   Plus,
   ArrowUpRight,
@@ -26,6 +27,7 @@ import { formatCurrency, formatHumanDate, getMonthString } from '../../utils/for
 import { formatDashboardPeriodLabel, normalizeDashboardPreset } from '../../utils/dateRangeFilter';
 import { EmptyState } from '../common/EmptyState';
 import { XOSModuleIcon } from '../icons/XOSIcons';
+import { DashboardDateFilterControl } from '../layout/DashboardDateFilterControl';
 import {
   MetricCard,
   PageHeader,
@@ -34,20 +36,18 @@ import {
 } from '../ui';
 
 interface DashboardViewProps {
-  dateFilter: DateRangeFilter;
   onOpenQuickAction: (action?: 'expense' | 'income' | 'attendance' | 'goal' | 'savings') => void;
   onNavigateTab: (tab: any) => void;
-  onEditCustomDateRange?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
-  dateFilter,
   onOpenQuickAction,
-  onNavigateTab,
-  onEditCustomDateRange
+  onNavigateTab
 }) => {
   const { user } = useAuth();
   const data = useXOSData();
+  const [dateFilter, setDateFilter] = useState<DateRangeFilter>({ preset: 'this_month' });
+  const [isDateCustomizeOpen, setIsDateCustomizeOpen] = useState(false);
   const activePreset = normalizeDashboardPreset(dateFilter.preset);
   const periodLabel = formatDashboardPeriodLabel(dateFilter);
   const { fetchDashboardPeriodData, dashboardPeriod } = data;
@@ -298,6 +298,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         }
       />
 
+      {/* Home Period Filter Control */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <DashboardDateFilterControl
+          dateFilter={dateFilter}
+          setDateFilter={setDateFilter}
+          isCustomizeOpen={isDateCustomizeOpen}
+          setIsCustomizeOpen={setIsDateCustomizeOpen}
+          popoverAlign="left"
+        />
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6e6e73]">
+          <Calendar className="w-3.5 h-3.5 text-[#86868b] shrink-0" />
+          <span>{periodLabel}</span>
+        </span>
+      </div>
+
       {/* Architectural Financial Stage */}
       <section aria-label="Financial Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
         {activePreset === 'custom' && (
@@ -305,15 +320,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span>
               Showing <span className="font-medium text-[#1d1d1f]">{periodLabel}</span>
             </span>
-            {onEditCustomDateRange && (
-              <button
-                type="button"
-                onClick={onEditCustomDateRange}
-                className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer"
-              >
-                Edit dates
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setIsDateCustomizeOpen(true)}
+              className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer"
+            >
+              Edit dates
+            </button>
           </div>
         )}
         {periodError && (

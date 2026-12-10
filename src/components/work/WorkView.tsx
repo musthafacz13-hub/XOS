@@ -8,8 +8,9 @@ import {
   SelectableAttendanceStatus
 } from '../../types';
 import {
-  calculateAttendanceStats,
+  calculateAttendanceStatsForRecords,
   calculateDailyEarnedSalary,
+  filterRecordsByDateRange,
   isSalaryConfigured,
   resolveAttendanceDayType,
   resolveAttendanceRecordSalary
@@ -17,6 +18,11 @@ import {
 import { formatCurrency, formatHumanDate, getIstTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import {
+  SectionDateFilterBar,
+  SectionDatePreset,
+  formatSectionPeriodLabel
+} from '../common/SectionDateFilterBar';
 import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
@@ -64,6 +70,9 @@ export const WorkView: React.FC = () => {
   const todayStr = getIstTodayString();
   const [currentYear, setCurrentYear] = useState(() => Number(todayStr.slice(0, 4)));
   const [currentMonth, setCurrentMonth] = useState(() => Number(todayStr.slice(5, 7)) - 1);
+  const [datePreset, setDatePreset] = useState<SectionDatePreset>('this_month');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
 
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -86,16 +95,37 @@ export const WorkView: React.FC = () => {
   const [addonSalary, setAddonSalary] = useState('0');
   const [notes, setNotes] = useState('');
 
-  const currentMonthStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
   const monthName = new Date(currentYear, currentMonth, 1).toLocaleDateString('en-US', {
     month: 'long',
     year: 'numeric'
   });
 
-  const monthlyStats = useMemo(
-    () => calculateAttendanceStats(data.attendance, currentMonthStr),
-    [data.attendance, currentMonthStr]
+  const handleDatePresetChange = (nextPreset: SectionDatePreset) => {
+    setDatePreset(nextPreset);
+    setVisibleLimit(50);
+    const todayYear = Number(todayStr.slice(0, 4));
+    const todayMonthIdx = Number(todayStr.slice(5, 7)) - 1;
+    if (nextPreset === 'today' || nextPreset === 'this_month') {
+      setCurrentYear(todayYear);
+      setCurrentMonth(todayMonthIdx);
+    } else if (nextPreset === 'last_month') {
+      const prev = new Date(todayYear, todayMonthIdx - 1, 1);
+      setCurrentYear(prev.getFullYear());
+      setCurrentMonth(prev.getMonth());
+    }
+  };
+
+  const periodAttendance = useMemo(
+    () => filterRecordsByDateRange(data.attendance, datePreset, customStart, customEnd),
+    [data.attendance, datePreset, customStart, customEnd]
   );
+
+  const periodStats = useMemo(
+    () => calculateAttendanceStatsForRecords(periodAttendance),
+    [periodAttendance]
+  );
+
+  const activePeriodLabel = formatSectionPeriodLabel(datePreset, customStart, customEnd);
 
   const attendanceByDate = useMemo(
     () => new Map(data.attendance.map(r => [r.date, r])),
@@ -103,8 +133,8 @@ export const WorkView: React.FC = () => {
   );
 
   const sortedAttendance = useMemo(
-    () => [...data.attendance].sort((a, b) => b.date.localeCompare(a.date)),
-    [data.attendance]
+    () => [...periodAttendance].sort((a, b) => b.date.localeCompare(a.date)),
+    [periodAttendance]
   );
 
   const [visibleLimit, setVisibleLimit] = useState(50);
@@ -272,6 +302,22 @@ export const WorkView: React.FC = () => {
         }
       />
 
+      <SectionDateFilterBar
+        preset={datePreset}
+        onPresetChange={handleDatePresetChange}
+        customStart={customStart}
+        customEnd={customEnd}
+        onCustomStartChange={(val) => {
+          setCustomStart(val);
+          setVisibleLimit(50);
+        }}
+        onCustomEndChange={(val) => {
+          setCustomEnd(val);
+          setVisibleLimit(50);
+        }}
+        ariaLabel="Filter attendance by date"
+      />
+
       {pageError && (
         <div className="p-3.5 bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] text-xs rounded-2xl flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -288,7 +334,7 @@ export const WorkView: React.FC = () => {
         </div>
       )}
 
-      {/* Today & Monthly Counters Stage */}
+      {/* Today & Period Counters Stage */}
       <section aria-label="Attendance Summary" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           <div className="lg:col-span-4 rounded-2xl p-5 bg-white border border-black/[0.06] flex flex-col justify-between gap-3">
@@ -326,7 +372,7 @@ export const WorkView: React.FC = () => {
             <div className="p-4 sm:p-5 flex flex-col justify-between gap-1">
               <span className="text-xs font-medium text-[#6e6e73]">Full Days</span>
               <div className="text-2xl font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                {monthlyStats.fullDays}
+                {periodStats.fullDays}
               </div>
               <span className="text-[11px] text-[#86868b]">100% daily salary</span>
             </div>
@@ -334,7 +380,7 @@ export const WorkView: React.FC = () => {
             <div className="p-4 sm:p-5 flex flex-col justify-between gap-1">
               <span className="text-xs font-medium text-[#6e6e73]">Half Days</span>
               <div className="text-2xl font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                {monthlyStats.halfDays}
+                {periodStats.halfDays}
               </div>
               <span className="text-[11px] text-[#86868b]">50% daily salary</span>
             </div>
@@ -342,19 +388,19 @@ export const WorkView: React.FC = () => {
             <div className="p-4 sm:p-5 flex flex-col justify-between gap-1">
               <span className="text-xs font-medium text-[#6e6e73]">Absent</span>
               <div className="text-2xl font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                {monthlyStats.absentDays}
+                {periodStats.absentDays}
               </div>
               <span className="text-[11px] text-[#86868b]">
-                {monthlyStats.leaveDays > 0 ? `+ ${monthlyStats.leaveDays} legacy leave` : 'Unpaid absent days'}
+                {periodStats.leaveDays > 0 ? `+ ${periodStats.leaveDays} legacy leave` : 'Unpaid absent days'}
               </span>
             </div>
 
             <div className="p-4 sm:p-5 flex flex-col justify-between gap-1">
               <span className="text-xs font-medium text-[#6e6e73]">Holidays</span>
               <div className="text-2xl font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                {monthlyStats.holidayDays}
+                {periodStats.holidayDays}
               </div>
-              <span className="text-[11px] text-[#86868b]">{monthName}</span>
+              <span className="text-[11px] text-[#86868b] truncate">{activePeriodLabel}</span>
             </div>
           </div>
         </div>
@@ -448,12 +494,16 @@ export const WorkView: React.FC = () => {
       </SectionCard>
 
       {/* Attendance Log */}
-      {data.attendance.length === 0 ? (
+      {sortedAttendance.length === 0 ? (
         <EmptyState
           icon={CalendarCheck}
           iconName="attendance"
-          title="No attendance records yet"
-          description="Mark daily attendance as Present (Full Day or Half Day), Absent, or Holiday to track your monthly salary."
+          title={data.attendance.length > 0 ? 'No attendance records in this period' : 'No attendance records yet'}
+          description={
+            data.attendance.length > 0
+              ? `No attendance entries found for ${activePeriodLabel}. Switch the date filter or mark a day.`
+              : 'Mark daily attendance as Present (Full Day or Half Day), Absent, or Holiday to track your monthly salary.'
+          }
           actionLabel="Mark Today's Attendance"
           onAction={() => openLogModalForDate(todayStr)}
         />

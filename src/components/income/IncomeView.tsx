@@ -3,9 +3,15 @@ import { TrendingUp, History, Plus, Trash2, Edit3 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Income, IncomeSource } from '../../types';
+import { filterRecordsByDateRange } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import {
+  SectionDateFilterBar,
+  SectionDatePreset,
+  formatSectionPeriodLabel
+} from '../common/SectionDateFilterBar';
 import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
@@ -28,6 +34,9 @@ const BAR_COLORS = ['#0071e3', '#1f7a4c', '#1d1d1f', '#5ac8fa', '#6e6e73', '#aea
 export const IncomeView: React.FC = () => {
   const data = useXOSData();
 
+  const [datePreset, setDatePreset] = useState<SectionDatePreset>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedSource, setSelectedSource] = useState<string>('all');
@@ -35,7 +44,7 @@ export const IncomeView: React.FC = () => {
 
   useEffect(() => {
     setVisibleLimit(50);
-  }, [deferredSearchQuery, selectedSource]);
+  }, [datePreset, customStart, customEnd, deferredSearchQuery, selectedSource]);
 
   // Confirmation dialog state
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -147,16 +156,23 @@ export const IncomeView: React.FC = () => {
     [data.salaryPayouts]
   );
 
+  const dateFilteredIncomes = useMemo(
+    () => filterRecordsByDateRange(data.incomes, datePreset, customStart, customEnd),
+    [data.incomes, datePreset, customStart, customEnd]
+  );
+
   const filteredIncomes = useMemo(() => {
     const q = deferredSearchQuery.toLowerCase();
-    return data.incomes.filter(i => {
+    return dateFilteredIncomes.filter(i => {
       if (selectedSource !== 'all' && i.source !== selectedSource) return false;
       if (q) {
         return i.title.toLowerCase().includes(q) || (i.notes && i.notes.toLowerCase().includes(q));
       }
       return true;
     });
-  }, [data.incomes, selectedSource, deferredSearchQuery]);
+  }, [dateFilteredIncomes, selectedSource, deferredSearchQuery]);
+
+  const activePeriodLabel = formatSectionPeriodLabel(datePreset, customStart, customEnd);
 
   const visibleIncomes = useMemo(
     () => filteredIncomes.slice(0, visibleLimit),
@@ -229,11 +245,21 @@ export const IncomeView: React.FC = () => {
         }
       />
 
+      <SectionDateFilterBar
+        preset={datePreset}
+        onPresetChange={setDatePreset}
+        customStart={customStart}
+        customEnd={customEnd}
+        onCustomStartChange={setCustomStart}
+        onCustomEndChange={setCustomEnd}
+        ariaLabel="Filter income by date"
+      />
+
       {/* Unified Summary & Chart Stage */}
       <section aria-label="Revenue Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
-            <span className="text-xs font-medium text-[#6e6e73]">Total Revenue</span>
+            <span className="text-xs font-medium text-[#6e6e73]">Total Revenue · {activePeriodLabel}</span>
             <div>
               <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1f7a4c] leading-tight">
                 {formatCurrency(totalIncomeSum, data.settings.currency)}
@@ -309,10 +335,10 @@ export const IncomeView: React.FC = () => {
         <EmptyState
           icon={TrendingUp}
           iconName="income"
-          title="No income records yet"
+          title={datePreset !== 'all' && data.incomes.length > 0 ? 'No income in this period' : 'No income records yet'}
           description={
-            searchQuery || selectedSource !== 'all'
-              ? 'No revenue records match the active search criteria.'
+            datePreset !== 'all' || searchQuery || selectedSource !== 'all'
+              ? 'No revenue records match the active date or search criteria.'
               : 'Add your salary payments, freelance invoices, or other earnings to calculate your net cash flow.'
           }
           actionLabel="Log Income"

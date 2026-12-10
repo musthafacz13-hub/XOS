@@ -11,7 +11,6 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { useAppUpdates } from './hooks/useAppUpdates';
 import { useXOSData } from './hooks/useXOSData';
-import { DateRangeFilter } from './types';
 import { clearAuthUrlParams } from './utils/authValidation';
 import {
   applySeoConfig,
@@ -157,18 +156,13 @@ function XOSApplication() {
   // Workspace Navigation State
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [collapsed, setCollapsed] = useState(false);
-  const [dateFilter, setDateFilter] = useState<DateRangeFilter>({ preset: 'this_month' });
-  const [isDateCustomizeOpen, setIsDateCustomizeOpen] = useState(false);
   const [isAiActive, setIsAiActive] = useState(false);
 
   useEffect(() => {
-    if (activeTab !== 'dashboard' && isDateCustomizeOpen) {
-      setIsDateCustomizeOpen(false);
-    }
     if (activeTab !== 'ai-agent' && isAiActive) {
       setIsAiActive(false);
     }
-  }, [activeTab, isDateCustomizeOpen, isAiActive]);
+  }, [activeTab, isAiActive]);
 
   // Quick Action Modal State (lazy-mounted on first open)
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
@@ -382,15 +376,8 @@ function XOSApplication() {
 
       {/* Global Top App Header (Unified across Desktop & Mobile) */}
       <Header
-        activeTab={activeTab}
-        dateFilter={dateFilter}
-        setDateFilter={setDateFilter}
-        isDateCustomizeOpen={isDateCustomizeOpen}
-        setIsDateCustomizeOpen={setIsDateCustomizeOpen}
         unreadUpdatesCount={appUpdates.unreadCount}
         onOpenInbox={handleOpenInbox}
-        settings={data.settings}
-        isAiActive={isAiActive}
       />
 
       <div className="flex-1 flex min-w-0">
@@ -417,10 +404,8 @@ function XOSApplication() {
               >
                 {activeTab === 'dashboard' && (
                   <DashboardView
-                    dateFilter={dateFilter}
                     onOpenQuickAction={handleOpenQuickAction}
                     onNavigateTab={setActiveTab}
-                    onEditCustomDateRange={() => setIsDateCustomizeOpen(true)}
                   />
                 )}
 
