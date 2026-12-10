@@ -376,7 +376,7 @@ function XOSApplication() {
 
       {/* Global Top App Header (Unified across Desktop & Mobile) */}
       <Header
-        unreadUpdatesCount={appUpdates.unreadCount}
+        hasUnreadUpdates={appUpdates.hasUnread}
         onOpenInbox={handleOpenInbox}
       />
 
@@ -451,15 +451,11 @@ function XOSApplication() {
             isOpen={isInboxOpen}
             onClose={handleCloseInbox}
             updates={appUpdates.updates}
-            unreadCount={appUpdates.unreadCount}
-            isPublisher={appUpdates.isPublisher}
+            hasUnread={appUpdates.hasUnread}
             isLoading={appUpdates.isLoading}
             error={appUpdates.error}
-            onRefresh={appUpdates.refresh}
             onMarkAsRead={appUpdates.markAsRead}
             onMarkAllAsRead={appUpdates.markAllAsRead}
-            onSaveUpdate={appUpdates.saveUpdate}
-            onSetStatus={appUpdates.setUpdateStatus}
           />
         </Suspense>
       )}

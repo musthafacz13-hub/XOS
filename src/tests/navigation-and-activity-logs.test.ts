@@ -6,10 +6,17 @@ import { buildSectionActivityLogs } from '../utils/activityLogs';
 import {
   countUnreadPublishedUpdates,
   getSuggestedNextVersionNumber,
+  hasUnreadPublishedUpdates,
   sortAppUpdatesNewestFirst
 } from '../services/appUpdatesService';
 import { AppUpdate } from '../types';
 import { filterRecordsByDateRange } from '../utils/calculations';
+import {
+  assertCanPublishRelease,
+  computeNextReleaseVersionNumber,
+  ReleaseAnnouncementManifest,
+  validateReleaseAnnouncementManifest
+} from '../../scripts/releaseAnnouncements';
 
 test('Section-Specific Activity Log Builders & App Updates Utilities', async (t) => {
   await t.test('Builds strictly scoped activity logs for Expenses, Income, Debt, Savings, Attendance, and Salary', () => {
@@ -224,18 +231,46 @@ test('Section-Specific Activity Log Builders & App Updates Utilities', async (t)
     const sidebarSrc = fs.readFileSync(path.join(rootDir, 'src/components/layout/Sidebar.tsx'), 'utf8');
 
     assert.ok(!headerSrc.includes('Log Activity') && !headerSrc.includes('onOpenQuickAction'), 'Global Header removes generic Log Activity button');
-    assert.ok(headerSrc.includes('OVELIS') && headerSrc.includes('Inbox') && headerSrc.includes('unreadUpdatesCount'), 'Global Header displays OVELIS brand with Inbox button and unread state');
+    assert.ok(headerSrc.includes('OVELIS') && headerSrc.includes('Inbox') && headerSrc.includes('hasUnreadUpdates'), 'Global Header displays OVELIS brand with Inbox button and boolean unread dot');
     assert.ok(
-      !headerSrc.includes('useTheme') &&
+      !headerSrc.includes('unreadUpdatesCount') &&
+        !headerSrc.includes('useTheme') &&
         !headerSrc.includes('toggleTheme') &&
         !headerSrc.includes('Sun') &&
         !headerSrc.includes('Moon') &&
         !headerSrc.includes('DashboardDateFilterControl') &&
         !headerSrc.includes('NAV_ITEMS') &&
         !headerSrc.includes('todayStr'),
-      'Global Header contains ONLY OVELIS brand and Inbox action without theme toggles, date filters, or section labels'
+      'Global Header contains ONLY OVELIS brand and Inbox dot indicator without counts, badges, theme toggles, or date filters'
     );
     assert.ok(!sidebarSrc.includes('XOSLogo') && !sidebarSrc.includes('Personal OS'), 'Sidebar removes duplicate OVELIS brand header');
+
+    // Minimal User Inbox invariants: zero manual publisher UI in user-facing client
+    assert.ok(
+      !fs.existsSync(path.join(rootDir, 'src/components/updates/AppUpdatesPublisherPanel.tsx')),
+      'Manual AppUpdatesPublisherPanel UI is completely removed from user-facing frontend'
+    );
+    const inboxModalSrc = fs.readFileSync(path.join(rootDir, 'src/components/updates/AppUpdatesInboxModal.tsx'), 'utf8');
+    assert.ok(
+      !inboxModalSrc.includes('Publish & Manage') &&
+        !inboxModalSrc.includes('Compose New Release Update') &&
+        !inboxModalSrc.includes('AppUpdatesPublisherPanel') &&
+        !inboxModalSrc.includes('isPublisher') &&
+        !inboxModalSrc.includes('onSaveUpdate') &&
+        !inboxModalSrc.includes('onSetStatus') &&
+        !inboxModalSrc.includes('RefreshCw') &&
+        !inboxModalSrc.includes('<select'),
+      'AppUpdatesInboxModal contains ONLY official published announcements without publishing, admin, filter, or refresh controls'
+    );
+
+    const updatesServiceSrc = fs.readFileSync(path.join(rootDir, 'src/services/appUpdatesService.ts'), 'utf8');
+    assert.ok(
+      !updatesServiceSrc.includes('xos_save_app_update') &&
+        !updatesServiceSrc.includes('xos_set_app_update_status') &&
+        !updatesServiceSrc.includes('xos_get_app_updates_publisher_status') &&
+        updatesServiceSrc.includes(".eq('status', 'published')"),
+      'Client appUpdatesService fetches published announcements only and never invokes publisher write RPCs'
+    );
 
     const sectionPairs = [
       ['src/components/expenses/ExpensesView.tsx', 'section="expenses"'],
@@ -341,5 +376,78 @@ test('Section-Specific Activity Log Builders & App Updates Utilities', async (t)
       filterRecordsByDateRange(records, 'custom', '2026-11-01', '2026-12-05', refNow).map((r) => r.id),
       ['2', '3']
     );
+  });
+
+  await t.test('Automatic Release Announcement Workflow validation, version sequencing, and server-only publish guards', () => {
+    const rootDir = process.cwd();
+    assert.ok(fs.existsSync(path.join(rootDir, 'AGENTS.md')), 'Project-level AGENTS.md release rule exists');
+    assert.ok(fs.existsSync(path.join(rootDir, 'scripts/publish-release-announcement.ts')), 'Server-side publish script exists');
+
+    const manifestRaw = fs.readFileSync(path.join(rootDir, 'releases/announcements.json'), 'utf8');
+    const manifest = JSON.parse(manifestRaw) as ReleaseAnnouncementManifest;
+    validateReleaseAnnouncementManifest(manifest);
+    assert.ok(manifest.announcements.length >= 1, 'Manifest contains prepared release announcement');
+
+    // Next version avoids colliding with remote versions
+    assert.strictEqual(computeNextReleaseVersionNumber(manifest, [1, 2, 3]), 4);
+
+    const draftEntry = manifest.announcements[0]!;
+    assert.throws(
+      () =>
+        assertCanPublishRelease(draftEntry, {
+          verifiedDeployment: false,
+          isAuthorizedPublisher: true,
+          remoteExistingVersions: [1]
+        }),
+      /deployment verification/i
+    );
+
+    assert.throws(
+      () =>
+        assertCanPublishRelease(draftEntry, {
+          verifiedDeployment: true,
+          isAuthorizedPublisher: false,
+          remoteExistingVersions: [1]
+        }),
+      /authorized/i
+    );
+
+    assert.throws(
+      () =>
+        assertCanPublishRelease(
+          { ...draftEntry, versionNumber: 2 },
+          {
+            verifiedDeployment: true,
+            isAuthorizedPublisher: true,
+            remoteExistingVersions: [1, 2]
+          }
+        ),
+      /already exists/i
+    );
+
+    const allowed = assertCanPublishRelease(draftEntry, {
+      verifiedDeployment: true,
+      isAuthorizedPublisher: true,
+      remoteExistingVersions: [1, 2]
+    });
+    assert.strictEqual(allowed.nextVersionNumber, 3);
+
+    // Boolean unread helper clears immediately once all published announcements are read
+    const unreadState: AppUpdate[] = [
+      {
+        id: 'a1',
+        versionNumber: 1,
+        versionLabel: 'V1',
+        title: 'First',
+        description: 'Desc',
+        updateType: 'Feature Added',
+        status: 'published',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        isRead: false
+      }
+    ];
+    assert.strictEqual(hasUnreadPublishedUpdates(unreadState), true);
+    assert.strictEqual(hasUnreadPublishedUpdates([{ ...unreadState[0]!, isRead: true }]), false);
   });
 });

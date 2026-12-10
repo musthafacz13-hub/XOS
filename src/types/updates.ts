@@ -42,8 +42,7 @@ export interface SaveAppUpdateInput {
 
 export interface AppUpdatesSnapshot {
   updates: AppUpdate[];
-  unreadCount: number;
-  isPublisher: boolean;
+  hasUnread: boolean;
   isLoading: boolean;
   error: string | null;
 }

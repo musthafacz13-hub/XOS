@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "announcements": [
+    {
+      "releaseKey": "2026-12-10-minimal-updates-inbox",
+      "versionNumber": null,
+      "title": "Minimal Updates Inbox",
+      "description": "Simplified the OVELIS Updates Inbox into a clean announcement feed with a minimal header indicator and immediate read-status updates.",
+      "updateType": "Feature Improved",
+      "changelogDetails": "- Removed publishing controls from the user-facing Updates Inbox so every user sees only official OVELIS release announcements.\n- Simplified the header Inbox icon to show a subtle unread dot that clears as soon as announcements are read.\n- Established an automatic server-side release announcement workflow for future updates.",
+      "status": "draft",
+      "preparedAt": "2026-12-10T10:45:00.000Z",
+      "publishedAt": null
+    }
+  ]
+}

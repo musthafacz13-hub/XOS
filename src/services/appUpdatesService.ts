@@ -3,8 +3,7 @@ import {
   APP_UPDATE_TYPES,
   AppUpdate,
   AppUpdateStatus,
-  AppUpdateType,
-  SaveAppUpdateInput
+  AppUpdateType
 } from '../types';
 import { sanitizeDatabaseErrorMessage } from '../utils/authValidation';
 
@@ -65,6 +64,10 @@ export function countUnreadPublishedUpdates(updates: AppUpdate[]): number {
   return updates.filter(u => u.status === 'published' && !u.isRead).length;
 }
 
+export function hasUnreadPublishedUpdates(updates: AppUpdate[]): boolean {
+  return updates.some(u => u.status === 'published' && !u.isRead);
+}
+
 export function getSuggestedNextVersionNumber(updates: AppUpdate[]): number {
   const maxVersion = updates.reduce((max, item) => Math.max(max, item.versionNumber || 0), 0);
   return maxVersion + 1;
@@ -106,24 +109,16 @@ export function formatAppUpdateTimestamp(isoTimestamp?: string): {
   };
 }
 
-function getLocalUpdatesStore(): AppUpdate[] {
+function getLocalPublishedUpdates(): AppUpdate[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(LOCAL_UPDATES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is AppUpdate => Boolean(item && item.status === 'published'));
   } catch {
     return [];
-  }
-}
-
-function saveLocalUpdatesStore(updates: AppUpdate[]) {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(LOCAL_UPDATES_KEY, JSON.stringify(updates));
-  } catch {
-    // Ignore storage write errors
   }
 }
 
@@ -153,46 +148,32 @@ function isSchemaMissingError(error: unknown): boolean {
   return /relation .*app_updates.* does not exist|could not find the function public\.xos_.*app_update/i.test(msg);
 }
 
-function mapAppUpdateRpcError(error: unknown, fallback: string): string {
-  const raw = String((error as { message?: string })?.message || error || '');
-  if (/Version V\d+ already exists/i.test(raw)) {
-    return raw;
-  }
-  if (/Unauthorized: only authorized publishers/i.test(raw)) {
-    return 'Only authorized publishers can manage app updates.';
-  }
-  if (/Update (title|description)|Version number|Invalid update/i.test(raw)) {
-    return raw;
-  }
-  if (isSchemaMissingError(error)) {
-    return 'App Updates database migration has not been applied yet.';
-  }
-  return sanitizeDatabaseErrorMessage(error, fallback);
-}
-
 class AppUpdatesService {
-  async fetchInboxState(userId: string): Promise<{
+  /**
+   * Fetches ONLY published official announcements and read receipts for the authenticated user.
+   * Normal client sessions never fetch drafts/archived updates and never publish announcements.
+   */
+  async fetchPublishedUpdates(userId: string): Promise<{
     updates: AppUpdate[];
-    isPublisher: boolean;
     schemaUnavailable?: boolean;
   }> {
     if (!userId) {
-      return { updates: [], isPublisher: false };
+      return { updates: [] };
     }
 
     if (!isSupabaseConfigured) {
       const readIds = getLocalReadIds(userId);
       const updates = sortAppUpdatesNewestFirst(
-        getLocalUpdatesStore().map(u => ({ ...u, isRead: readIds.has(u.id) }))
+        getLocalPublishedUpdates().map(u => ({ ...u, isRead: readIds.has(u.id) }))
       );
-      return { updates, isPublisher: false };
+      return { updates };
     }
 
-    const [publisherRes, updatesRes, readsRes] = await Promise.all([
-      supabase.rpc('xos_get_app_updates_publisher_status'),
+    const [updatesRes, readsRes] = await Promise.all([
       supabase
         .from('app_updates')
         .select('id, version_number, version_label, title, description, update_type, changelog_details, status, published_at, created_at, updated_at')
+        .eq('status', 'published')
         .order('published_at', { ascending: false, nullsFirst: false })
         .order('version_number', { ascending: false }),
       supabase
@@ -203,24 +184,26 @@ class AppUpdatesService {
 
     if (updatesRes.error) {
       if (isSchemaMissingError(updatesRes.error)) {
-        return { updates: [], isPublisher: false, schemaUnavailable: true };
+        return { updates: [], schemaUnavailable: true };
       }
-      throw new Error(mapAppUpdateRpcError(updatesRes.error, 'Could not load app updates.'));
+      throw new Error(sanitizeDatabaseErrorMessage(updatesRes.error, 'Could not load app updates.'));
     }
 
-    const isPublisher = !publisherRes.error && Boolean(publisherRes.data);
+    if (readsRes.error && !isSchemaMissingError(readsRes.error)) {
+      throw new Error(sanitizeDatabaseErrorMessage(readsRes.error, 'Could not load read status.'));
+    }
+
     const readIds = new Set<string>(
       (readsRes.data || []).map((row: { update_id: string }) => row.update_id)
     );
 
     const mapped = sortAppUpdatesNewestFirst(
-      ((updatesRes.data || []) as DbAppUpdateRow[]).map(row => mapDbRowToAppUpdate(row, readIds))
+      ((updatesRes.data || []) as DbAppUpdateRow[])
+        .map(row => mapDbRowToAppUpdate(row, readIds))
+        .filter(item => item.status === 'published')
     );
 
-    return {
-      updates: isPublisher ? mapped : mapped.filter(item => item.status === 'published'),
-      isPublisher
-    };
+    return { updates: mapped };
   }
 
   async markAsRead(userId: string, updateId: string): Promise<void> {
@@ -237,7 +220,7 @@ class AppUpdatesService {
       p_update_id: updateId
     });
     if (error && !isSchemaMissingError(error)) {
-      throw new Error(mapAppUpdateRpcError(error, 'Could not mark update as read.'));
+      throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not mark announcement as read.'));
     }
   }
 
@@ -246,132 +229,15 @@ class AppUpdatesService {
 
     if (!isSupabaseConfigured) {
       const readIds = getLocalReadIds(userId);
-      getLocalUpdatesStore()
-        .filter(u => u.status === 'published')
-        .forEach(u => readIds.add(u.id));
+      getLocalPublishedUpdates().forEach(u => readIds.add(u.id));
       saveLocalReadIds(userId, readIds);
       return;
     }
 
     const { error } = await supabase.rpc('xos_mark_all_app_updates_read');
     if (error && !isSchemaMissingError(error)) {
-      throw new Error(mapAppUpdateRpcError(error, 'Could not mark all updates as read.'));
+      throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not mark all announcements as read.'));
     }
-  }
-
-  async saveUpdate(userId: string, input: SaveAppUpdateInput): Promise<AppUpdate> {
-    if (!userId) {
-      throw new Error('Authentication required.');
-    }
-
-    if (!isSupabaseConfigured) {
-      const existingList = getLocalUpdatesStore();
-      const nowIso = new Date().toISOString();
-      const nextVersion =
-        input.versionNumber ??
-        (input.id
-          ? existingList.find(item => item.id === input.id)?.versionNumber
-          : undefined) ??
-        getSuggestedNextVersionNumber(existingList);
-
-      if (existingList.some(item => item.versionNumber === nextVersion && item.id !== input.id)) {
-        throw new Error(`Version V${nextVersion} already exists. Choose a unique version number.`);
-      }
-
-      if (input.id) {
-        const updatedList = existingList.map(item =>
-          item.id === input.id
-            ? {
-                ...item,
-                versionNumber: nextVersion,
-                versionLabel: `V${nextVersion}`,
-                title: input.title.trim(),
-                description: input.description.trim(),
-                updateType: input.updateType,
-                changelogDetails: input.changelogDetails?.trim() || undefined,
-                status: input.status,
-                publishedAt:
-                  input.status === 'published' ? item.publishedAt || nowIso : item.publishedAt,
-                updatedAt: nowIso
-              }
-            : item
-        );
-        saveLocalUpdatesStore(updatedList);
-        const found = updatedList.find(item => item.id === input.id);
-        if (!found) throw new Error('App update not found.');
-        return found;
-      }
-
-      const created: AppUpdate = {
-        id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `upd_${Date.now()}`,
-        versionNumber: nextVersion,
-        versionLabel: `V${nextVersion}`,
-        title: input.title.trim(),
-        description: input.description.trim(),
-        updateType: input.updateType,
-        changelogDetails: input.changelogDetails?.trim() || undefined,
-        status: input.status,
-        publishedAt: input.status === 'published' ? nowIso : undefined,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        isRead: false
-      };
-      saveLocalUpdatesStore([created, ...existingList]);
-      return created;
-    }
-
-    const { data, error } = await supabase.rpc('xos_save_app_update', {
-      p_id: input.id || null,
-      p_version_number: input.versionNumber ?? null,
-      p_title: input.title.trim(),
-      p_description: input.description.trim(),
-      p_update_type: input.updateType,
-      p_changelog_details: input.changelogDetails?.trim() || null,
-      p_status: input.status
-    });
-
-    if (error || !data) {
-      throw new Error(mapAppUpdateRpcError(error, 'Could not save app update.'));
-    }
-
-    const readIds = new Set<string>();
-    return mapDbRowToAppUpdate(data as DbAppUpdateRow, readIds);
-  }
-
-  async setUpdateStatus(userId: string, updateId: string, status: AppUpdateStatus): Promise<AppUpdate> {
-    if (!userId) {
-      throw new Error('Authentication required.');
-    }
-
-    if (!isSupabaseConfigured) {
-      const existingList = getLocalUpdatesStore();
-      const nowIso = new Date().toISOString();
-      const updatedList = existingList.map(item =>
-        item.id === updateId
-          ? {
-              ...item,
-              status,
-              publishedAt: status === 'published' ? item.publishedAt || nowIso : item.publishedAt,
-              updatedAt: nowIso
-            }
-          : item
-      );
-      saveLocalUpdatesStore(updatedList);
-      const found = updatedList.find(item => item.id === updateId);
-      if (!found) throw new Error('App update not found.');
-      return found;
-    }
-
-    const { data, error } = await supabase.rpc('xos_set_app_update_status', {
-      p_id: updateId,
-      p_status: status
-    });
-
-    if (error || !data) {
-      throw new Error(mapAppUpdateRpcError(error, 'Could not update announcement status.'));
-    }
-
-    return mapDbRowToAppUpdate(data as DbAppUpdateRow, new Set<string>());
   }
 }
 

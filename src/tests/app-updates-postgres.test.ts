@@ -306,5 +306,55 @@ test('App Updates Inbox & Publisher PostgreSQL RLS + RPC Security Suite', async 
       db.query<{ update_id: string }>(`SELECT update_id FROM public.app_update_reads`)
     );
     assert.strictEqual(userBReadsAfter.rows.length, 2);
+
+    // User A still has 1 unread published update (V1) while User B has 0 unread
+    const userAUnread = await asRoleUser(db, 'authenticated', REGULAR_USER_A, {}, () =>
+      db.query<{ unread_count: string }>(
+        `SELECT COUNT(*)::text AS unread_count
+         FROM public.app_updates u
+         LEFT JOIN public.app_update_reads r ON r.update_id = u.id
+         WHERE u.status = 'published' AND r.update_id IS NULL`
+      )
+    );
+    assert.strictEqual(Number(userAUnread.rows[0]?.unread_count), 1);
+
+    const userBUnread = await asRoleUser(db, 'authenticated', REGULAR_USER_B, {}, () =>
+      db.query<{ unread_count: string }>(
+        `SELECT COUNT(*)::text AS unread_count
+         FROM public.app_updates u
+         LEFT JOIN public.app_update_reads r ON r.update_id = u.id
+         WHERE u.status = 'published' AND r.update_id IS NULL`
+      )
+    );
+    assert.strictEqual(Number(userBUnread.rows[0]?.unread_count), 0);
+
+    // User A reads V1 -> unread dot clears immediately (0 unread)
+    const v1Id = updatesRes.rows.find(r => r.version_label === 'V1')!.id;
+    await asRoleUser(db, 'authenticated', REGULAR_USER_A, {}, () =>
+      db.query(`SELECT public.xos_mark_app_update_read($1)`, [v1Id])
+    );
+    const userAUnreadAfter = await asRoleUser(db, 'authenticated', REGULAR_USER_A, {}, () =>
+      db.query<{ unread_count: string }>(
+        `SELECT COUNT(*)::text AS unread_count
+         FROM public.app_updates u
+         LEFT JOIN public.app_update_reads r ON r.update_id = u.id
+         WHERE u.status = 'published' AND r.update_id IS NULL`
+      )
+    );
+    assert.strictEqual(Number(userAUnreadAfter.rows[0]?.unread_count), 0);
+
+    // Archiving V1 removes it from normal users' feed without touching V2
+    await asRoleUser(db, 'authenticated', PUBLISHER_ID, {}, () =>
+      db.query(`SELECT * FROM public.xos_set_app_update_status($1, 'archived')`, [v1Id])
+    );
+    const visibleAfterArchive = await asRoleUser(db, 'authenticated', REGULAR_USER_A, {}, () =>
+      db.query<{ version_label: string }>(
+        `SELECT version_label FROM public.app_updates ORDER BY version_number DESC`
+      )
+    );
+    assert.deepStrictEqual(
+      visibleAfterArchive.rows.map(r => r.version_label),
+      ['V2']
+    );
   });
 });
