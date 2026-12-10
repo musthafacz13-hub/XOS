@@ -4556,6 +4556,7 @@ export const repository = {
           user_id: ctx.user.id,
           person_name: personName,
           direction,
+          debt_type: debtType,
           original_amount: roundedAmount,
           debt_date: input.date,
           due_date: input.dueDate || null,

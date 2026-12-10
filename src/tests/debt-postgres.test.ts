@@ -783,6 +783,41 @@ test('Disposable PostgreSQL verification: 20261208 migration, accounting invaria
       /Cannot change debt accounting type/i
     );
 
+    // d) Direct INSERT omitting debt_type resolves receive->receivable and pay->legacy cleanly (no DEFAULT 'legacy' conflict),
+    //    while explicit direction='receive' + debt_type='legacy' is still rejected
+    const directOmitted = await asUser(db, USER_A, async () => {
+      const rRecv = await db.query<{ id: string; debt_type: string }>(
+        `INSERT INTO public.debts (user_id, person_name, direction, original_amount, debt_date)
+         VALUES ($1, 'Direct Recv', 'receive', 250, '2026-12-09')
+         RETURNING id, debt_type`,
+        [USER_A]
+      );
+      const rPay = await db.query<{ id: string; debt_type: string }>(
+        `INSERT INTO public.debts (user_id, person_name, direction, original_amount, debt_date)
+         VALUES ($1, 'Direct Pay', 'pay', 350, '2026-12-09')
+         RETURNING id, debt_type`,
+        [USER_A]
+      );
+      return { recv: rRecv.rows[0], pay: rPay.rows[0] };
+    });
+    assert.equal(directOmitted.recv.debt_type, 'receivable');
+    assert.equal(directOmitted.pay.debt_type, 'legacy');
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `INSERT INTO public.debts (user_id, person_name, direction, debt_type, original_amount, debt_date)
+             VALUES ($1, 'Mismatch', 'receive', 'legacy', 100, '2026-12-09')`,
+            [USER_A]
+          )
+        ),
+      /Cash Borrowed and legacy payable types only apply to Money to Pay debts/i
+    );
+    await asUser(db, USER_A, async () => {
+      await db.query(`SELECT public.xos_delete_debt($1)`, [directOmitted.recv.id]);
+      await db.query(`SELECT public.xos_delete_debt($1)`, [directOmitted.pay.id]);
+    });
+
     // 11. Origin Expense/Debt Bidirectional Edit Sync & Custom Note Preservation
     const creditSync = await asUser(db, USER_A, async () => {
       const r = await db.query<{ res: any }>(

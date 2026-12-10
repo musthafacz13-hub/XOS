@@ -42,13 +42,31 @@ BEGIN
     ('debts', 'direction'),
     ('debts', 'original_amount'),
     ('debts', 'debt_date'),
+    ('debts', 'due_date'),
+    ('debts', 'notes'),
     ('debts', 'status'),
     ('debts', 'is_archived'),
+    ('debts', 'archived_at'),
     ('debt_repayments', 'id'),
     ('debt_repayments', 'debt_id'),
     ('debt_repayments', 'user_id'),
     ('debt_repayments', 'amount'),
-    ('debt_repayments', 'transaction_date')
+    ('debt_repayments', 'transaction_date'),
+    ('debt_repayments', 'payment_method'),
+    ('debt_repayments', 'notes'),
+    ('expenses', 'id'),
+    ('expenses', 'user_id'),
+    ('expenses', 'title'),
+    ('expenses', 'amount'),
+    ('expenses', 'category'),
+    ('expenses', 'payment_method'),
+    ('expenses', 'notes'),
+    ('incomes', 'id'),
+    ('incomes', 'user_id'),
+    ('incomes', 'title'),
+    ('incomes', 'amount'),
+    ('incomes', 'source'),
+    ('incomes', 'notes')
   ) AS req(tbl, col)
   WHERE NOT EXISTS (
     SELECT 1
@@ -361,7 +379,7 @@ BEGIN
     END;
 
     ALTER TABLE public.debts
-      ALTER COLUMN debt_type SET DEFAULT 'legacy',
+      ALTER COLUMN debt_type DROP DEFAULT,
       ALTER COLUMN debt_type SET NOT NULL;
 
     IF EXISTS (
@@ -1467,7 +1485,7 @@ DECLARE
   v_notes TEXT := btrim(COALESCE(p_notes, ''));
   v_item_title TEXT := NULLIF(btrim(COALESCE(p_item_title, '')), '');
   v_category TEXT := COALESCE(NULLIF(btrim(COALESCE(p_expense_category, '')), ''), 'Other');
-  v_method TEXT := COALESCE(NULLIF(btrim(COALESCE(p_payment_method, '')), ''), 'Credit Card');
+  v_method TEXT := left(COALESCE(NULLIF(btrim(COALESCE(p_payment_method, '')), ''), 'Credit Card'), 30);
   v_time TIME := COALESCE(p_debt_time, '12:00:00'::time);
   v_idem TEXT := NULLIF(btrim(COALESCE(p_idempotency_key, '')), '');
   v_debt RECORD;
@@ -1760,7 +1778,7 @@ DECLARE
   v_paid NUMERIC(12, 2);
   v_amount NUMERIC(12, 2);
   v_idem TEXT := NULLIF(btrim(COALESCE(p_idempotency_key, '')), '');
-  v_method TEXT := COALESCE(NULLIF(btrim(COALESCE(p_payment_method, '')), ''), 'Cash');
+  v_method TEXT := left(COALESCE(NULLIF(btrim(COALESCE(p_payment_method, '')), ''), 'Cash'), 30);
   v_notes TEXT := btrim(COALESCE(p_notes, ''));
   v_expense_id UUID := NULL;
   v_income_id UUID := NULL;
