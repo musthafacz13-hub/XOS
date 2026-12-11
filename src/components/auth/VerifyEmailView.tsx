@@ -151,7 +151,7 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
                 action="resend_verification"
                 onTokenChange={(token) => {
                   setCaptchaToken(token);
-                  if (token && resendNotice?.type === 'error' && resendNotice.text.includes('security verification')) {
+                  if (token && resendNotice?.type === 'error' && resendNotice.text.toLowerCase().includes('security verification')) {
                     setResendNotice(null);
                   }
                 }}

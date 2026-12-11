@@ -465,7 +465,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Coalesce duplicate in-flight registration attempts
     return apiOptimization.coalesce(`auth:signup:${cleanEmail}`, async () => {
       try {
-        const redirectUrl = `${window.location.origin}/auth/callback`;
+        const redirectUrl = getValidatedOAuthRedirectUrl();
         if (shouldUseAuthGateway()) {
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before continuing.' };
@@ -582,7 +582,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return apiOptimization.coalesce(`auth:magiclink:${cleanEmail}`, async () => {
       try {
-        const redirectUrl = `${window.location.origin}/auth/callback`;
+        const redirectUrl = getValidatedOAuthRedirectUrl();
         if (shouldUseAuthGateway()) {
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before continuing.' };
@@ -682,7 +682,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return apiOptimization.coalesce(`auth:resend:${cleanEmail}`, async () => {
       try {
-        const redirectUrl = `${window.location.origin}/auth/callback`;
+        const redirectUrl = getValidatedOAuthRedirectUrl();
         if (shouldUseAuthGateway()) {
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before continuing.' };
@@ -755,7 +755,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return apiOptimization.coalesce(`auth:reset:${cleanEmail}`, async () => {
       try {
-        const redirectUrl = `${window.location.origin}/auth/callback?type=recovery`;
+        const redirectUrl = `${getValidatedOAuthRedirectUrl()}?type=recovery`;
         if (shouldUseAuthGateway()) {
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before continuing.' };

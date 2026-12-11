@@ -253,7 +253,31 @@ function sanitizeUpstreamMessage(rawMsg: string): string {
   return 'Authentication request could not be completed. Please try again.';
 }
 
+const MAX_LOCAL_CACHE_ENTRIES = 5000;
+
+function pruneAndCapLocalCaches(nowMs: number): void {
+  if (localConsumedTokens.size >= MAX_LOCAL_CACHE_ENTRIES) {
+    for (const [k, exp] of localConsumedTokens.entries()) {
+      if (exp <= nowMs) localConsumedTokens.delete(k);
+    }
+    if (localConsumedTokens.size >= MAX_LOCAL_CACHE_ENTRIES) {
+      localConsumedTokens.clear();
+    }
+  }
+  if (localRateBuckets.size >= MAX_LOCAL_CACHE_ENTRIES) {
+    for (const [k, bucket] of localRateBuckets.entries()) {
+      if (bucket.windowResetAt <= nowMs && bucket.blockedUntil <= nowMs) {
+        localRateBuckets.delete(k);
+      }
+    }
+    if (localRateBuckets.size >= MAX_LOCAL_CACHE_ENTRIES) {
+      localRateBuckets.clear();
+    }
+  }
+}
+
 function checkLocalMemoryRate(key: string, maxRequests: number, windowSec: number, blockSec: number, nowMs: number) {
+  pruneAndCapLocalCaches(nowMs);
   const existing = localRateBuckets.get(key);
   if (existing && existing.blockedUntil > nowMs) {
     return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((existing.blockedUntil - nowMs) / 1000)) };
@@ -418,71 +442,8 @@ export async function handleAuthCaptchaEdgeRequest(
     }
   }
 
-  const identifierHash = (await sha256Hex(typedAction === 'reset_password' ? recoveryUserId : rawEmail)).slice(0, 24);
-
-  const rules =
-    typedAction === 'login'
-      ? [
-          { key: `auth:login:ip:${ipHash}`, max: 20, win: 900, blk: 900, msg: 'Too many login attempts from this network. Please wait before trying again.' },
-          { key: `auth:login:id:${ipHash}:${identifierHash}`, max: 8, win: 900, blk: 900, msg: 'Too many login attempts for this account. Please wait a moment before trying again.' }
-        ]
-      : typedAction === 'signup'
-      ? [
-          { key: `auth:signup:ip:${ipHash}`, max: 8, win: 3600, blk: 1800, msg: 'Too many registration attempts. Please wait before trying again.' },
-          { key: `auth:signup:id:${identifierHash}`, max: 3, win: 3600, blk: 1800, msg: 'Too many registration attempts for this email. Please wait before trying again.' }
-        ]
-      : typedAction === 'reset_password'
-      ? [
-          { key: `auth:reset_password:ip:${ipHash}`, max: 10, win: 900, blk: 900, msg: 'Too many password update attempts. Please wait a moment and try again.' },
-          { key: `auth:reset_password:id:${identifierHash}`, max: 5, win: 900, blk: 900, msg: 'Too many password update attempts. Please wait before trying again.' }
-        ]
-      : [
-          { key: `auth:${typedAction}:ip:${ipHash}`, max: 6, win: 3600, blk: 900, msg: 'Too many email requests. Please wait before requesting another link.' },
-          { key: `auth:${typedAction}:cd:${identifierHash}`, max: 1, win: 60, blk: 60, msg: 'Please wait 60 seconds before requesting another email link.' },
-          { key: `auth:${typedAction}:hr:${identifierHash}`, max: 2, win: 3600, blk: 3600, msg: 'Email sending limit reached (2 emails/hour on the current plan). Please wait before requesting another email.' }
-        ];
-
-  for (const rule of rules) {
-    let checkedPg = false;
-    if (serviceRoleKey) {
-      const rlRes = await fetchImpl(`${supabaseUrl}/rest/v1/rpc/xos_check_auth_rate_limit`, {
-        method: 'POST',
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          p_bucket_key: rule.key,
-          p_max_requests: rule.max,
-          p_window_seconds: rule.win,
-          p_block_seconds: rule.blk
-        }),
-        signal: AbortSignal.timeout(4000)
-      }).catch(() => null);
-      if (rlRes && rlRes.ok) {
-        const rows = (await rlRes.json().catch(() => [])) as Array<{ allowed?: boolean; retry_after_seconds?: number }>;
-        const row = Array.isArray(rows) ? rows[0] : rows;
-        if (row && typeof row.allowed === 'boolean') {
-          checkedPg = true;
-          if (!row.allowed) {
-            const retryAfter = Math.max(1, Number(row.retry_after_seconds || 60));
-            void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'rate_limited', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
-            return jsonResponse(429, { error: rule.msg, code: 'rate_limited', retryAfterSeconds: retryAfter }, origin, deps, { 'Retry-After': String(retryAfter) });
-          }
-        }
-      }
-    }
-    if (!checkedPg) {
-      const mem = checkLocalMemoryRate(rule.key, rule.max, rule.win, rule.blk, nowMs);
-      if (!mem.allowed) {
-        void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'rate_limited', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
-        return jsonResponse(429, { error: rule.msg, code: 'rate_limited', retryAfterSeconds: mem.retryAfterSec }, origin, deps, { 'Retry-After': String(mem.retryAfterSec) });
-      }
-    }
-  }
-
   // Never trust client-supplied captchaVerified=true flags; require raw single-use Turnstile token
+  // Check presence/format BEFORE mutating any rate-limit buckets so bots lacking tokens cannot DoS victim emails.
   const rawToken = typeof body.captchaToken === 'string' ? body.captchaToken.trim() : '';
   if (!rawToken || rawToken.length > MAX_TOKEN_LENGTH || /\s/.test(rawToken)) {
     return jsonResponse(
@@ -493,6 +454,91 @@ export async function handleAuthCaptchaEdgeRequest(
     );
   }
 
+  const identifierHash = (await sha256Hex(typedAction === 'reset_password' ? recoveryUserId : rawEmail)).slice(0, 24);
+
+  type RateRule = { key: string; max: number; win: number; blk: number; msg: string };
+
+  const preVerificationIpRules: RateRule[] =
+    typedAction === 'login'
+      ? [
+          { key: `auth:login:ip:${ipHash}`, max: 20, win: 900, blk: 900, msg: 'Too many login attempts from this network. Please wait before trying again.' },
+          { key: `auth:login:id:${ipHash}:${identifierHash}`, max: 8, win: 900, blk: 900, msg: 'Too many login attempts for this account. Please wait a moment before trying again.' }
+        ]
+      : typedAction === 'signup'
+      ? [
+          { key: `auth:signup:ip:${ipHash}`, max: 8, win: 3600, blk: 1800, msg: 'Too many registration attempts. Please wait before trying again.' }
+        ]
+      : typedAction === 'reset_password'
+      ? [
+          { key: `auth:reset_password:ip:${ipHash}`, max: 10, win: 900, blk: 900, msg: 'Too many password update attempts. Please wait a moment and try again.' }
+        ]
+      : [
+          { key: `auth:${typedAction}:ip:${ipHash}`, max: 6, win: 3600, blk: 900, msg: 'Too many email requests. Please wait before requesting another link.' }
+        ];
+
+  const postVerificationIdentifierRules: RateRule[] =
+    typedAction === 'login'
+      ? []
+      : typedAction === 'signup'
+      ? [
+          { key: `auth:signup:id:${identifierHash}`, max: 3, win: 3600, blk: 1800, msg: 'Too many registration attempts for this email. Please wait before trying again.' }
+        ]
+      : typedAction === 'reset_password'
+      ? [
+          { key: `auth:reset_password:id:${identifierHash}`, max: 5, win: 900, blk: 900, msg: 'Too many password update attempts. Please wait before trying again.' }
+        ]
+      : [
+          { key: `auth:${typedAction}:cd:${identifierHash}`, max: 1, win: 60, blk: 60, msg: 'Please wait 60 seconds before requesting another email link.' },
+          { key: `auth:${typedAction}:hr:${identifierHash}`, max: 2, win: 3600, blk: 3600, msg: 'Email sending limit reached (2 emails/hour on the current plan). Please wait before requesting another email.' }
+        ];
+
+  const enforceRules = async (rulesToCheck: RateRule[]): Promise<Response | null> => {
+    for (const rule of rulesToCheck) {
+      let checkedPg = false;
+      if (serviceRoleKey) {
+        const rlRes = await fetchImpl(`${supabaseUrl}/rest/v1/rpc/xos_check_auth_rate_limit`, {
+          method: 'POST',
+          headers: {
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            p_bucket_key: rule.key,
+            p_max_requests: rule.max,
+            p_window_seconds: rule.win,
+            p_block_seconds: rule.blk
+          }),
+          signal: AbortSignal.timeout(4000)
+        }).catch(() => null);
+        if (rlRes && rlRes.ok) {
+          const rows = (await rlRes.json().catch(() => [])) as Array<{ allowed?: boolean; retry_after_seconds?: number }>;
+          const row = Array.isArray(rows) ? rows[0] : rows;
+          if (row && typeof row.allowed === 'boolean') {
+            checkedPg = true;
+            if (!row.allowed) {
+              const retryAfter = Math.max(1, Number(row.retry_after_seconds || 60));
+              void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'rate_limited', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+              return jsonResponse(429, { error: rule.msg, code: 'rate_limited', retryAfterSeconds: retryAfter }, origin, deps, { 'Retry-After': String(retryAfter) });
+            }
+          }
+        }
+      }
+      if (!checkedPg) {
+        const mem = checkLocalMemoryRate(rule.key, rule.max, rule.win, rule.blk, nowMs);
+        if (!mem.allowed) {
+          void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'rate_limited', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+          return jsonResponse(429, { error: rule.msg, code: 'rate_limited', retryAfterSeconds: mem.retryAfterSec }, origin, deps, { 'Retry-After': String(mem.retryAfterSec) });
+        }
+      }
+    }
+    return null;
+  };
+
+  const preBlocked = await enforceRules(preVerificationIpRules);
+  if (preBlocked) return preBlocked;
+
+  pruneAndCapLocalCaches(nowMs);
   const tokenHash = await sha256Hex(rawToken);
   const existingExp = localConsumedTokens.get(tokenHash);
   if (existingExp && existingExp > nowMs) {
@@ -596,6 +642,11 @@ export async function handleAuthCaptchaEdgeRequest(
       return jsonResponse(403, { error: 'Your security verification has expired. Please complete the check again.', code: 'captcha_expired' }, origin, deps);
     }
   }
+
+  // Enforce global per-email/account cooldown & quota ONLY after Turnstile verification succeeds
+  // so unauthenticated bots with invalid/missing tokens cannot lock out legitimate users.
+  const postBlocked = await enforceRules(postVerificationIdentifierRules);
+  if (postBlocked) return postBlocked;
 
   if (typedAction === 'reset_password') {
     return jsonResponse(200, { ok: true, verified: true }, origin, deps);

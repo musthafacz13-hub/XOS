@@ -264,7 +264,7 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
             action="reset_password"
             onTokenChange={(token) => {
               setCaptchaToken(token);
-              if (token && errorMessage?.includes('security verification')) {
+              if (token && errorMessage?.toLowerCase().includes('security verification')) {
                 setErrorMessage(null);
               }
             }}

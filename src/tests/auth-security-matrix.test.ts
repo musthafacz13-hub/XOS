@@ -204,8 +204,9 @@ function runSecurityMatrixTests() {
   assert(
     !authContextSrc.includes('searchParams.get(\'next\')') &&
       !authContextSrc.includes('searchParams.get(\'redirect\')') &&
-      authContextSrc.includes('`${window.location.origin}/auth/callback`'),
-    'All auth redirects are pinned to same-origin /auth/callback without arbitrary redirect parameters'
+      authContextSrc.includes('getValidatedOAuthRedirectUrl()') &&
+      !authContextSrc.includes('`${window.location.origin}/auth/callback`'),
+    'All auth redirects use allowlisted getValidatedOAuthRedirectUrl() without arbitrary redirect parameters'
   );
   assert(
     isSafeExternalUrl('https://xos-chi.vercel.app/auth/callback') !== undefined &&

@@ -159,7 +159,7 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
               action="magic_link"
               onTokenChange={(token) => {
                 setCaptchaToken(token);
-                if (token && errorMessage?.includes('security verification')) {
+                if (token && errorMessage?.toLowerCase().includes('security verification')) {
                   setErrorMessage(null);
                 }
               }}
@@ -237,7 +237,7 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
             action="magic_link"
             onTokenChange={(token) => {
               setCaptchaToken(token);
-              if (token && errorMessage?.includes('security verification')) {
+              if (token && errorMessage?.toLowerCase().includes('security verification')) {
                 setErrorMessage(null);
               }
             }}

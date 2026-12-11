@@ -74,16 +74,24 @@ export const ForgotPasswordView: React.FC<ForgotPasswordViewProps> = ({ onNaviga
       if (!mountedRef.current) return;
 
       // Preserve anti-enumeration for nonexistent accounts, while surfacing connectivity/config/rate/captcha errors
+      const lowerError = (error || '').toLowerCase();
       const isOperationalError = Boolean(
         error &&
-        (error.includes('credentials') ||
-          error.includes('timed out') ||
-          error.includes('interrupted') ||
-          error.includes('Network connection') ||
-          error.includes('Too many attempts') ||
-          error.includes('Please wait') ||
-          error.includes('Email sending limit') ||
-          error.includes('Security verification'))
+        (lowerError.includes('credentials') ||
+          lowerError.includes('timed out') ||
+          lowerError.includes('interrupted') ||
+          lowerError.includes('network connection') ||
+          lowerError.includes('too many') ||
+          lowerError.includes('please wait') ||
+          lowerError.includes('rate limit') ||
+          lowerError.includes('email sending limit') ||
+          lowerError.includes('security verification') ||
+          lowerError.includes('expired') ||
+          lowerError.includes('already been used') ||
+          lowerError.includes('unavailable') ||
+          lowerError.includes('hostname') ||
+          lowerError.includes('could not be completed') ||
+          lowerError.includes('unexpected authentication error'))
       );
 
       if (isOperationalError && error) {
@@ -151,7 +159,7 @@ export const ForgotPasswordView: React.FC<ForgotPasswordViewProps> = ({ onNaviga
               action="forgot_password"
               onTokenChange={(token) => {
                 setCaptchaToken(token);
-                if (token && errorMessage?.includes('security verification')) {
+                if (token && errorMessage?.toLowerCase().includes('security verification')) {
                   setErrorMessage(null);
                 }
               }}
@@ -229,7 +237,7 @@ export const ForgotPasswordView: React.FC<ForgotPasswordViewProps> = ({ onNaviga
             action="forgot_password"
             onTokenChange={(token) => {
               setCaptchaToken(token);
-              if (token && errorMessage?.includes('security verification')) {
+              if (token && errorMessage?.toLowerCase().includes('security verification')) {
                 setErrorMessage(null);
               }
             }}

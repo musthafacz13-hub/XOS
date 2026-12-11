@@ -167,7 +167,11 @@ function loadTurnstileScript(forceReload = false): Promise<TurnstileApi | null> 
 
   turnstileLoadPromise = new Promise<TurnstileApi | null>((resolve) => {
     const existing = document.querySelector<HTMLScriptElement>(TURNSTILE_SCRIPT_SELECTOR);
-    if (existing && existing.dataset.turnstileState === 'error') {
+    if (
+      existing &&
+      (existing.dataset.turnstileState === 'error' ||
+        (existing.dataset.turnstileState === 'loaded' && !window.turnstile))
+    ) {
       existing.remove();
     }
 
@@ -401,8 +405,8 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
 
   useEffect(() => {
     if (!siteKey || resetSignal <= 0) return;
-    updateState('ready', null, { kind: 'none' });
     if (widgetIdRef.current && typeof window !== 'undefined' && window.turnstile) {
+      updateState('ready', null, { kind: 'none' });
       try {
         window.turnstile.reset(widgetIdRef.current);
         return;
@@ -410,6 +414,10 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
         // Fall through to full re-mount if reset fails
       }
     }
+    if (typeof window === 'undefined' || !window.turnstile) {
+      forceReloadScriptRef.current = true;
+    }
+    updateState('loading', null, { kind: 'none' });
     setReloadAttempt(prev => prev + 1);
   }, [siteKey, resetSignal, updateState]);
 

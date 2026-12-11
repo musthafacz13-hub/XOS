@@ -330,7 +330,7 @@ export const SignUpView: React.FC<SignUpViewProps> = ({
           action="signup"
           onTokenChange={(token) => {
             setCaptchaToken(token);
-            if (token && errorMessage?.includes('security verification')) {
+            if (token && errorMessage?.toLowerCase().includes('security verification')) {
               setErrorMessage(null);
             }
           }}

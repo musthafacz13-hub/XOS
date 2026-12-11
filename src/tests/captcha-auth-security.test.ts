@@ -18,7 +18,7 @@ import {
   resolveAllowedEdgeHostnames,
   type EdgeAuthDeps
 } from '../../supabase/functions/auth-captcha-gate/index.js';
-import { sanitizeAuthErrorMessage } from '../utils/authValidation';
+import { getValidatedOAuthRedirectUrl, sanitizeAuthErrorMessage } from '../utils/authValidation';
 import { classifyTurnstileError, getTurnstileSiteKey, isTurnstileEnabled } from '../components/auth/TurnstileWidget';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..', '..');
@@ -184,6 +184,51 @@ test('PostgreSQL 20261211_auth_security_hardening.sql RLS, Privileges & Atomic R
     );
     assert.strictEqual(blocked.rows[0]?.allowed, false);
     assert.ok((blocked.rows[0]?.retry_after_seconds ?? 0) >= 1790);
+  });
+
+  await t.test('PostgreSQL RPCs reject invalid/empty keys and clean expired tokens while preserving active locks', async () => {
+    await assert.rejects(
+      () =>
+        asDbRole(db, 'service_role', null, () =>
+          db.query("SELECT public.xos_consume_auth_captcha_token('short', 'login')")
+        ),
+      /Invalid token hash/i
+    );
+    await assert.rejects(
+      () =>
+        asDbRole(db, 'service_role', null, () =>
+          db.query("SELECT public.xos_consume_auth_captcha_token($1, '   ')", ['b'.repeat(64)])
+        ),
+      /Invalid captcha action/i
+    );
+    await assert.rejects(
+      () =>
+        asDbRole(db, 'service_role', null, () =>
+          db.query("SELECT * FROM public.xos_check_auth_rate_limit('   ', 5, 60, 60)")
+        ),
+      /Invalid rate limit bucket key/i
+    );
+
+    // Seed an expired token hash directly as owner and verify opportunistic cleanup removes only expired rows
+    const expiredHash = 'c'.repeat(64);
+    const activeHash = 'd'.repeat(64);
+    await db.query(
+      "INSERT INTO public.auth_captcha_tokens (token_hash, action, expires_at) VALUES ($1, 'login', NOW() - INTERVAL '5 minutes')",
+      [expiredHash]
+    );
+    const activeClaim = await asDbRole(db, 'service_role', null, () =>
+      db.query<{ claimed: boolean }>(
+        "SELECT public.xos_consume_auth_captcha_token($1, 'login', 'xos-chi.vercel.app', 'iphash2', 600) AS claimed",
+        [activeHash]
+      )
+    );
+    assert.strictEqual(activeClaim.rows[0]?.claimed, true);
+
+    const remainingRows = await db.query<{ token_hash: string }>(
+      'SELECT token_hash FROM public.auth_captcha_tokens WHERE token_hash = $1',
+      [expiredHash]
+    );
+    assert.strictEqual(remainingRows.rows.length, 0, 'Expired CAPTCHA hashes must be cleaned up opportunistically');
   });
 });
 
@@ -798,11 +843,111 @@ test('Turnstile Preview Framing, Hostname Allowlist & Error Classification Harde
   assert.ok(serverSrc.includes("frame-ancestors 'self' https://aistudio.google.com"));
   assert.ok(serverSrc.includes('isPreviewFramingContext'));
 
-  // 6. AuthContext maps duplicate client tokens & hostname mismatch clearly
+  // 6. AuthContext maps duplicate client tokens & hostname mismatch clearly and validates redirects
   const authCtxSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/context/AuthContext.tsx'), 'utf8');
   assert.ok(authCtxSrc.includes('claimClientCaptchaToken'));
   assert.ok(
     sanitizeAuthErrorMessage({ message: 'captcha_hostname_mismatch' }).includes('hostname could not be validated')
   );
+  assert.strictEqual(
+    getValidatedOAuthRedirectUrl('null'),
+    'https://xos-chi.vercel.app/auth/callback',
+    'Opaque null frame origins must safely fall back to canonical callback URL'
+  );
+  assert.strictEqual(
+    getValidatedOAuthRedirectUrl('https://attacker.example'),
+    'https://xos-chi.vercel.app/auth/callback'
+  );
+
+  // 7. ForgotPasswordView handles lowercase/mixed-case CAPTCHA & operational errors without false success dispatch
+  const forgotSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/auth/ForgotPasswordView.tsx'), 'utf8');
+  assert.ok(
+    forgotSrc.includes("lowerError.includes('security verification')") &&
+      forgotSrc.includes("lowerError.includes('expired')") &&
+      forgotSrc.includes("lowerError.includes('unavailable')"),
+    'ForgotPasswordView must classify lowercase CAPTCHA expired/unavailable errors as operational errors'
+  );
+
+  for (const viewFile of [
+    'src/components/auth/LoginView.tsx',
+    'src/components/auth/SignUpView.tsx',
+    'src/components/auth/MagicLinkView.tsx',
+    'src/components/auth/ForgotPasswordView.tsx',
+    'src/components/auth/VerifyEmailView.tsx',
+    'src/components/auth/ResetPasswordView.tsx'
+  ]) {
+    const viewSrc = fs.readFileSync(path.join(ROOT_DIR, viewFile), 'utf8');
+    assert.ok(
+      viewSrc.includes(".toLowerCase().includes('security verification')"),
+      `${viewFile} must clear stale CAPTCHA banners case-insensitively`
+    );
+  }
+});
+
+test('Pre-CAPTCHA DoS Protection: Bots Without Valid CAPTCHA Cannot Lock Out Victim Emails', async () => {
+  resetEdgeAuthSecurityStateForTests();
+  let upstreamCalls = 0;
+
+  const makeMockFetch = (turnstileSuccess: boolean): typeof fetch => {
+    return async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://challenges.cloudflare.com/')) {
+        return new Response(
+          JSON.stringify(
+            turnstileSuccess
+              ? { success: true, action: 'forgot_password', hostname: 'xos-chi.vercel.app' }
+              : { success: false, 'error-codes': ['invalid-input-response'] }
+          ),
+          { status: 200 }
+        );
+      }
+      upstreamCalls += 1;
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+  };
+
+  // Bot sends 4 requests without token and 4 with invalid forged tokens across IPs targeting victim@example.com
+  for (let i = 0; i < 4; i++) {
+    const noTok = await invokeEdge(
+      {
+        headers: { 'x-forwarded-for': `198.51.100.${10 + i}` },
+        body: { action: 'forgot_password', email: 'victim-protected@example.com' }
+      },
+      {
+        fetchImpl: makeMockFetch(false),
+        env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'secret' }
+      }
+    );
+    assert.strictEqual(noTok.status, 400);
+    assert.strictEqual(noTok.body.code, 'captcha_required');
+
+    const forgedTok = await invokeEdge(
+      {
+        headers: { 'x-forwarded-for': `198.51.100.${20 + i}` },
+        body: { action: 'forgot_password', email: 'victim-protected@example.com', captchaToken: `forged-tok-${i}` }
+      },
+      {
+        fetchImpl: makeMockFetch(false),
+        env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'secret' }
+      }
+    );
+    assert.strictEqual(forgedTok.status, 403);
+    assert.strictEqual(forgedTok.body.code, 'captcha_failed');
+  }
+  assert.strictEqual(upstreamCalls, 0);
+
+  // Legitimate user with a valid Turnstile token still succeeds cleanly without being locked out by bots
+  const legitRes = await invokeEdge(
+    {
+      headers: { 'x-forwarded-for': '203.0.113.150' },
+      body: { action: 'forgot_password', email: 'victim-protected@example.com', captchaToken: 'valid-victim-tok-1' }
+    },
+    {
+      fetchImpl: makeMockFetch(true),
+      env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'secret' }
+    }
+  );
+  assert.strictEqual(legitRes.status, 200);
+  assert.strictEqual(upstreamCalls, 1);
 });
 
