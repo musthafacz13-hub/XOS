@@ -13,7 +13,6 @@ import {
   enforceAiRateLimit,
   stripDangerousKeys
 } from './api/_lib/httpSecurity.js';
-import { handleAuthGatewayRequest } from './api/_lib/authSecurity.js';
 import { getGeminiApiKey } from './api/_lib/gemini.js';
 import { getGroqApiKey } from './api/_lib/groq.js';
 
@@ -31,21 +30,45 @@ const KNOWN_SPA_PATHS = new Set([
   '/auth/callback'
 ]);
 
-const PRODUCTION_CSP =
+const PRODUCTION_CSP_STRICT =
   "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://challenges.cloudflare.com https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; upgrade-insecure-requests";
+
+const PRODUCTION_CSP_AI_STUDIO_PREVIEW =
+  "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://challenges.cloudflare.com https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://challenges.cloudflare.com; frame-ancestors 'self' https://aistudio.google.com; upgrade-insecure-requests";
+
+function isPreviewFramingContext(hostHeader: string | undefined): boolean {
+  if (!IS_PRODUCTION) return true;
+  const appUrl = (process.env.APP_URL || '').trim().toLowerCase();
+  if (appUrl.includes('.run.app') || appUrl.includes('localhost') || appUrl.includes('127.0.0.1')) {
+    return true;
+  }
+  const host = (hostHeader || '').split(':')[0].trim().toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
+}
 
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    const allowPreviewFrame = isPreviewFramingContext(req.headers.host);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
+    if (allowPreviewFrame) {
+      // Allow AI Studio Preview iframe on dev/Cloud Run preview hosts while vercel.json enforces DENY in production
+      res.setHeader(
+        'Content-Security-Policy',
+        IS_PRODUCTION ? PRODUCTION_CSP_AI_STUDIO_PREVIEW : "frame-ancestors 'self' https://aistudio.google.com"
+      );
+    } else {
+      res.setHeader('X-Frame-Options', 'DENY');
+      if (IS_PRODUCTION) {
+        res.setHeader('Content-Security-Policy', PRODUCTION_CSP_STRICT);
+      }
+    }
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(), payment=(), usb=()');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     if (IS_PRODUCTION) {
-      res.setHeader('Content-Security-Policy', PRODUCTION_CSP);
       res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
     }
     next();
@@ -71,61 +94,6 @@ async function startServer() {
     }
 
     next();
-  });
-
-  app.use('/api/auth', (req, res, next) => {
-    applyApiSecurityHeaders(res);
-    if (req.method === 'POST' && !req.is('application/json')) {
-      res.status(415).json({
-        error: 'Content-Type must be application/json.',
-        code: 'invalid_request'
-      });
-      return;
-    }
-    const contentLength = Number(req.headers['content-length'] || 0);
-    if (Number.isFinite(contentLength) && contentLength > 16 * 1024) {
-      res.status(413).json({
-        error: 'Request payload is too large.',
-        code: 'payload_too_large'
-      });
-      return;
-    }
-    next();
-  });
-
-  app.post('/api/auth/gateway', async (req, res) => {
-    applyApiSecurityHeaders(res);
-    const bodyText = req.body !== undefined ? JSON.stringify(req.body) : '';
-    if (Buffer.byteLength(bodyText, 'utf8') > 16 * 1024) {
-      res.status(413).json({
-        error: 'Request payload is too large.',
-        code: 'payload_too_large'
-      });
-      return;
-    }
-    try {
-      const result = await handleAuthGatewayRequest(
-        {
-          method: req.method,
-          body: req.body,
-          ip: req.ip,
-          socket: req.socket,
-          headers: req.headers
-        },
-        res
-      );
-      if (result.headers) {
-        for (const [k, v] of Object.entries(result.headers)) {
-          res.setHeader(k, v);
-        }
-      }
-      res.status(result.status).json(result.body);
-    } catch {
-      res.status(503).json({
-        error: 'Authentication verification service is temporarily unavailable. Please try again.',
-        code: 'upstream_unavailable'
-      });
-    }
   });
 
   // Lightweight health endpoint (no secret disclosure)

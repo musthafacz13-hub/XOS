@@ -205,8 +205,21 @@ export function sanitizeAuthErrorMessage(err: unknown): string {
   if (lower.includes('rate limit') || lower.includes('over_request_rate_limit') || lower.includes('rate_limited')) {
     return 'Too many attempts. Please wait a moment before trying again, or sign in with your Password or Google.';
   }
-  if (lower.includes('captcha_unavailable') || lower.includes('verification service unavailable')) {
+  if (
+    lower.includes('captcha_unavailable') ||
+    lower.includes('verification service unavailable') ||
+    lower.includes('security verification service') ||
+    lower.includes('not configured on the server') ||
+    lower.includes('misconfigured on the server') ||
+    lower.includes('temporarily unavailable')
+  ) {
     return 'Security verification is temporarily unavailable. Please try again in a moment.';
+  }
+  if (lower.includes('captcha_hostname_mismatch') || lower.includes('hostname could not be validated')) {
+    return 'Security verification hostname could not be validated. Please ensure this domain is authorized.';
+  }
+  if (lower.includes('captcha_action_mismatch') || lower.includes('does not match this action')) {
+    return 'Security verification did not match this action. Please complete the check again.';
   }
   if (
     lower.includes('captcha_replay') ||

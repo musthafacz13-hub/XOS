@@ -4,7 +4,7 @@
  */
 import React, { createContext, useContext, useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured } from '../services/supabase';
+import { supabase, isSupabaseConfigured, supabaseUrl, supabaseAnonKey } from '../services/supabase';
 import { repository } from '../services/repository';
 import { apiOptimization } from '../services/apiClient';
 import {
@@ -18,46 +18,81 @@ import { createThrottledRefreshTrigger } from '../utils/refreshScheduler';
 import { isTurnstileEnabled } from '../components/auth/TurnstileWidget';
 
 const MAX_CLIENT_GATEWAY_TIMEOUT_MS = 12000;
+const usedClientCaptchaTokens = new Set<string>();
 
-function getAuthGatewayUrl(): string {
-  const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
-  const configured = (viteEnv?.VITE_AUTH_GATEWAY_URL || '').trim();
-  return configured || '/api/auth/gateway';
+function claimClientCaptchaToken(rawToken?: string): boolean {
+  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!token) return false;
+  if (usedClientCaptchaTokens.has(token)) {
+    return false;
+  }
+  if (usedClientCaptchaTokens.size >= 100) {
+    const oldest = usedClientCaptchaTokens.values().next().value;
+    if (oldest) usedClientCaptchaTokens.delete(oldest);
+  }
+  usedClientCaptchaTokens.add(token);
+  return true;
+}
+
+function getAuthEdgeGateUrl(): string {
+  return `${supabaseUrl}/functions/v1/auth-captcha-gate`;
 }
 
 function shouldUseAuthGateway(): boolean {
   if (typeof window === 'undefined') return false;
-  const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
-  return isTurnstileEnabled() || Boolean((viteEnv?.VITE_AUTH_GATEWAY_URL || '').trim());
+  return isSupabaseConfigured && isTurnstileEnabled();
 }
 
 async function postAuthGateway(
   payload: Record<string, unknown>,
   accessToken?: string
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; error?: string }> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json'
-  };
-  if (accessToken) {
-    headers.Authorization = `Bearer ${accessToken}`;
+  const token = typeof payload.captchaToken === 'string' ? payload.captchaToken.trim() : '';
+  if (!claimClientCaptchaToken(token)) {
+    return {
+      ok: false,
+      status: 403,
+      data: { code: 'captcha_replay' },
+      error: 'Your security verification expired or was already used. Please complete the check again.'
+    };
   }
 
-  const res = await fetch(getAuthGatewayUrl(), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(MAX_CLIENT_GATEWAY_TIMEOUT_MS)
-  });
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    apikey: supabaseAnonKey,
+    Authorization: `Bearer ${accessToken || supabaseAnonKey}`
+  };
+
+  let res: Response;
+  try {
+    res = await fetch(getAuthEdgeGateUrl(), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(MAX_CLIENT_GATEWAY_TIMEOUT_MS)
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      data: { code: 'captcha_unavailable' },
+      error: sanitizeAuthErrorMessage(err) || 'Security verification is temporarily unavailable. Please try again in a moment.'
+    };
+  }
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
+    const serverCode = typeof data.code === 'string' ? data.code.trim() : '';
+    const serverMsg = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+    const fallbackError =
+      res.status === 404 || res.status >= 500
+        ? 'Security verification is temporarily unavailable. Please try again in a moment.'
+        : 'Security verification failed. Please complete the check again.';
     return {
       ok: false,
       status: res.status,
       data,
-      error: typeof data.error === 'string' && data.error.trim()
-        ? data.error
-        : 'Security verification failed. Please try again.'
+      error: serverMsg || (serverCode ? `${serverCode}: ${fallbackError}` : fallbackError)
     };
   }
 

@@ -29,7 +29,7 @@
       "title": "Account Sign-In & Verification Security Upgrade",
       "description": "Strengthened sign-in, account creation, magic links, and password recovery with complete Cloudflare Turnstile bot protection, server-side token validation, and automated abuse limits.",
       "updateType": "Security Update",
-      "changelogDetails": "- Protected sign-in, sign-up, magic link, email verification resend, forgot password, and recovery password updates with action-bound security verification and clear loading, retry, and expiry states.\n- Added server-side verification, single-use token replay protection, and automated rate limits against brute-force and password-reset abuse.\n- Improved error handling so rate-limit and verification checks display clear guidance without misleading confirmation messages.",
+      "changelogDetails": "- Protected sign-in, sign-up, magic link, email verification resend, forgot password, and recovery password updates with action-bound security verification and clear loading, retry, and expiry states.\n- Fixed security verification loading and retry reliability across preview environments and added clear guidance when a domain or embedded preview restricts verification.\n- Added server-side verification, single-use token replay protection, strict hostname allowlisting, and automated rate limits against brute-force and password-reset abuse.",
       "status": "draft",
       "preparedAt": "2026-12-11T10:55:00.000Z",
       "publishedAt": null

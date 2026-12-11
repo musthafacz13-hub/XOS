@@ -1,11 +1,13 @@
 /**
  * Cloudflare Turnstile CAPTCHA widget.
  * Enabled when VITE_TURNSTILE_SITE_KEY is configured in frontend environment variables.
- * Exposes loading, ready, verified, expired, and error states, binds the auth action,
- * supports retry/reset without full-page reload, and never accesses secret keys.
+ * Exposes loading, ready, verified, expired, and error states, classifies Cloudflare
+ * Turnstile errors (e.g. 110200 unauthorized hostname, 110100 invalid site key,
+ * embedded iframe blocks, network failures), supports clean script/widget retry without
+ * reloading the page, and never accesses secret keys.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ExternalLink, Loader2, RotateCcw } from 'lucide-react';
 
 export type TurnstileAuthAction =
   | 'login'
@@ -17,14 +19,26 @@ export type TurnstileAuthAction =
 
 export type TurnstileStatus = 'loading' | 'ready' | 'verified' | 'expired' | 'error';
 
+export type TurnstileErrorKind =
+  | 'none'
+  | 'unauthorized_domain'
+  | 'invalid_sitekey'
+  | 'iframe_blocked'
+  | 'network'
+  | 'timeout'
+  | 'expired'
+  | 'challenge_failed';
+
 interface TurnstileWidgetOptions {
   sitekey: string;
   action?: string;
   theme?: 'light' | 'dark' | 'auto';
   size?: 'normal' | 'compact' | 'flexible';
+  'response-field'?: boolean;
+  'refresh-expired'?: 'auto' | 'manual' | 'never';
   callback?: (token: string) => void;
   'expired-callback'?: () => void;
-  'error-callback'?: () => void;
+  'error-callback'?: (errorCode?: string | number) => void;
   'timeout-callback'?: () => void;
 }
 
@@ -41,6 +55,8 @@ declare global {
 }
 
 const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+const TURNSTILE_SCRIPT_SELECTOR = 'script[src^="https://challenges.cloudflare.com/turnstile/v0/api.js"]';
+const TURNSTILE_LOAD_TIMEOUT_MS = 12000;
 
 let turnstileLoadPromise: Promise<TurnstileApi | null> | null = null;
 
@@ -57,57 +73,155 @@ export function isTurnstileEnabled(): boolean {
   return getTurnstileSiteKey().length > 0;
 }
 
-function loadTurnstileScript(): Promise<TurnstileApi | null> {
+export function classifyTurnstileError(
+  rawCode?: string | number | null,
+  context?: { hostname?: string; isEmbedded?: boolean; scriptLoadFailed?: boolean }
+): { kind: TurnstileErrorKind; code: string | null; message: string } {
+  if (context?.scriptLoadFailed) {
+    return {
+      kind: 'network',
+      code: null,
+      message: 'Unable to load security verification. Check your connection or browser shields and retry.'
+    };
+  }
+
+  const code = rawCode !== undefined && rawCode !== null ? String(rawCode).trim() : '';
+  const hostname = (context?.hostname || '').trim();
+  const isEmbedded = Boolean(context?.isEmbedded);
+
+  if (code === '110200') {
+    return {
+      kind: 'unauthorized_domain',
+      code,
+      message: hostname
+        ? `Security verification is not authorized for ${hostname}. Add this dedicated hostname to your Cloudflare Turnstile widget allowlist.`
+        : 'Security verification is not authorized for this domain.'
+    };
+  }
+
+  if (code === '110100') {
+    return {
+      kind: 'invalid_sitekey',
+      code,
+      message: 'Security verification site key is invalid. Please check your Turnstile site key configuration.'
+    };
+  }
+
+  if (code === '110600' || code === '110620') {
+    return {
+      kind: 'timeout',
+      code,
+      message: 'Security verification timed out. Please retry.'
+    };
+  }
+
+  if (code.startsWith('300') || code.startsWith('600')) {
+    return {
+      kind: isEmbedded ? 'iframe_blocked' : 'challenge_failed',
+      code,
+      message: isEmbedded
+        ? 'Embedded preview blocked security verification. Retry or open this preview in a new tab.'
+        : 'Security verification failed. Please retry.'
+    };
+  }
+
+  if (isEmbedded && !code) {
+    return {
+      kind: 'iframe_blocked',
+      code: null,
+      message: 'Security verification failed in embedded preview. Retry or open this preview in a new tab.'
+    };
+  }
+
+  return {
+    kind: 'challenge_failed',
+    code: code || null,
+    message: 'Security verification failed. Please retry.'
+  };
+}
+
+function removeStaleTurnstileScripts(): void {
+  if (typeof document === 'undefined') return;
+  const scripts = document.querySelectorAll<HTMLScriptElement>(TURNSTILE_SCRIPT_SELECTOR);
+  scripts.forEach((el) => {
+    if (el.dataset.turnstileState === 'error' || !window.turnstile) {
+      el.remove();
+    }
+  });
+}
+
+function loadTurnstileScript(forceReload = false): Promise<TurnstileApi | null> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return Promise.resolve(null);
   }
-  if (window.turnstile) {
+  if (window.turnstile && !forceReload) {
     return Promise.resolve(window.turnstile);
+  }
+  if (forceReload) {
+    turnstileLoadPromise = null;
+    removeStaleTurnstileScripts();
   }
   if (turnstileLoadPromise) {
     return turnstileLoadPromise;
   }
 
   turnstileLoadPromise = new Promise<TurnstileApi | null>((resolve) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src^="https://challenges.cloudflare.com/turnstile/v0/api.js"]'
-    );
+    const existing = document.querySelector<HTMLScriptElement>(TURNSTILE_SCRIPT_SELECTOR);
+    if (existing && existing.dataset.turnstileState === 'error') {
+      existing.remove();
+    }
 
-    const resolveWhenReady = () => {
-      resolve(window.turnstile ?? null);
-    };
-
-    if (existing) {
-      if (window.turnstile) {
-        resolve(window.turnstile);
-        return;
-      }
-      existing.addEventListener('load', resolveWhenReady, { once: true });
-      existing.addEventListener(
-        'error',
-        () => {
-          turnstileLoadPromise = null;
-          resolve(null);
-        },
-        { once: true }
-      );
+    const activeExisting = document.querySelector<HTMLScriptElement>(TURNSTILE_SCRIPT_SELECTOR);
+    if (activeExisting && window.turnstile) {
+      resolve(window.turnstile);
       return;
     }
 
-    const script = document.createElement('script');
-    script.src = TURNSTILE_SCRIPT_SRC;
-    script.async = true;
-    script.defer = true;
-    script.addEventListener('load', resolveWhenReady, { once: true });
-    script.addEventListener(
-      'error',
-      () => {
+    const script = activeExisting ?? document.createElement('script');
+    let settled = false;
+
+    const finish = (api: TurnstileApi | null, failed = false) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      if (failed) {
+        script.dataset.turnstileState = 'error';
         turnstileLoadPromise = null;
-        resolve(null);
+      } else if (api) {
+        script.dataset.turnstileState = 'loaded';
+      } else {
+        script.dataset.turnstileState = 'error';
+        turnstileLoadPromise = null;
+      }
+      resolve(api);
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      finish(null, true);
+    }, TURNSTILE_LOAD_TIMEOUT_MS);
+
+    script.addEventListener(
+      'load',
+      () => {
+        finish(window.turnstile ?? null, !window.turnstile);
       },
       { once: true }
     );
-    document.head.appendChild(script);
+    script.addEventListener(
+      'error',
+      () => {
+        finish(null, true);
+      },
+      { once: true }
+    );
+
+    if (!activeExisting) {
+      script.src = TURNSTILE_SCRIPT_SRC;
+      script.async = true;
+      script.defer = true;
+      script.dataset.turnstileState = 'loading';
+      document.head.appendChild(script);
+    }
   });
 
   return turnstileLoadPromise;
@@ -133,29 +247,71 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
   const widgetIdRef = useRef<string | null>(null);
   const onTokenChangeRef = useRef(onTokenChange);
   const onStatusChangeRef = useRef(onStatusChange);
+  const forceReloadScriptRef = useRef(false);
+  const lastEmittedTokenRef = useRef<string | null>(null);
+
   const [status, setStatus] = useState<TurnstileStatus>('loading');
+  const [errorMessage, setErrorMessage] = useState<string>('Security verification failed. Please retry.');
+  const [errorKind, setErrorKind] = useState<TurnstileErrorKind>('none');
   const [reloadAttempt, setReloadAttempt] = useState(0);
 
   onTokenChangeRef.current = onTokenChange;
   onStatusChangeRef.current = onStatusChange;
 
-  const updateState = useCallback((nextStatus: TurnstileStatus, token: string | null) => {
-    setStatus(nextStatus);
-    onStatusChangeRef.current?.(nextStatus);
-    onTokenChangeRef.current(token);
-  }, []);
+  const isEmbeddedInFrame =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+  const updateState = useCallback(
+    (
+      nextStatus: TurnstileStatus,
+      token: string | null,
+      detail?: { kind?: TurnstileErrorKind; message?: string }
+    ) => {
+      setStatus(nextStatus);
+      if (detail?.kind) {
+        setErrorKind(detail.kind);
+      } else if (nextStatus !== 'error') {
+        setErrorKind(nextStatus === 'expired' ? 'expired' : 'none');
+      }
+      if (detail?.message) {
+        setErrorMessage(detail.message);
+      }
+      if (lastEmittedTokenRef.current !== token) {
+        lastEmittedTokenRef.current = token;
+        onTokenChangeRef.current(token);
+      }
+      onStatusChangeRef.current?.(nextStatus);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!siteKey) return;
 
     let active = true;
     let renderedId: string | null = null;
-    updateState('loading', null);
+    let callbackSettled = false;
+    const shouldForceReload = forceReloadScriptRef.current;
+    forceReloadScriptRef.current = false;
 
-    loadTurnstileScript().then((api) => {
+    updateState('loading', null, { kind: 'none' });
+
+    loadTurnstileScript(shouldForceReload).then((api) => {
       if (!active) return;
       if (!api || !containerRef.current) {
-        updateState('error', null);
+        const classified = classifyTurnstileError(null, {
+          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+          isEmbedded: isEmbeddedInFrame,
+          scriptLoadFailed: true
+        });
+        updateState('error', null, { kind: classified.kind, message: classified.message });
         return;
       }
 
@@ -168,46 +324,69 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
           ...(action ? { action } : {}),
           theme: prefersDark ? 'dark' : 'light',
           size: 'flexible',
+          'response-field': false,
+          'refresh-expired': 'auto',
           callback: (token: string) => {
             if (!active) return;
+            callbackSettled = true;
             const cleanToken = typeof token === 'string' ? token.trim() : '';
             if (cleanToken) {
-              updateState('verified', cleanToken);
+              updateState('verified', cleanToken, { kind: 'none' });
             } else {
-              updateState('error', null);
+              updateState('error', null, {
+                kind: 'challenge_failed',
+                message: 'Security verification failed. Please retry.'
+              });
             }
           },
           'expired-callback': () => {
-            if (active) {
-              updateState('expired', null);
-            }
+            if (!active) return;
+            callbackSettled = true;
+            updateState('expired', null, {
+              kind: 'expired',
+              message: 'Security check expired. Please verify again.'
+            });
           },
-          'error-callback': () => {
-            if (active) {
-              updateState('error', null);
-            }
+          'error-callback': (errorCode?: string | number) => {
+            if (!active) return;
+            callbackSettled = true;
+            const classified = classifyTurnstileError(errorCode, {
+              hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+              isEmbedded: isEmbeddedInFrame
+            });
+            updateState('error', null, { kind: classified.kind, message: classified.message });
           },
           'timeout-callback': () => {
-            if (active) {
-              updateState('expired', null);
-            }
+            if (!active) return;
+            callbackSettled = true;
+            updateState('expired', null, {
+              kind: 'timeout',
+              message: 'Security check timed out. Please verify again.'
+            });
           }
         });
         widgetIdRef.current = renderedId;
-        if (active) {
+        if (active && !callbackSettled) {
           setStatus(prev => (prev === 'loading' ? 'ready' : prev));
           onStatusChangeRef.current?.('ready');
         }
       } catch {
         if (active) {
-          updateState('error', null);
+          const classified = classifyTurnstileError(null, {
+            hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+            isEmbedded: isEmbeddedInFrame
+          });
+          updateState('error', null, { kind: classified.kind, message: classified.message });
         }
       }
     });
 
     return () => {
       active = false;
-      onTokenChangeRef.current(null);
+      if (lastEmittedTokenRef.current !== null) {
+        lastEmittedTokenRef.current = null;
+        onTokenChangeRef.current(null);
+      }
       const idToRemove = widgetIdRef.current ?? renderedId;
       widgetIdRef.current = null;
       if (idToRemove && typeof window !== 'undefined' && window.turnstile) {
@@ -218,23 +397,32 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
         }
       }
     };
-  }, [siteKey, action, reloadAttempt, updateState]);
+  }, [siteKey, action, reloadAttempt, isEmbeddedInFrame, updateState]);
 
   useEffect(() => {
     if (!siteKey || resetSignal <= 0) return;
-    updateState('ready', null);
+    updateState('ready', null, { kind: 'none' });
     if (widgetIdRef.current && typeof window !== 'undefined' && window.turnstile) {
       try {
         window.turnstile.reset(widgetIdRef.current);
+        return;
       } catch {
-        setReloadAttempt(prev => prev + 1);
+        // Fall through to full re-mount if reset fails
       }
     }
+    setReloadAttempt(prev => prev + 1);
   }, [siteKey, resetSignal, updateState]);
 
   const handleManualRetry = () => {
-    updateState('loading', null);
-    if (widgetIdRef.current && typeof window !== 'undefined' && window.turnstile) {
+    if (disabled) return;
+    updateState('loading', null, { kind: 'none' });
+
+    if (
+      status !== 'error' &&
+      widgetIdRef.current &&
+      typeof window !== 'undefined' &&
+      window.turnstile
+    ) {
       try {
         window.turnstile.reset(widgetIdRef.current);
         setStatus('ready');
@@ -244,7 +432,10 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
         // Fall through to clean re-mount when widget cannot reset in place
       }
     }
-    turnstileLoadPromise = null;
+
+    if (typeof window === 'undefined' || !window.turnstile || errorKind === 'network') {
+      forceReloadScriptRef.current = true;
+    }
     setReloadAttempt(prev => prev + 1);
   };
 
@@ -252,11 +443,14 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
     return null;
   }
 
+  const currentHref = typeof window !== 'undefined' ? window.location.href : '';
+
   return (
     <div
       className={`pt-1 space-y-1.5 ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
       aria-label="Security verification"
       data-turnstile-status={status}
+      data-turnstile-error-kind={errorKind}
     >
       <div
         ref={containerRef}
@@ -280,25 +474,40 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
       {(status === 'expired' || status === 'error') && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#fef2f2] border border-[#c92a2a]/20 text-[11px] text-[#991b1b]"
+          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#fef2f2] border border-[#c92a2a]/20 text-[11px] text-[#991b1b]"
         >
-          <span className="flex items-center gap-1.5 text-left">
-            <AlertCircle className="w-3.5 h-3.5 text-[#c92a2a] shrink-0" />
-            <span>
+          <span className="flex items-start gap-1.5 text-left flex-1 min-w-[180px]">
+            <AlertCircle className="w-3.5 h-3.5 text-[#c92a2a] mt-0.5 shrink-0" />
+            <span className="leading-snug">
               {status === 'expired'
-                ? 'Security check expired. Please verify again.'
-                : 'Security verification failed. Please retry.'}
+                ? errorKind === 'timeout'
+                  ? errorMessage
+                  : 'Security check expired. Please verify again.'
+                : errorMessage}
             </span>
           </span>
-          <button
-            type="button"
-            onClick={handleManualRetry}
-            disabled={disabled}
-            className="inline-flex items-center gap-1 font-semibold text-[#0071e3] hover:text-[#0077ed] shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Retry</span>
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {isEmbeddedInFrame && currentHref && status === 'error' && (
+              <a
+                href={currentHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#1d1d1f] hover:underline"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>Open tab</span>
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={handleManualRetry}
+              disabled={disabled}
+              className="inline-flex items-center gap-1 font-semibold text-[#0071e3] hover:text-[#0077ed] shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Retry</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

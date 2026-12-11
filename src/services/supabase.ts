@@ -29,8 +29,8 @@ export const isSupabaseConfigured = Boolean(
 );
 
 // Fallback placeholder credentials so createClient never throws an unhandled exception at boot time
-const supabaseUrl = isSupabaseConfigured ? rawUrl : 'https://placeholder.supabase.co';
-const supabaseAnonKey = isSupabaseConfigured ? rawAnonKey : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.placeholder';
+export const supabaseUrl = isSupabaseConfigured ? rawUrl.replace(/\/+$/, '') : 'https://placeholder.supabase.co';
+export const supabaseAnonKey = isSupabaseConfigured ? rawAnonKey : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.placeholder';
 
 export const supabase: SupabaseClient = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {

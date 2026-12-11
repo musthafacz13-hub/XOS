@@ -3,8 +3,9 @@
  * Tests:
  * - Real PostgreSQL (PGlite) execution of 20261211_auth_security_hardening.sql
  * - Cross-role privilege isolation (anon/authenticated denied; service_role atomic claim & rate limit)
- * - All 12 mandatory Bot-Attack Simulation Scenarios against handleAuthGatewayRequest
- * - Static/contract verification across all 6 frontend auth views, AuthContext, Vercel, Express & Edge Function
+ * - All 12 mandatory Bot-Attack Simulation Scenarios directly against Supabase Edge Function
+ *   (`supabase/functions/auth-captcha-gate/index.ts`)
+ * - Strict environment variable hygiene (Site Key on frontend, Secret Key exclusively in Supabase Secrets)
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,12 +13,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import {
-  handleAuthGatewayRequest,
-  resetAuthSecurityStateForTests,
-  type AuthSecurityDeps
-} from '../../api/_lib/authSecurity.js';
+  handleAuthCaptchaEdgeRequest,
+  resetEdgeAuthSecurityStateForTests,
+  resolveAllowedEdgeHostnames,
+  type EdgeAuthDeps
+} from '../../supabase/functions/auth-captcha-gate/index.js';
 import { sanitizeAuthErrorMessage } from '../utils/authValidation';
-import { getTurnstileSiteKey, isTurnstileEnabled } from '../components/auth/TurnstileWidget';
+import { classifyTurnstileError, getTurnstileSiteKey, isTurnstileEnabled } from '../components/auth/TurnstileWidget';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..', '..');
 const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -72,25 +74,41 @@ async function asDbRole<T>(
   }
 }
 
-function makeGatewayHeaders(extra: Record<string, string> = {}) {
-  return {
+function makeEdgeRequest(options: {
+  method?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+}): Request {
+  const method = options.method ?? 'POST';
+  const headers = new Headers({
     'content-type': 'application/json',
     origin: 'https://xos-chi.vercel.app',
     'x-forwarded-for': '198.51.100.42',
-    ...extra
-  };
+    ...options.headers
+  });
+
+  if (method === 'GET' || method === 'OPTIONS') {
+    return new Request('https://mock-project.supabase.co/functions/v1/auth-captcha-gate', {
+      method,
+      headers
+    });
+  }
+
+  return new Request('https://mock-project.supabase.co/functions/v1/auth-captcha-gate', {
+    method,
+    headers,
+    body: typeof options.body === 'string' ? options.body : JSON.stringify(options.body ?? {})
+  });
 }
 
-function makeResSpy() {
-  const headers: Record<string, string> = {};
-  return {
-    headers,
-    writer: {
-      setHeader(name: string, value: string) {
-        headers[name.toLowerCase()] = value;
-      }
-    }
-  };
+async function invokeEdge(
+  options: { method?: string; body?: unknown; headers?: Record<string, string> },
+  deps: EdgeAuthDeps
+): Promise<{ status: number; headers: Headers; body: Record<string, unknown> }> {
+  const res = await handleAuthCaptchaEdgeRequest(makeEdgeRequest(options), deps);
+  const text = await res.text();
+  const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  return { status: res.status, headers: res.headers, body };
 }
 
 test('PostgreSQL 20261211_auth_security_hardening.sql RLS, Privileges & Atomic Replay/Rate RPCs', async (t) => {
@@ -169,17 +187,17 @@ test('PostgreSQL 20261211_auth_security_hardening.sql RLS, Privileges & Atomic R
   });
 });
 
-test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t) => {
+test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scenarios)', async (t) => {
   let upstreamAuthCalls = 0;
   let turnstileVerifyCalls = 0;
 
   t.beforeEach(() => {
-    resetAuthSecurityStateForTests();
+    resetEdgeAuthSecurityStateForTests();
     upstreamAuthCalls = 0;
     turnstileVerifyCalls = 0;
   });
 
-  function buildMockDeps(overrides: {
+  function buildEdgeDeps(overrides: {
     turnstilePayload?: Record<string, unknown>;
     turnstileStatus?: number;
     turnstileError?: boolean;
@@ -187,8 +205,9 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
     authUserOk?: boolean;
     authSignupDuplicate?: boolean;
     authStatus?: number;
+    allowedHostnamesEnv?: string;
     now?: () => number;
-  } = {}): AuthSecurityDeps {
+  } = {}): EdgeAuthDeps {
     const mockFetch: typeof fetch = async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
@@ -220,7 +239,9 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
 
       if (url.includes('/auth/v1/token?grant_type=password')) {
         if ((overrides.authStatus ?? 200) >= 400) {
-          return new Response(JSON.stringify({ error_description: 'Invalid login credentials' }), { status: overrides.authStatus });
+          return new Response(JSON.stringify({ error_description: 'Invalid login credentials' }), {
+            status: overrides.authStatus
+          });
         }
         return new Response(
           JSON.stringify({
@@ -246,21 +267,20 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
 
     return {
       fetchImpl: mockFetch,
-      turnstileSecret: overrides.turnstileSecret ?? '1x0000000000000000000000000000000AA',
-      supabaseUrl: 'https://mock-project.supabase.co',
-      supabaseAnonKey: 'mock-anon-key',
-      allowedHostnames: ['xos-chi.vercel.app', 'localhost'],
+      env: {
+        SUPABASE_URL: 'https://mock-project.supabase.co',
+        SUPABASE_ANON_KEY: 'mock-anon-key',
+        TURNSTILE_SECRET_KEY: overrides.turnstileSecret ?? '1x0000000000000000000000000000000AA',
+        TURNSTILE_ALLOWED_HOSTNAMES: overrides.allowedHostnamesEnv ?? 'xos-chi.vercel.app,localhost'
+      },
       now: overrides.now
     };
   }
 
-  // Scenario 1
   await t.test('1. Bot attempting signup without CAPTCHA token or with captchaVerified:true spoof is blocked (400)', async () => {
-    const deps = buildMockDeps();
-    const resMissing = await handleAuthGatewayRequest(
+    const deps = buildEdgeDeps();
+    const resMissing = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
         body: {
           action: 'signup',
           email: 'bot@example.com',
@@ -268,16 +288,13 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
           fullName: 'Bot User'
         }
       },
-      makeResSpy().writer,
       deps
     );
     assert.strictEqual(resMissing.status, 400);
     assert.strictEqual(resMissing.body.code, 'captcha_required');
 
-    const resSpoofed = await handleAuthGatewayRequest(
+    const resSpoofed = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
         body: {
           action: 'signup',
           email: 'bot2@example.com',
@@ -287,7 +304,6 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
           captchaToken: '   '
         }
       },
-      makeResSpy().writer,
       deps
     );
     assert.strictEqual(resSpoofed.status, 400);
@@ -295,16 +311,10 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
     assert.strictEqual(upstreamAuthCalls, 0);
   });
 
-  // Scenario 2
   await t.test('2. Bot attempting login without CAPTCHA token is blocked (400)', async () => {
-    const deps = buildMockDeps();
-    const res = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'user@example.com', password: 'Password123!' }
-      },
-      makeResSpy().writer,
+    const deps = buildEdgeDeps();
+    const res = await invokeEdge(
+      { body: { action: 'login', email: 'user@example.com', password: 'Password123!' } },
       deps
     );
     assert.strictEqual(res.status, 400);
@@ -312,69 +322,42 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
     assert.strictEqual(upstreamAuthCalls, 0);
   });
 
-  // Scenario 3
   await t.test('3. Bot sending invalid token, mismatched action, or untrusted hostname is rejected (403)', async () => {
-    const invalidRes = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'bad-tok-1' }
-      },
-      makeResSpy().writer,
-      buildMockDeps({ turnstilePayload: { success: false, 'error-codes': ['invalid-input-response'] } })
+    const invalidRes = await invokeEdge(
+      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'bad-tok-1' } },
+      buildEdgeDeps({ turnstilePayload: { success: false, 'error-codes': ['invalid-input-response'] } })
     );
     assert.strictEqual(invalidRes.status, 403);
     assert.strictEqual(invalidRes.body.code, 'captcha_failed');
 
-    const actionMismatchRes = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'signup', email: 'u2@example.com', password: 'Password123!', fullName: 'Test', captchaToken: 'tok-wrong-action' }
-      },
-      makeResSpy().writer,
-      buildMockDeps({ turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' } })
+    const actionMismatchRes = await invokeEdge(
+      { body: { action: 'signup', email: 'u2@example.com', password: 'Password123!', fullName: 'Test', captchaToken: 'tok-wrong-action' } },
+      buildEdgeDeps({ turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' } })
     );
     assert.strictEqual(actionMismatchRes.status, 403);
     assert.strictEqual(actionMismatchRes.body.code, 'captcha_action_mismatch');
 
-    const hostMismatchRes = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'u3@example.com', password: 'Password123!', captchaToken: 'tok-wrong-host' }
-      },
-      makeResSpy().writer,
-      buildMockDeps({ turnstilePayload: { success: true, action: 'login', hostname: 'evil-phish.example' } })
+    const hostMismatchRes = await invokeEdge(
+      { body: { action: 'login', email: 'u3@example.com', password: 'Password123!', captchaToken: 'tok-wrong-host' } },
+      buildEdgeDeps({ turnstilePayload: { success: true, action: 'login', hostname: 'evil-phish.example' } })
     );
     assert.strictEqual(hostMismatchRes.status, 403);
     assert.strictEqual(hostMismatchRes.body.code, 'captcha_hostname_mismatch');
     assert.strictEqual(upstreamAuthCalls, 0);
   });
 
-  // Scenario 4
   await t.test('4. Bot sending expired CAPTCHA token (timeout-or-duplicate / stale challenge_ts) is rejected (403)', async () => {
-    const expiredCodeRes = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-expired-code' }
-      },
-      makeResSpy().writer,
-      buildMockDeps({ turnstilePayload: { success: false, 'error-codes': ['timeout-or-duplicate'] } })
+    const expiredCodeRes = await invokeEdge(
+      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-expired-code' } },
+      buildEdgeDeps({ turnstilePayload: { success: false, 'error-codes': ['timeout-or-duplicate'] } })
     );
     assert.strictEqual(expiredCodeRes.status, 403);
     assert.strictEqual(expiredCodeRes.body.code, 'captcha_expired');
 
     const nowMs = 1_750_000_000_000;
-    const staleTsRes = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'u2@example.com', password: 'Password123!', captchaToken: 'tok-stale-ts' }
-      },
-      makeResSpy().writer,
-      buildMockDeps({
+    const staleTsRes = await invokeEdge(
+      { body: { action: 'login', email: 'u2@example.com', password: 'Password123!', captchaToken: 'tok-stale-ts' } },
+      buildEdgeDeps({
         now: () => nowMs,
         turnstilePayload: {
           success: true,
@@ -389,30 +372,19 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
     assert.strictEqual(upstreamAuthCalls, 0);
   });
 
-  // Scenario 5
   await t.test('5. Bot reusing previously submitted CAPTCHA token is blocked (403 captcha_replay)', async () => {
-    const deps = buildMockDeps({
+    const deps = buildEdgeDeps({
       turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' }
     });
-    const first = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'single-use-tok-1' }
-      },
-      makeResSpy().writer,
+    const first = await invokeEdge(
+      { body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'single-use-tok-1' } },
       deps
     );
     assert.strictEqual(first.status, 200);
     assert.strictEqual(upstreamAuthCalls, 1);
 
-    const replay = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'single-use-tok-1' }
-      },
-      makeResSpy().writer,
+    const replay = await invokeEdge(
+      { body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'single-use-tok-1' } },
       deps
     );
     assert.strictEqual(replay.status, 403);
@@ -420,39 +392,35 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
     assert.strictEqual(upstreamAuthCalls, 1);
   });
 
-  // Scenario 6
   await t.test('6. Direct API bypass, non-object JSON arrays, GET method, & open-redirect manipulation blocked/sanitized', async () => {
     let capturedRedirectTo = '';
-    const deps: AuthSecurityDeps = {
-      ...buildMockDeps(),
-      fetchImpl: async (input, init) => {
+    const deps: EdgeAuthDeps = {
+      env: {
+        SUPABASE_URL: 'https://mock-project.supabase.co',
+        SUPABASE_ANON_KEY: 'mock-anon-key',
+        TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA'
+      },
+      fetchImpl: async (input) => {
         const url = String(input);
         if (url.startsWith('https://challenges.cloudflare.com/')) {
           return new Response(JSON.stringify({ success: true, action: 'signup', hostname: 'xos-chi.vercel.app' }), { status: 200 });
         }
         capturedRedirectTo = url;
-        void init;
         return new Response(JSON.stringify({ id: USER_A, identities: [{ id: '1' }] }), { status: 200 });
       }
     };
 
-    const getRes = await handleAuthGatewayRequest({ method: 'GET', headers: makeGatewayHeaders() }, makeResSpy().writer, deps);
+    const getRes = await invokeEdge({ method: 'GET' }, deps);
     assert.strictEqual(getRes.status, 405);
 
-    const arrRes = await handleAuthGatewayRequest({ method: 'POST', headers: makeGatewayHeaders(), body: ['evil'] }, makeResSpy().writer, deps);
+    const arrRes = await invokeEdge({ body: ['evil'] }, deps);
     assert.strictEqual(arrRes.status, 400);
 
-    const badAction = await handleAuthGatewayRequest(
-      { method: 'POST', headers: makeGatewayHeaders(), body: { action: 'admin_override', email: 'a@b.com' } },
-      makeResSpy().writer,
-      deps
-    );
+    const badAction = await invokeEdge({ body: { action: 'unknown_override', email: 'a@b.com' } }, deps);
     assert.strictEqual(badAction.status, 400);
 
-    const signupOpenRedirectAttempt = await handleAuthGatewayRequest(
+    const signupOpenRedirectAttempt = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
         body: {
           action: 'signup',
           email: 'user@example.com',
@@ -462,7 +430,6 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
           captchaToken: 'tok-redirect-check'
         }
       },
-      makeResSpy().writer,
       deps
     );
     assert.strictEqual(signupOpenRedirectAttempt.status, 200);
@@ -473,52 +440,45 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
     assert.ok(!capturedRedirectTo.includes('evil-attacker.example'));
   });
 
-  // Scenario 7
   await t.test('7. Repeated login attempts trigger server-side brute-force rate limit (429 + Retry-After)', async () => {
-    const deps = buildMockDeps({
+    const deps = buildEdgeDeps({
       authStatus: 401,
       turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' }
     });
 
     for (let i = 1; i <= 8; i++) {
-      const r = await handleAuthGatewayRequest(
+      const r = await invokeEdge(
         {
-          method: 'POST',
-          headers: makeGatewayHeaders({ 'x-forwarded-for': '203.0.113.50' }),
+          headers: { 'x-forwarded-for': '203.0.113.50' },
           body: { action: 'login', email: 'victim@example.com', password: `WrongPass${i}!`, captchaToken: `tok-brute-${i}` }
         },
-        makeResSpy().writer,
         deps
       );
       assert.strictEqual(r.status, 401);
     }
 
-    const throttled = await handleAuthGatewayRequest(
+    const throttled = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders({ 'x-forwarded-for': '203.0.113.50' }),
+        headers: { 'x-forwarded-for': '203.0.113.50' },
         body: { action: 'login', email: 'victim@example.com', password: 'WrongPass9!', captchaToken: 'tok-brute-9' }
       },
-      makeResSpy().writer,
       deps
     );
     assert.strictEqual(throttled.status, 429);
     assert.strictEqual(throttled.body.code, 'rate_limited');
-    assert.ok(Number(throttled.headers?.['Retry-After']) > 0);
+    assert.ok(Number(throttled.headers.get('retry-after')) > 0);
   });
 
-  // Scenario 8
   await t.test('8. Repeated signup attempts trigger rate limit (429) while preserving anti-enumeration on duplicates', async () => {
-    const deps = buildMockDeps({
+    const deps = buildEdgeDeps({
       authSignupDuplicate: true,
       turnstilePayload: { success: true, action: 'signup', hostname: 'xos-chi.vercel.app' }
     });
 
     for (let i = 1; i <= 3; i++) {
-      const r = await handleAuthGatewayRequest(
+      const r = await invokeEdge(
         {
-          method: 'POST',
-          headers: makeGatewayHeaders({ 'x-forwarded-for': '203.0.113.51' }),
+          headers: { 'x-forwarded-for': '203.0.113.51' },
           body: {
             action: 'signup',
             email: 'target@example.com',
@@ -527,17 +487,15 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
             captchaToken: `tok-signup-${i}`
           }
         },
-        makeResSpy().writer,
         deps
       );
       assert.strictEqual(r.status, 200);
       assert.strictEqual(r.body.needsEmailVerification, true);
     }
 
-    const blocked = await handleAuthGatewayRequest(
+    const blocked = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders({ 'x-forwarded-for': '203.0.113.51' }),
+        headers: { 'x-forwarded-for': '203.0.113.51' },
         body: {
           action: 'signup',
           email: 'target@example.com',
@@ -546,66 +504,56 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
           captchaToken: 'tok-signup-4'
         }
       },
-      makeResSpy().writer,
       deps
     );
     assert.strictEqual(blocked.status, 429);
     assert.strictEqual(blocked.body.code, 'rate_limited');
   });
 
-  // Scenario 9
   await t.test('9. Password-reset abuse triggers 60s cooldown (429) and unauthenticated reset_password returns 401', async () => {
-    const deps = buildMockDeps({
+    const deps = buildEdgeDeps({
       turnstilePayload: { success: true, action: 'forgot_password', hostname: 'xos-chi.vercel.app' }
     });
 
-    const firstReset = await handleAuthGatewayRequest(
+    const firstReset = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders({ 'x-forwarded-for': '203.0.113.52' }),
+        headers: { 'x-forwarded-for': '203.0.113.52' },
         body: { action: 'forgot_password', email: 'victim@example.com', captchaToken: 'tok-reset-1' }
       },
-      makeResSpy().writer,
       deps
     );
     assert.strictEqual(firstReset.status, 200);
 
-    const rapidAbuse = await handleAuthGatewayRequest(
+    const rapidAbuse = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders({ 'x-forwarded-for': '203.0.113.52' }),
+        headers: { 'x-forwarded-for': '203.0.113.52' },
         body: { action: 'forgot_password', email: 'victim@example.com', captchaToken: 'tok-reset-2' }
       },
-      makeResSpy().writer,
       deps
     );
     assert.strictEqual(rapidAbuse.status, 429);
     assert.strictEqual(rapidAbuse.body.code, 'rate_limited');
 
-    const unauthPasswordUpdate = await handleAuthGatewayRequest(
+    const unauthPasswordUpdate = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders({ 'x-forwarded-for': '203.0.113.52' }),
+        headers: { 'x-forwarded-for': '203.0.113.52' },
         body: { action: 'reset_password', captchaToken: 'tok-update-no-jwt' }
       },
-      makeResSpy().writer,
-      buildMockDeps({ turnstilePayload: { success: true, action: 'reset_password', hostname: 'xos-chi.vercel.app' } })
+      buildEdgeDeps({ turnstilePayload: { success: true, action: 'reset_password', hostname: 'xos-chi.vercel.app' } })
     );
     assert.strictEqual(unauthPasswordUpdate.status, 401);
   });
 
-  // Scenario 10
   await t.test('10. Concurrent duplicate submissions allow at most one token claim and block concurrent races', async () => {
-    const deps = buildMockDeps({
+    const deps = buildEdgeDeps({
       turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' }
     });
 
     const results = await Promise.all(
       Array.from({ length: 5 }, (_, idx) =>
-        handleAuthGatewayRequest(
+        invokeEdge(
           {
-            method: 'POST',
-            headers: makeGatewayHeaders({ 'x-forwarded-for': `203.0.113.${60 + idx}` }),
+            headers: { 'x-forwarded-for': `203.0.113.${60 + idx}` },
             body: {
               action: 'login',
               email: 'concurrent@example.com',
@@ -613,7 +561,6 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
               captchaToken: 'shared-concurrent-turnstile-token'
             }
           },
-          makeResSpy().writer,
           deps
         )
       )
@@ -626,48 +573,31 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
     assert.strictEqual(turnstileVerifyCalls, 1, 'Cloudflare siteverify must only execute once for identical concurrent tokens');
   });
 
-  // Scenario 11
   await t.test('11. CAPTCHA provider unavailable / 500 / missing secret fails CLOSED (503) without upstream auth calls', async () => {
-    const missingSecret = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-1' }
-      },
-      makeResSpy().writer,
-      buildMockDeps({ turnstileSecret: '' })
+    const missingSecret = await invokeEdge(
+      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-1' } },
+      buildEdgeDeps({ turnstileSecret: '' })
     );
     assert.strictEqual(missingSecret.status, 503);
     assert.strictEqual(missingSecret.body.code, 'captcha_unavailable');
 
-    const outageRes = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-2' }
-      },
-      makeResSpy().writer,
-      buildMockDeps({ turnstileError: true })
+    const outageRes = await invokeEdge(
+      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-2' } },
+      buildEdgeDeps({ turnstileError: true })
     );
     assert.strictEqual(outageRes.status, 503);
     assert.strictEqual(outageRes.body.code, 'captcha_unavailable');
 
-    const server500Res = await handleAuthGatewayRequest(
-      {
-        method: 'POST',
-        headers: makeGatewayHeaders(),
-        body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-3' }
-      },
-      makeResSpy().writer,
-      buildMockDeps({ turnstileStatus: 500 })
+    const server500Res = await invokeEdge(
+      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-3' } },
+      buildEdgeDeps({ turnstileStatus: 500 })
     );
     assert.strictEqual(server500Res.status, 503);
     assert.strictEqual(server500Res.body.code, 'captcha_unavailable');
     assert.strictEqual(upstreamAuthCalls, 0);
   });
 
-  // Scenario 12
-  await t.test('12. Legitimate users complete all Turnstile-verified auth actions and DB tables stay isolated across users', async () => {
+  await t.test('12. Legitimate users complete all Turnstile-verified auth actions cleanly', async () => {
     const actions = [
       { action: 'login', token: 'valid-login-1', extra: { password: 'Password123!' } },
       { action: 'signup', token: 'valid-signup-1', extra: { password: 'Password123!', fullName: 'Legit User' } },
@@ -677,10 +607,9 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
     ] as const;
 
     for (const item of actions) {
-      const res = await handleAuthGatewayRequest(
+      const res = await invokeEdge(
         {
-          method: 'POST',
-          headers: makeGatewayHeaders({ 'x-forwarded-for': '203.0.113.99' }),
+          headers: { 'x-forwarded-for': '203.0.113.99' },
           body: {
             action: item.action,
             email: 'legit-user@example.com',
@@ -688,26 +617,22 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
             ...item.extra
           }
         },
-        makeResSpy().writer,
-        buildMockDeps({
+        buildEdgeDeps({
           turnstilePayload: { success: true, action: item.action, hostname: 'xos-chi.vercel.app' }
         })
       );
       assert.strictEqual(res.status, 200, `Expected 200 for ${item.action}`);
     }
 
-    // Authenticated recovery session password reset check
-    const resetRes = await handleAuthGatewayRequest(
+    const resetRes = await invokeEdge(
       {
-        method: 'POST',
-        headers: makeGatewayHeaders({
+        headers: {
           'x-forwarded-for': '203.0.113.99',
           authorization: 'Bearer recovery-jwt-token'
-        }),
+        },
         body: { action: 'reset_password', captchaToken: 'valid-reset-pw-1' }
       },
-      makeResSpy().writer,
-      buildMockDeps({
+      buildEdgeDeps({
         authUserOk: true,
         turnstilePayload: { success: true, action: 'reset_password', hostname: 'xos-chi.vercel.app' }
       })
@@ -717,7 +642,7 @@ test('Controlled Bot-Attack Simulation Suite (12 Required Scenarios)', async (t)
   });
 });
 
-test('Frontend Turnstile Integration, Edge Function & Config Contract Checks', () => {
+test('Environment Variable Architecture Audit, Frontend Turnstile Integration & Config Hygiene', () => {
   const prevSiteKey = process.env.VITE_TURNSTILE_SITE_KEY;
   process.env.VITE_TURNSTILE_SITE_KEY = '0x4AAAAAAATestSiteKey';
   assert.strictEqual(getTurnstileSiteKey(), '0x4AAAAAAATestSiteKey');
@@ -727,7 +652,6 @@ test('Frontend Turnstile Integration, Edge Function & Config Contract Checks', (
   if (prevSiteKey === undefined) delete process.env.VITE_TURNSTILE_SITE_KEY;
   else process.env.VITE_TURNSTILE_SITE_KEY = prevSiteKey;
 
-  // Turnstile error sanitization preserves clear messages cleanly
   assert.strictEqual(
     sanitizeAuthErrorMessage({ message: 'captcha_unavailable: Security verification provider unavailable' }),
     'Security verification is temporarily unavailable. Please try again in a moment.'
@@ -755,26 +679,130 @@ test('Frontend Turnstile Integration, Edge Function & Config Contract Checks', (
     assert.ok(!content.includes('TURNSTILE_SECRET_KEY'), `${check.file} must not reference secret key`);
   }
 
-  // Edge Function + Vercel API route + Express + CSP checks
-  const gatewaySrc = fs.readFileSync(path.join(ROOT_DIR, 'api/auth/gateway.ts'), 'utf8');
-  assert.ok(gatewaySrc.includes('handleAuthGatewayRequest') && gatewaySrc.includes('16 * 1024'));
+  // Architecture invariant: TURNSTILE_SECRET_KEY exists ONLY in Supabase Edge Function
+  assert.ok(!fs.existsSync(path.join(ROOT_DIR, 'api/auth/gateway.ts')), 'Duplicate Vercel gateway.ts removed');
+  assert.ok(!fs.existsSync(path.join(ROOT_DIR, 'api/_lib/authSecurity.ts')), 'Duplicate Vercel authSecurity.ts removed');
+
+  const envExample = fs.readFileSync(path.join(ROOT_DIR, '.env.example'), 'utf8');
+  assert.ok(envExample.includes('VITE_TURNSTILE_SITE_KEY='), '.env.example keeps VITE_TURNSTILE_SITE_KEY');
+  assert.ok(!envExample.includes('VITE_AUTH_GATEWAY_URL'), 'Obsolete VITE_AUTH_GATEWAY_URL removed from .env.example');
+  assert.ok(!/^TURNSTILE_SECRET_KEY=/m.test(envExample), 'TURNSTILE_SECRET_KEY not duplicated as Vercel env var in .env.example');
+  assert.ok(!/^TURNSTILE_ALLOWED_HOSTNAMES=/m.test(envExample), 'TURNSTILE_ALLOWED_HOSTNAMES not duplicated in Vercel .env.example');
+
+  const authCtxSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/context/AuthContext.tsx'), 'utf8');
+  assert.ok(authCtxSrc.includes('/functions/v1/auth-captcha-gate'), 'AuthContext calls Supabase Edge Function auth-captcha-gate');
+  assert.ok(!authCtxSrc.includes('VITE_AUTH_GATEWAY_URL'), 'AuthContext removes obsolete VITE_AUTH_GATEWAY_URL');
+  assert.ok(!authCtxSrc.includes('TURNSTILE_SECRET_KEY'), 'AuthContext never references TURNSTILE_SECRET_KEY');
 
   const edgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'supabase/functions/auth-captcha-gate/index.ts'), 'utf8');
   assert.ok(
     edgeSrc.includes('https://challenges.cloudflare.com/turnstile/v0/siteverify') &&
-      edgeSrc.includes('Deno.env.get') &&
-      edgeSrc.includes("getEnv('TURNSTILE_SECRET_KEY')") &&
+      edgeSrc.includes("getEnv('TURNSTILE_SECRET_KEY', deps)") &&
       edgeSrc.includes('xos_consume_auth_captcha_token') &&
-      edgeSrc.includes('xos_check_auth_rate_limit')
+      edgeSrc.includes('xos_check_auth_rate_limit') &&
+      !edgeSrc.includes('AUTH_FORWARD_TURNSTILE_TO_GOTRUE')
   );
 
   const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'server.ts'), 'utf8');
-  assert.ok(serverSrc.includes("app.post('/api/auth/gateway'") && serverSrc.includes('https://challenges.cloudflare.com'));
+  assert.ok(!serverSrc.includes('/api/auth/gateway'), 'Express server removes duplicate /api/auth/gateway route');
+  assert.ok(serverSrc.includes('https://challenges.cloudflare.com'), 'Express CSP preserves Cloudflare Turnstile');
 
   const vercelJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'vercel.json'), 'utf8'));
+  assert.ok(!vercelJson.functions?.['api/auth/*.ts'], 'vercel.json removes obsolete api/auth/*.ts function config');
   const globalHeaders = vercelJson.headers.find((h: { source: string }) => h.source === '/(.*)')?.headers || [];
   const csp = globalHeaders.find((h: { key: string }) => h.key === 'Content-Security-Policy')?.value || '';
   assert.ok(csp.includes("script-src 'self' https://challenges.cloudflare.com"));
   assert.ok(csp.includes('frame-src https://challenges.cloudflare.com'));
-  assert.ok(csp.includes('https://challenges.cloudflare.com') && csp.includes('connect-src'));
+  assert.ok(csp.includes('https://challenges.cloudflare.com') && csp.includes('https://*.supabase.co'));
 });
+
+test('Turnstile Preview Framing, Hostname Allowlist & Error Classification Hardening', async () => {
+  resetEdgeAuthSecurityStateForTests();
+
+  // 1. Dedicated AI Studio Cloud Run hostnames and production Vercel hostname allowed; broad aistudio.google.com & arbitrary subdomains rejected
+  const prodHosts = resolveAllowedEdgeHostnames('https://xos-chi.vercel.app');
+  assert.ok(prodHosts.includes('xos-chi.vercel.app'));
+  assert.ok(prodHosts.includes('ais-dev-zael5qenhzfmt5i63xak64-592094643529.asia-east1.run.app'));
+  assert.ok(prodHosts.includes('ais-pre-zael5qenhzfmt5i63xak64-592094643529.asia-east1.run.app'));
+  assert.ok(!prodHosts.includes('aistudio.google.com'), 'Broad aistudio.google.com must never be allowlisted');
+
+  const spoofedHosts = resolveAllowedEdgeHostnames('https://evil-attacker.run.app', {
+    env: { TURNSTILE_ALLOWED_HOSTNAMES: 'aistudio.google.com,xos-chi.vercel.app' }
+  });
+  assert.ok(!spoofedHosts.includes('evil-attacker.run.app'), 'Unrelated .run.app origins must not be added dynamically');
+  assert.ok(!spoofedHosts.includes('aistudio.google.com'), 'aistudio.google.com must be stripped even if configured');
+
+  // 2. CORS preflight rejects broad aistudio.google.com and unrelated third-party .vercel.app/.run.app while allowing dedicated preview & prod
+  const allowedOriginRes = await invokeEdge(
+    {
+      method: 'OPTIONS',
+      headers: { origin: 'https://ais-dev-zael5qenhzfmt5i63xak64-592094643529.asia-east1.run.app' }
+    },
+    { env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'secret' } }
+  );
+  assert.strictEqual(
+    allowedOriginRes.headers.get('access-control-allow-origin'),
+    'https://ais-dev-zael5qenhzfmt5i63xak64-592094643529.asia-east1.run.app'
+  );
+
+  const rejectedAistudioRes = await invokeEdge(
+    { method: 'OPTIONS', headers: { origin: 'https://aistudio.google.com' } },
+    { env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'secret' } }
+  );
+  assert.strictEqual(rejectedAistudioRes.headers.get('access-control-allow-origin'), null);
+
+  const rejectedEvilRunApp = await invokeEdge(
+    { method: 'OPTIONS', headers: { origin: 'https://evil-clone.run.app' } },
+    { env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'secret' } }
+  );
+  assert.strictEqual(rejectedEvilRunApp.headers.get('access-control-allow-origin'), null);
+
+  // 3. invalid-input-secret from Cloudflare siteverify fails CLOSED (503 captcha_unavailable) without hitting Supabase Auth
+  let authCalled = 0;
+  const badSecretRes = await invokeEdge(
+    { body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'tok-bad-secret-1' } },
+    {
+      env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'wrong-secret' },
+      fetchImpl: async (input) => {
+        const u = String(input);
+        if (u.startsWith('https://challenges.cloudflare.com/')) {
+          return new Response(JSON.stringify({ success: false, 'error-codes': ['invalid-input-secret'] }), { status: 200 });
+        }
+        authCalled += 1;
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+    }
+  );
+  assert.strictEqual(badSecretRes.status, 503);
+  assert.strictEqual(badSecretRes.body.code, 'captcha_unavailable');
+  assert.strictEqual(authCalled, 0);
+
+  // 4. Turnstile frontend error classification & retry/iframe diagnostics
+  const domainErr = classifyTurnstileError('110200', { hostname: 'ais-dev-demo.asia-east1.run.app' });
+  assert.strictEqual(domainErr.kind, 'unauthorized_domain');
+  assert.ok(domainErr.message.includes('ais-dev-demo.asia-east1.run.app'));
+
+  const sitekeyErr = classifyTurnstileError('110100');
+  assert.strictEqual(sitekeyErr.kind, 'invalid_sitekey');
+
+  const iframeErr = classifyTurnstileError('300010', { isEmbedded: true });
+  assert.strictEqual(iframeErr.kind, 'iframe_blocked');
+  assert.ok(iframeErr.message.toLowerCase().includes('new tab'));
+
+  const networkErr = classifyTurnstileError(null, { scriptLoadFailed: true });
+  assert.strictEqual(networkErr.kind, 'network');
+
+  // 5. server.ts allows AI Studio preview framing only on preview/dev contexts while keeping strict CSP for production
+  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('PRODUCTION_CSP_STRICT'));
+  assert.ok(serverSrc.includes("frame-ancestors 'self' https://aistudio.google.com"));
+  assert.ok(serverSrc.includes('isPreviewFramingContext'));
+
+  // 6. AuthContext maps duplicate client tokens & hostname mismatch clearly
+  const authCtxSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/context/AuthContext.tsx'), 'utf8');
+  assert.ok(authCtxSrc.includes('claimClientCaptchaToken'));
+  assert.ok(
+    sanitizeAuthErrorMessage({ message: 'captcha_hostname_mismatch' }).includes('hostname could not be validated')
+  );
+});
+
