@@ -11,6 +11,28 @@
       "status": "draft",
       "preparedAt": "2026-12-10T10:45:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-11-reliability-navigation-fixes",
+      "versionNumber": null,
+      "title": "Workspace Reliability & Navigation Improvements",
+      "description": "Improved large history loading, clearer retry prompts when offline or disconnected, automatic background syncing, shareable section links, and cleaner sign-in and mobile navigation styling.",
+      "updateType": "Bug Fixed",
+      "changelogDetails": "- Removed the 1,000-record ceiling when loading expenses, income, attendance, savings, goals, and debt history.\n- Added clear retry prompts when sections cannot reach the server while keeping loaded records visible.\n- Added automatic background data refresh when returning to the app or reconnecting.\n- Saved your active workspace section in the URL so refreshes and browser back/forward navigation stay on track.\n- Fixed dark-mode mobile menu contrast on the welcome screen and simplified the sign-in screen.",
+      "status": "draft",
+      "preparedAt": "2026-12-11T10:20:00.000Z",
+      "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-11-auth-captcha-hardening",
+      "versionNumber": null,
+      "title": "Account Sign-In & Verification Security Upgrade",
+      "description": "Strengthened sign-in, account creation, magic links, and password recovery with complete Cloudflare Turnstile bot protection, server-side token validation, and automated abuse limits.",
+      "updateType": "Security Update",
+      "changelogDetails": "- Protected sign-in, sign-up, magic link, email verification resend, forgot password, and recovery password updates with action-bound security verification and clear loading, retry, and expiry states.\n- Added server-side verification, single-use token replay protection, and automated rate limits against brute-force and password-reset abuse.\n- Improved error handling so rate-limit and verification checks display clear guidance without misleading confirmation messages.",
+      "status": "draft",
+      "preparedAt": "2026-12-11T10:55:00.000Z",
+      "publishedAt": null
     }
   ]
 }

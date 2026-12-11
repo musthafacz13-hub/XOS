@@ -14,6 +14,55 @@ import {
   normalizeAuthEmail,
   sanitizeAuthErrorMessage
 } from '../utils/authValidation';
+import { createThrottledRefreshTrigger } from '../utils/refreshScheduler';
+import { isTurnstileEnabled } from '../components/auth/TurnstileWidget';
+
+const MAX_CLIENT_GATEWAY_TIMEOUT_MS = 12000;
+
+function getAuthGatewayUrl(): string {
+  const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const configured = (viteEnv?.VITE_AUTH_GATEWAY_URL || '').trim();
+  return configured || '/api/auth/gateway';
+}
+
+function shouldUseAuthGateway(): boolean {
+  if (typeof window === 'undefined') return false;
+  const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
+  return isTurnstileEnabled() || Boolean((viteEnv?.VITE_AUTH_GATEWAY_URL || '').trim());
+}
+
+async function postAuthGateway(
+  payload: Record<string, unknown>,
+  accessToken?: string
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; error?: string }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json'
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  const res = await fetch(getAuthGatewayUrl(), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(MAX_CLIENT_GATEWAY_TIMEOUT_MS)
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      data,
+      error: typeof data.error === 'string' && data.error.trim()
+        ? data.error
+        : 'Security verification failed. Please try again.'
+    };
+  }
+
+  return { ok: true, status: res.status, data };
+}
 
 export interface AuthContextType {
   user: User | null;
@@ -22,13 +71,13 @@ export interface AuthContextType {
   initError: string | null;
   isConfigured: boolean;
   isPasswordRecovery: boolean;
-  loginWithPassword: (email: string, password: string) => Promise<{ error: string | null }>;
+  loginWithPassword: (email: string, password: string, captchaToken?: string) => Promise<{ error: string | null }>;
   loginWithGoogle: () => Promise<{ error: string | null }>;
-  signUpWithEmail: (email: string, password: string, fullName: string) => Promise<{ error: string | null; needsEmailVerification?: boolean }>;
-  loginWithMagicLink: (email: string) => Promise<{ error: string | null }>;
-  resendVerificationEmail: (email: string) => Promise<{ error: string | null }>;
-  requestPasswordReset: (email: string) => Promise<{ error: string | null }>;
-  updatePassword: (newPassword: string) => Promise<{ error: string | null }>;
+  signUpWithEmail: (email: string, password: string, fullName: string, captchaToken?: string) => Promise<{ error: string | null; needsEmailVerification?: boolean }>;
+  loginWithMagicLink: (email: string, captchaToken?: string) => Promise<{ error: string | null }>;
+  resendVerificationEmail: (email: string, captchaToken?: string) => Promise<{ error: string | null }>;
+  requestPasswordReset: (email: string, captchaToken?: string) => Promise<{ error: string | null }>;
+  updatePassword: (newPassword: string, captchaToken?: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
   refreshSession: () => Promise<Session | null>;
   markPasswordRecovery: () => void;
@@ -224,7 +273,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ensureUserHydrated(user);
   }, [user?.id, ensureUserHydrated]);
 
-  const loginWithPassword = useCallback(async (email: string, password: string) => {
+  // Throttled background refetch on reconnect or returning to visible tab without clearing loaded UI
+  useEffect(() => {
+    if (
+      !isSupabaseConfigured ||
+      !user?.id ||
+      typeof window === 'undefined' ||
+      typeof document === 'undefined'
+    ) {
+      return;
+    }
+
+    const activeId = user.id;
+    const refreshTrigger = createThrottledRefreshTrigger({
+      onRefresh: async () => {
+        if (!mountedRef.current || repository.getActiveUserId() !== activeId) {
+          return;
+        }
+        await repository.fetchAllUserData(activeId);
+      }
+    });
+
+    const handleOnline = () => {
+      void refreshTrigger.trigger('online');
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshTrigger.trigger('visibility');
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [user?.id]);
+
+  const loginWithPassword = useCallback(async (email: string, password: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
       return { 
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
@@ -239,9 +328,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Coalesce duplicate in-flight login requests with the same credentials while isolating different passwords
     return apiOptimization.coalesce(`auth:login:${cleanEmail}:${credentialDigest >>> 0}`, async () => {
       try {
+        if (shouldUseAuthGateway()) {
+          if (isTurnstileEnabled() && !captchaToken?.trim()) {
+            return { error: 'Please complete the security verification check before continuing.' };
+          }
+          const gw = await postAuthGateway({
+            action: 'login',
+            email: cleanEmail,
+            password,
+            captchaToken: captchaToken?.trim()
+          });
+          if (!gw.ok) {
+            return { error: sanitizeAuthErrorMessage(gw.error) };
+          }
+          const gwSession = gw.data.session as { access_token?: string; refresh_token?: string } | undefined;
+          if (!gwSession?.access_token || !gwSession?.refresh_token) {
+            return { error: 'Unable to establish an authenticated session. Please try again.' };
+          }
+          const { data: setSessionData, error: sessionError } = await supabase.auth.setSession({
+            access_token: gwSession.access_token,
+            refresh_token: gwSession.refresh_token
+          });
+          if (sessionError || !setSessionData?.session || !setSessionData?.user) {
+            return { error: sanitizeAuthErrorMessage(sessionError) || 'Unable to establish an authenticated session. Please try again.' };
+          }
+          setSession(setSessionData.session);
+          setUser(setSessionData.user);
+          apiOptimization.invalidateCache();
+          await ensureUserHydrated(setSessionData.user);
+          return { error: null };
+        }
+
         const { data, error } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
-          password
+          password,
+          ...(captchaToken ? { options: { captchaToken } } : {})
         });
 
         if (error) {
@@ -299,7 +420,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, []);
 
-  const signUpWithEmail = useCallback(async (email: string, password: string, fullName: string) => {
+  const signUpWithEmail = useCallback(async (email: string, password: string, fullName: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
       return { 
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
@@ -310,6 +431,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return apiOptimization.coalesce(`auth:signup:${cleanEmail}`, async () => {
       try {
         const redirectUrl = `${window.location.origin}/auth/callback`;
+        if (shouldUseAuthGateway()) {
+          if (isTurnstileEnabled() && !captchaToken?.trim()) {
+            return { error: 'Please complete the security verification check before continuing.' };
+          }
+          const gw = await postAuthGateway({
+            action: 'signup',
+            email: cleanEmail,
+            password,
+            fullName: fullName.trim(),
+            redirectTo: redirectUrl,
+            captchaToken: captchaToken?.trim()
+          });
+          if (!gw.ok) {
+            return { error: sanitizeAuthErrorMessage(gw.error) };
+          }
+          const gwSession = gw.data.session as { access_token?: string; refresh_token?: string } | undefined;
+          if (gwSession?.access_token && gwSession?.refresh_token) {
+            const { data: setSessionData, error: sessionError } = await supabase.auth.setSession({
+              access_token: gwSession.access_token,
+              refresh_token: gwSession.refresh_token
+            });
+            if (!sessionError && setSessionData?.session && setSessionData?.user) {
+              setSession(setSessionData.session);
+              setUser(setSessionData.user);
+              apiOptimization.invalidateCache();
+              await ensureUserHydrated(setSessionData.user);
+              return { error: null, needsEmailVerification: false };
+            }
+          }
+          return {
+            error: null,
+            needsEmailVerification: gw.data.needsEmailVerification !== false
+          };
+        }
+
         const { data, error } = await supabase.auth.signUp({
           email: cleanEmail,
           password,
@@ -318,7 +474,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               display_name: fullName.trim(),
               full_name: fullName.trim()
             },
-            emailRedirectTo: redirectUrl
+            emailRedirectTo: redirectUrl,
+            ...(captchaToken ? { captchaToken } : {})
           }
         });
 
@@ -354,7 +511,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, [ensureUserHydrated]);
 
-  const loginWithMagicLink = useCallback(async (email: string) => {
+  const loginWithMagicLink = useCallback(async (email: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
       return { 
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
@@ -391,11 +548,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return apiOptimization.coalesce(`auth:magiclink:${cleanEmail}`, async () => {
       try {
         const redirectUrl = `${window.location.origin}/auth/callback`;
+        if (shouldUseAuthGateway()) {
+          if (isTurnstileEnabled() && !captchaToken?.trim()) {
+            return { error: 'Please complete the security verification check before continuing.' };
+          }
+          const gw = await postAuthGateway({
+            action: 'magic_link',
+            email: cleanEmail,
+            redirectTo: redirectUrl,
+            captchaToken: captchaToken?.trim()
+          });
+          if (!gw.ok) {
+            if (gw.status === 429) {
+              apiOptimization.recordOtpRateLimitHit(cleanEmail, 'magiclink');
+            }
+            return { error: sanitizeAuthErrorMessage(gw.error) };
+          }
+          apiOptimization.recordOtpRequest(cleanEmail, 'magiclink');
+          return { error: null };
+        }
+
         const { error } = await supabase.auth.signInWithOtp({
           email: cleanEmail,
           options: {
             emailRedirectTo: redirectUrl,
-            shouldCreateUser: false
+            shouldCreateUser: false,
+            ...(captchaToken ? { captchaToken } : {})
           }
         });
 
@@ -435,7 +613,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, []);
 
-  const resendVerificationEmail = useCallback(async (email: string) => {
+  const resendVerificationEmail = useCallback(async (email: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
       return {
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).'
@@ -470,11 +648,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return apiOptimization.coalesce(`auth:resend:${cleanEmail}`, async () => {
       try {
         const redirectUrl = `${window.location.origin}/auth/callback`;
+        if (shouldUseAuthGateway()) {
+          if (isTurnstileEnabled() && !captchaToken?.trim()) {
+            return { error: 'Please complete the security verification check before continuing.' };
+          }
+          const gw = await postAuthGateway({
+            action: 'resend_verification',
+            email: cleanEmail,
+            redirectTo: redirectUrl,
+            captchaToken: captchaToken?.trim()
+          });
+          if (!gw.ok) {
+            if (gw.status === 429) {
+              apiOptimization.recordOtpRateLimitHit(cleanEmail, 'resend');
+            }
+            return { error: sanitizeAuthErrorMessage(gw.error) };
+          }
+          apiOptimization.recordOtpRequest(cleanEmail, 'resend');
+          return { error: null };
+        }
+
         const { error } = await supabase.auth.resend({
           type: 'signup',
           email: cleanEmail,
           options: {
-            emailRedirectTo: redirectUrl
+            emailRedirectTo: redirectUrl,
+            ...(captchaToken ? { captchaToken } : {})
           }
         });
         if (error) {
@@ -504,7 +703,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, []);
 
-  const requestPasswordReset = useCallback(async (email: string) => {
+  const requestPasswordReset = useCallback(async (email: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
       return { 
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
@@ -522,11 +721,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return apiOptimization.coalesce(`auth:reset:${cleanEmail}`, async () => {
       try {
         const redirectUrl = `${window.location.origin}/auth/callback?type=recovery`;
+        if (shouldUseAuthGateway()) {
+          if (isTurnstileEnabled() && !captchaToken?.trim()) {
+            return { error: 'Please complete the security verification check before continuing.' };
+          }
+          const gw = await postAuthGateway({
+            action: 'forgot_password',
+            email: cleanEmail,
+            redirectTo: redirectUrl,
+            captchaToken: captchaToken?.trim()
+          });
+          if (!gw.ok) {
+            if (gw.status === 429) {
+              apiOptimization.recordAction(`auth:reset:${cleanEmail}`);
+            }
+            return { error: sanitizeAuthErrorMessage(gw.error) };
+          }
+          apiOptimization.recordAction(`auth:reset:${cleanEmail}`);
+          return { error: null };
+        }
+
         const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-          redirectTo: redirectUrl
+          redirectTo: redirectUrl,
+          ...(captchaToken ? { captchaToken } : {})
         });
 
         if (error) {
+          const lower = error.message.toLowerCase();
+          const status = typeof (error as { status?: unknown }).status === 'number'
+            ? Number((error as { status: number }).status)
+            : 0;
+          if (status === 429 || lower.includes('over_email_send_rate_limit') || lower.includes('rate limit')) {
+            apiOptimization.recordAction(`auth:reset:${cleanEmail}`);
+          }
           return { error: sanitizeAuthErrorMessage(error) };
         }
 
@@ -539,14 +766,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, []);
 
-  const updatePassword = useCallback(async (newPassword: string) => {
+  const updatePassword = useCallback(async (newPassword: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
       return { 
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
     }
+    if (!user || !isPasswordRecovery) {
+      return {
+        error: 'A verified password recovery link is required to reset your password.'
+      };
+    }
     return apiOptimization.coalesce('auth:update_password', async () => {
       try {
+        if (shouldUseAuthGateway()) {
+          if (isTurnstileEnabled() && !captchaToken?.trim()) {
+            return { error: 'Please complete the security verification check before updating your password.' };
+          }
+          const activeAccessToken =
+            session?.access_token ||
+            (await supabase.auth.getSession()).data?.session?.access_token ||
+            '';
+          if (!activeAccessToken) {
+            return { error: 'A verified password recovery link is required to reset your password.' };
+          }
+          const gw = await postAuthGateway(
+            {
+              action: 'reset_password',
+              captchaToken: captchaToken?.trim()
+            },
+            activeAccessToken
+          );
+          if (!gw.ok) {
+            return { error: sanitizeAuthErrorMessage(gw.error) };
+          }
+        }
+
         const { error } = await supabase.auth.updateUser({
           password: newPassword
         });
@@ -561,7 +816,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { error: sanitizeAuthErrorMessage(err) || 'Failed to update password.' };
       }
     });
-  }, []);
+  }, [user, session, isPasswordRecovery]);
 
   const signOut = useCallback(async () => {
     try {

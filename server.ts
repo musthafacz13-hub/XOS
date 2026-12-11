@@ -13,6 +13,7 @@ import {
   enforceAiRateLimit,
   stripDangerousKeys
 } from './api/_lib/httpSecurity.js';
+import { handleAuthGatewayRequest } from './api/_lib/authSecurity.js';
 import { getGeminiApiKey } from './api/_lib/gemini.js';
 import { getGroqApiKey } from './api/_lib/groq.js';
 
@@ -31,7 +32,7 @@ const KNOWN_SPA_PATHS = new Set([
 ]);
 
 const PRODUCTION_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests";
+  "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://challenges.cloudflare.com https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; upgrade-insecure-requests";
 
 async function startServer() {
   const app = express();
@@ -70,6 +71,61 @@ async function startServer() {
     }
 
     next();
+  });
+
+  app.use('/api/auth', (req, res, next) => {
+    applyApiSecurityHeaders(res);
+    if (req.method === 'POST' && !req.is('application/json')) {
+      res.status(415).json({
+        error: 'Content-Type must be application/json.',
+        code: 'invalid_request'
+      });
+      return;
+    }
+    const contentLength = Number(req.headers['content-length'] || 0);
+    if (Number.isFinite(contentLength) && contentLength > 16 * 1024) {
+      res.status(413).json({
+        error: 'Request payload is too large.',
+        code: 'payload_too_large'
+      });
+      return;
+    }
+    next();
+  });
+
+  app.post('/api/auth/gateway', async (req, res) => {
+    applyApiSecurityHeaders(res);
+    const bodyText = req.body !== undefined ? JSON.stringify(req.body) : '';
+    if (Buffer.byteLength(bodyText, 'utf8') > 16 * 1024) {
+      res.status(413).json({
+        error: 'Request payload is too large.',
+        code: 'payload_too_large'
+      });
+      return;
+    }
+    try {
+      const result = await handleAuthGatewayRequest(
+        {
+          method: req.method,
+          body: req.body,
+          ip: req.ip,
+          socket: req.socket,
+          headers: req.headers
+        },
+        res
+      );
+      if (result.headers) {
+        for (const [k, v] of Object.entries(result.headers)) {
+          res.setHeader(k, v);
+        }
+      }
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(503).json({
+        error: 'Authentication verification service is temporarily unavailable. Please try again.',
+        code: 'upstream_unavailable'
+      });
+    }
   });
 
   // Lightweight health endpoint (no secret disclosure)

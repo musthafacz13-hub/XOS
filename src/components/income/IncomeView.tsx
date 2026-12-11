@@ -7,6 +7,7 @@ import { filterRecordsByDateRange } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import {
   SectionDateFilterBar,
   SectionDatePreset,
@@ -218,6 +219,9 @@ export const IncomeView: React.FC = () => {
     return incomeSourceOptions;
   }, [incomeSourceOptions, source]);
 
+  const incomeLoadError = getSectionFetchError(data.fetchErrors, ['incomes']);
+  const showIncomeErrorStage = Boolean(incomeLoadError && data.incomes.length === 0);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -255,96 +259,113 @@ export const IncomeView: React.FC = () => {
         ariaLabel="Filter income by date"
       />
 
-      {/* Unified Summary & Chart Stage */}
-      <section aria-label="Revenue Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-          <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
-            <span className="text-xs font-medium text-[#6e6e73]">Total Revenue · {activePeriodLabel}</span>
-            <div>
-              <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1f7a4c] leading-tight">
-                {formatCurrency(totalIncomeSum, data.settings.currency)}
-              </div>
-              <p className="mt-1.5 text-xs text-[#86868b]">
-                {filteredIncomes.length} {filteredIncomes.length === 1 ? 'entry' : 'entries'} · {sourceChartData.length} {sourceChartData.length === 1 ? 'source' : 'sources'}
-              </p>
-            </div>
-          </div>
+      {incomeLoadError && !showIncomeErrorStage && (
+        <SectionErrorState
+          variant="banner"
+          title="Could not refresh income"
+          message={incomeLoadError}
+          onRetry={data.retryFetchData}
+        />
+      )}
 
-          <SectionCard
-            title="Revenue by Source"
-            subtitle="Earnings across income categories"
-            className="lg:col-span-8"
-          >
-            {sourceChartData.length === 0 ? (
-              <div className="h-40 flex items-center justify-center text-xs text-[#86868b]">
-                No revenue entries logged yet. Log income to view breakdown by source.
-              </div>
-            ) : (
-              <div className="h-44 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={sourceChartData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
-                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#6e6e73' }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fontSize: 11, fill: '#6e6e73' }} axisLine={false} tickLine={false} />
-                    <Tooltip
-                      formatter={(val: any) => [formatCurrency(Number(val || 0), data.settings.currency), 'Amount']}
-                      contentStyle={{
-                        backgroundColor: '#ffffff',
-                        color: '#1d1d1f',
-                        borderRadius: '12px',
-                        fontSize: '12px',
-                        border: '1px solid rgba(0,0,0,0.08)',
-                        boxShadow: '0 8px 24px rgba(0,0,0,0.08)'
-                      }}
-                    />
-                    <Bar dataKey="amount" radius={[6, 6, 0, 0]}>
-                      {sourceChartData.map((_, index) => (
-                        <Cell key={`cell-${index}`} fill={BAR_COLORS[index % BAR_COLORS.length]} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </SectionCard>
-        </div>
-      </section>
-
-      {/* Filters */}
-      <FilterBar
-        searchValue={searchQuery}
-        onSearchChange={setSearchQuery}
-        searchPlaceholder="Search income descriptions or notes…"
-        searchAriaLabel="Search income"
-        filters={
-          <select
-            value={selectedSource}
-            onChange={(e) => setSelectedSource(e.target.value)}
-            aria-label="Filter by income source"
-            className={`${SELECT_CLASS} sm:w-52`}
-          >
-            <option value="all">All Income Sources</option>
-            {filterSourceOptions.map(s => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
-        }
-      />
-
-      {/* Data Presentation */}
-      {filteredIncomes.length === 0 ? (
-        <EmptyState
-          icon={TrendingUp}
-          iconName="income"
-          title={datePreset !== 'all' && data.incomes.length > 0 ? 'No income in this period' : 'No income records yet'}
-          description={
-            datePreset !== 'all' || searchQuery || selectedSource !== 'all'
-              ? 'No revenue records match the active date or search criteria.'
-              : 'Add your salary payments, freelance invoices, or other earnings to calculate your net cash flow.'
-          }
-          actionLabel="Log Income"
-          onAction={openCreateModal}
+      {showIncomeErrorStage ? (
+        <SectionErrorState
+          title="Could not load income"
+          message={incomeLoadError!}
+          onRetry={data.retryFetchData}
         />
       ) : (
+        <>
+          {/* Unified Summary & Chart Stage */}
+          <section aria-label="Revenue Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+              <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
+                <span className="text-xs font-medium text-[#6e6e73]">Total Revenue · {activePeriodLabel}</span>
+                <div>
+                  <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1f7a4c] leading-tight">
+                    {formatCurrency(totalIncomeSum, data.settings.currency)}
+                  </div>
+                  <p className="mt-1.5 text-xs text-[#86868b]">
+                    {filteredIncomes.length} {filteredIncomes.length === 1 ? 'entry' : 'entries'} · {sourceChartData.length} {sourceChartData.length === 1 ? 'source' : 'sources'}
+                  </p>
+                </div>
+              </div>
+
+              <SectionCard
+                title="Revenue by Source"
+                subtitle="Earnings across income categories"
+                className="lg:col-span-8"
+              >
+                {sourceChartData.length === 0 ? (
+                  <div className="h-40 flex items-center justify-center text-xs text-[#86868b]">
+                    No revenue entries logged yet. Log income to view breakdown by source.
+                  </div>
+                ) : (
+                  <div className="h-44 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={sourceChartData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                        <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#6e6e73' }} axisLine={false} tickLine={false} />
+                        <YAxis tick={{ fontSize: 11, fill: '#6e6e73' }} axisLine={false} tickLine={false} />
+                        <Tooltip
+                          formatter={(val: any) => [formatCurrency(Number(val || 0), data.settings.currency), 'Amount']}
+                          contentStyle={{
+                            backgroundColor: '#ffffff',
+                            color: '#1d1d1f',
+                            borderRadius: '12px',
+                            fontSize: '12px',
+                            border: '1px solid rgba(0,0,0,0.08)',
+                            boxShadow: '0 8px 24px rgba(0,0,0,0.08)'
+                          }}
+                        />
+                        <Bar dataKey="amount" radius={[6, 6, 0, 0]}>
+                          {sourceChartData.map((_, index) => (
+                            <Cell key={`cell-${index}`} fill={BAR_COLORS[index % BAR_COLORS.length]} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </SectionCard>
+            </div>
+          </section>
+
+          {/* Filters */}
+          <FilterBar
+            searchValue={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchPlaceholder="Search income descriptions or notes…"
+            searchAriaLabel="Search income"
+            filters={
+              <select
+                value={selectedSource}
+                onChange={(e) => setSelectedSource(e.target.value)}
+                aria-label="Filter by income source"
+                className={`${SELECT_CLASS} sm:w-52`}
+              >
+                <option value="all">All Income Sources</option>
+                {filterSourceOptions.map(s => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            }
+          />
+
+          {/* Data Presentation */}
+          {filteredIncomes.length === 0 ? (
+            <EmptyState
+              icon={TrendingUp}
+              iconName="income"
+              title={datePreset !== 'all' && data.incomes.length > 0 ? 'No income in this period' : 'No income records yet'}
+              description={
+                datePreset !== 'all' || searchQuery || selectedSource !== 'all'
+                  ? 'No revenue records match the active date or search criteria.'
+                  : 'Add your salary payments, freelance invoices, or other earnings to calculate your net cash flow.'
+              }
+              actionLabel="Log Income"
+              onAction={openCreateModal}
+            />
+          ) : (
         <>
           {/* Mobile List */}
           <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
@@ -499,6 +520,8 @@ export const IncomeView: React.FC = () => {
               </div>
             </div>
           )}
+        </>
+      )}
         </>
       )}
 

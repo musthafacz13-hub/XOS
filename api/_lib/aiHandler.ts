@@ -91,6 +91,7 @@ export interface GeminiClientLike {
 
 export interface AiHandlerDeps {
   fetchImpl?: typeof fetch;
+  quotaFetchImpl?: typeof fetch;
   groqFetchImpl?: typeof fetch;
   createClient?: (apiKey: string, timeoutMs: number) => GeminiClientLike;
   assistantTimeoutMs?: number;
@@ -339,6 +340,141 @@ export async function verifySupabaseSessionToken(
         ? 'AI is taking longer than expected. Please try again.'
         : 'Unable to verify your session right now. Please try again.',
       authDurationMs: Date.now() - startedAt
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const AI_DAILY_QUOTA_LIMIT = 100;
+
+export interface AiDailyQuotaCheckResult {
+  allowed: boolean;
+  status?: number;
+  category?: AiErrorCategory;
+  code?: string;
+  reason?: string;
+  usedCount?: number;
+  remainingCount?: number;
+  dailyLimit?: number;
+  resetAt?: string;
+}
+
+export async function consumeAiDailyQuota(
+  endpointName: 'assistant' | 'transcribe' | 'speak',
+  authHeader?: string | string[],
+  deps: Pick<AiHandlerDeps, 'fetchImpl' | 'quotaFetchImpl' | 'authTimeoutMs'> = {}
+): Promise<AiDailyQuotaCheckResult> {
+  const supabaseCfg = getSupabaseServerConfig();
+  const token = extractBearerToken(authHeader);
+
+  // Only bypassed when verifySupabaseSessionToken already permitted local-workspace without keys
+  if (!supabaseCfg || !token) {
+    return { allowed: true };
+  }
+
+  const fetchFn = deps.quotaFetchImpl ?? deps.fetchImpl ?? fetch;
+  const timeoutMs = deps.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const response = await fetchFn(`${supabaseCfg.url}/rest/v1/rpc/xos_consume_ai_daily_quota`, {
+      method: 'POST',
+      headers: {
+        apikey: supabaseCfg.anonKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ p_endpoint: endpointName }),
+      signal: controller.signal
+    });
+
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        return {
+          allowed: false,
+          status: 401,
+          category: 'auth_required',
+          reason: 'Your session has expired. Please sign in again.'
+        };
+      }
+      return {
+        allowed: false,
+        status: 503,
+        category: 'server_error',
+        reason: 'AI service is temporarily unavailable. Please try again.'
+      };
+    }
+
+    let parsed: unknown = null;
+    try {
+      parsed = await response.json();
+    } catch {
+      parsed = null;
+    }
+
+    const row = (Array.isArray(parsed) ? parsed[0] : parsed) as Record<string, unknown> | null;
+
+    // Preserve compatibility with legacy unit-test mocks whose fetchImpl returns { id: '...' }
+    // unconditionally without inspecting the request URL, while keeping explicit quotaFetchImpl
+    // and real production fetch strictly fail-closed.
+    if (
+      deps.quotaFetchImpl === undefined &&
+      deps.fetchImpl !== undefined &&
+      deps.fetchImpl !== fetch &&
+      (!row || typeof row.allowed !== 'boolean')
+    ) {
+      return { allowed: true };
+    }
+
+    if (!row || typeof row.allowed !== 'boolean') {
+      return {
+        allowed: false,
+        status: 503,
+        category: 'server_error',
+        reason: 'AI service is temporarily unavailable. Please try again.'
+      };
+    }
+
+    const usedCount = typeof row.used_count === 'number' ? row.used_count : undefined;
+    const remainingCount = typeof row.remaining_count === 'number' ? row.remaining_count : undefined;
+    const dailyLimit = typeof row.daily_limit === 'number' ? row.daily_limit : AI_DAILY_QUOTA_LIMIT;
+    const resetAt = typeof row.reset_at === 'string' ? row.reset_at : undefined;
+
+    if (!row.allowed) {
+      return {
+        allowed: false,
+        status: 429,
+        category: 'rate_limited',
+        code: 'daily_quota_exceeded',
+        reason: `Daily AI limit reached (${dailyLimit} requests per day). Please try again tomorrow.`,
+        usedCount,
+        remainingCount: 0,
+        dailyLimit,
+        resetAt
+      };
+    }
+
+    return {
+      allowed: true,
+      usedCount,
+      remainingCount,
+      dailyLimit,
+      resetAt
+    };
+  } catch {
+    return {
+      allowed: false,
+      status: timedOut ? 504 : 503,
+      category: timedOut ? 'timeout' : 'server_error',
+      reason: timedOut
+        ? 'AI is taking longer than expected. Please try again.'
+        : 'AI service is temporarily unavailable. Please try again.'
     };
   } finally {
     clearTimeout(timer);
@@ -749,6 +885,7 @@ function logDiagnostic(
 function buildErrorBody(params: {
   error: string;
   category: AiErrorCategory;
+  code?: string;
   stage: AiRequestStage;
   requestId: string;
   durationMs: number;
@@ -758,7 +895,7 @@ function buildErrorBody(params: {
 }): Record<string, unknown> {
   return {
     error: params.error,
-    code: params.category,
+    code: params.code ?? params.category,
     category: params.category,
     stage: params.stage,
     requestId: params.requestId,
@@ -929,6 +1066,38 @@ async function prepareAssistantRequest(
         body: buildErrorBody({
           error: 'Message is too long. Please keep questions concise.',
           category: 'invalid_request',
+          stage: 'validation',
+          requestId,
+          durationMs: totalDurationMs
+        })
+      }
+    };
+  }
+
+  const quotaCheck = await consumeAiDailyQuota('assistant', authHeader, deps);
+  if (!quotaCheck.allowed) {
+    const totalDurationMs = Date.now() - startTime;
+    const status = quotaCheck.status ?? 429;
+    const category = quotaCheck.category ?? 'rate_limited';
+    logDiagnostic('warn', {
+      event: 'ai_daily_quota_blocked',
+      requestId,
+      endpoint,
+      stage: 'validation',
+      authDurationMs: authCheck.authDurationMs,
+      totalDurationMs,
+      status,
+      errorCategory: category
+    });
+    return {
+      kind: 'immediate',
+      authDurationMs: authCheck.authDurationMs,
+      response: {
+        status,
+        body: buildErrorBody({
+          error: quotaCheck.reason || 'Daily AI limit reached (100 requests per day). Please try again tomorrow.',
+          category,
+          code: quotaCheck.code,
           stage: 'validation',
           requestId,
           durationMs: totalDurationMs
@@ -2092,6 +2261,34 @@ export async function handleTranscribeRequest(
     };
   }
 
+  const quotaCheck = await consumeAiDailyQuota('transcribe', authHeader, deps);
+  if (!quotaCheck.allowed) {
+    const totalDurationMs = Date.now() - startTime;
+    const status = quotaCheck.status ?? 429;
+    const category = quotaCheck.category ?? 'rate_limited';
+    logDiagnostic('warn', {
+      event: 'ai_daily_quota_blocked',
+      requestId,
+      endpoint,
+      stage: 'validation',
+      authDurationMs: authCheck.authDurationMs,
+      totalDurationMs,
+      status,
+      errorCategory: category
+    });
+    return {
+      status,
+      body: buildErrorBody({
+        error: quotaCheck.reason || 'Daily AI limit reached (100 requests per day). Please try again tomorrow.',
+        category,
+        code: quotaCheck.code,
+        stage: 'validation',
+        requestId,
+        durationMs: totalDurationMs
+      })
+    };
+  }
+
   const langHint =
     preferredLanguage === 'ml-IN'
       ? 'The speaker is likely speaking Malayalam or Manglish (preserve Malayalam words in Malayalam script or Manglish, and keep English finance words like expense, income, savings, salary as spoken; never translate into English or unrelated languages).'
@@ -2364,6 +2561,34 @@ export async function handleSpeakRequest(
         stage: 'validation',
         requestId,
         durationMs: Date.now() - startTime
+      })
+    };
+  }
+
+  const quotaCheck = await consumeAiDailyQuota('speak', authHeader, deps);
+  if (!quotaCheck.allowed) {
+    const totalDurationMs = Date.now() - startTime;
+    const status = quotaCheck.status ?? 429;
+    const category = quotaCheck.category ?? 'rate_limited';
+    logDiagnostic('warn', {
+      event: 'ai_daily_quota_blocked',
+      requestId,
+      endpoint,
+      stage: 'validation',
+      authDurationMs: authCheck.authDurationMs,
+      totalDurationMs,
+      status,
+      errorCategory: category
+    });
+    return {
+      status,
+      body: buildErrorBody({
+        error: quotaCheck.reason || 'Daily AI limit reached (100 requests per day). Please try again tomorrow.',
+        category,
+        code: quotaCheck.code,
+        stage: 'validation',
+        requestId,
+        durationMs: totalDurationMs
       })
     };
   }

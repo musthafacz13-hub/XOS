@@ -8,6 +8,7 @@ import { motion } from 'motion/react';
 import { AlertCircle, Eye, EyeOff, Loader2, ArrowRight, Check, CheckCircle2 } from 'lucide-react';
 import { AuthLayout } from './AuthLayout';
 import { GoogleAuthButton } from './GoogleAuthButton';
+import { TurnstileWidget, isTurnstileEnabled } from './TurnstileWidget';
 import { useAuth } from '../../context/AuthContext';
 import { tapScale } from '../../utils/motion';
 import { validateSignUpInputs, normalizeAuthEmail } from '../../utils/authValidation';
@@ -35,9 +36,12 @@ export const SignUpView: React.FC<SignUpViewProps> = ({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   const mountedRef = useRef(true);
   const isSubmittingRef = useRef(false);
+  const turnstileEnabled = isTurnstileEnabled();
 
   const isBusy = loading || googleLoading;
 
@@ -108,6 +112,11 @@ export const SignUpView: React.FC<SignUpViewProps> = ({
       return;
     }
 
+    if (turnstileEnabled && !captchaToken) {
+      setErrorMessage('Please complete the security verification check before creating your account.');
+      return;
+    }
+
     const cleanName = fullName.trim();
     const cleanEmail = normalizeAuthEmail(email);
 
@@ -115,7 +124,12 @@ export const SignUpView: React.FC<SignUpViewProps> = ({
     setLoading(true);
 
     try {
-      const { error, needsEmailVerification } = await signUpWithEmail(cleanEmail, password, cleanName);
+      const { error, needsEmailVerification } = await signUpWithEmail(
+        cleanEmail,
+        password,
+        cleanName,
+        captchaToken ?? undefined
+      );
       if (!mountedRef.current) return;
 
       if (error) {
@@ -131,6 +145,10 @@ export const SignUpView: React.FC<SignUpViewProps> = ({
       isSubmittingRef.current = false;
       if (mountedRef.current) {
         setLoading(false);
+        if (turnstileEnabled) {
+          setCaptchaToken(null);
+          setCaptchaResetKey(prev => prev + 1);
+        }
       }
     }
   };
@@ -308,11 +326,23 @@ export const SignUpView: React.FC<SignUpViewProps> = ({
           />
         </div>
 
+        <TurnstileWidget
+          action="signup"
+          onTokenChange={(token) => {
+            setCaptchaToken(token);
+            if (token && errorMessage?.includes('security verification')) {
+              setErrorMessage(null);
+            }
+          }}
+          resetSignal={captchaResetKey}
+          disabled={isBusy}
+        />
+
         {/* Submit Button */}
         <motion.button
           whileTap={tapScale.button}
           type="submit"
-          disabled={isBusy}
+          disabled={isBusy || (turnstileEnabled && !captchaToken)}
           className={`${ACCENT_BUTTON_CLASS} w-full min-h-[48px] text-sm font-semibold mt-2`}
         >
           {loading ? (

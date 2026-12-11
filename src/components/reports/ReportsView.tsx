@@ -16,6 +16,7 @@ import {
 } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getMonthString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
+import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import { XOSModuleIcon } from '../icons/XOSIcons';
 import {
   INPUT_CLASS,
@@ -246,15 +247,45 @@ export const ReportsView: React.FC = () => {
         }
       />
 
-      {!hasData ? (
-        <EmptyState
-          icon={BarChart3}
-          iconName="reports"
-          title="Add records to see your financial reports"
-          description="Log income, track expenses, or mark attendance to generate detailed cash flow analytics and visual breakdown charts."
-        />
-      ) : (
-        <>
+      {(() => {
+        const reportsLoadError = getSectionFetchError(data.fetchErrors, [
+          'incomes',
+          'expenses',
+          'attendance_records',
+          'debts',
+          'debt_repayments',
+          'salary_payouts',
+          'savings_goals',
+          'savings_transactions'
+        ]);
+        if (reportsLoadError && !hasData) {
+          return (
+            <SectionErrorState
+              title="Could not load report data"
+              message={reportsLoadError}
+              onRetry={data.retryFetchData}
+            />
+          );
+        }
+        return (
+          <>
+            {reportsLoadError && hasData && (
+              <SectionErrorState
+                variant="banner"
+                title="Some report data could not refresh"
+                message={reportsLoadError}
+                onRetry={data.retryFetchData}
+              />
+            )}
+            {!hasData ? (
+              <EmptyState
+                icon={BarChart3}
+                iconName="reports"
+                title="Add records to see your financial reports"
+                description="Log income, track expenses, or mark attendance to generate detailed cash flow analytics and visual breakdown charts."
+              />
+            ) : (
+              <>
           {/* Date Range Controls */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <SegmentedControl
@@ -577,8 +608,11 @@ export const ReportsView: React.FC = () => {
               )}
             </div>
           </SectionCard>
-        </>
-      )}
+              </>
+            )}
+          </>
+        );
+      })()}
 
       {hasOpenedPDFModal && (
         <Suspense fallback={null}>

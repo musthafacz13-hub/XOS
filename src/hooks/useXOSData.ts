@@ -42,6 +42,7 @@ const REPOSITORY_ACTIONS = {
 
   clearAllData: () => repository.clearAllData(),
   resetUserData: () => repository.resetUserData(),
+  retryFetchData: () => repository.refreshUserData(),
   fetchDashboardPeriodData: (
     filter: Parameters<typeof repository.fetchDashboardPeriodData>[0],
     options?: Parameters<typeof repository.fetchDashboardPeriodData>[1]

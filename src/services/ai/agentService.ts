@@ -144,7 +144,11 @@ function normalizeErrorCategory(rawCode: unknown, status: number): AiServiceErro
   return 'server_error';
 }
 
-function getHumanReadableErrorMessage(category: AiServiceErrorCode, serverMessage?: unknown): string {
+function getHumanReadableErrorMessage(
+  category: AiServiceErrorCode,
+  serverMessage?: unknown,
+  rawCode?: unknown
+): string {
   switch (category) {
     case 'auth_required':
       return 'Your session has expired. Please sign in again.';
@@ -153,6 +157,9 @@ function getHumanReadableErrorMessage(category: AiServiceErrorCode, serverMessag
     case 'model_unavailable':
       return 'AI service is temporarily unavailable.';
     case 'rate_limited':
+      if (rawCode === 'daily_quota_exceeded' && typeof serverMessage === 'string' && serverMessage.trim()) {
+        return serverMessage.trim();
+      }
       return 'AI service is busy right now. Please wait a moment and try again.';
     case 'timeout':
       return 'AI is taking longer than expected. Please try again.';
@@ -371,7 +378,7 @@ export async function postAiEndpoint<T>(
 
       if (!response.ok) {
         const category = normalizeErrorCategory(data.category || data.code, response.status);
-        const message = getHumanReadableErrorMessage(category, data.error);
+        const message = getHumanReadableErrorMessage(category, data.error, data.code);
 
         throw new AiServiceError(message, category, {
           status: response.status,
@@ -517,7 +524,7 @@ async function postOrStreamAiAssistant(
         }
         if (!response.ok) {
           const category = normalizeErrorCategory(data?.category || data?.code, response.status);
-          throw new AiServiceError(getHumanReadableErrorMessage(category, data?.error), category, {
+          throw new AiServiceError(getHumanReadableErrorMessage(category, data?.error, data?.code), category, {
             status: response.status,
             requestId: typeof data?.requestId === 'string' ? data.requestId : undefined,
             stage: typeof data?.stage === 'string' ? data.stage : undefined,
@@ -582,7 +589,7 @@ async function postOrStreamAiAssistant(
         if (evtName === 'error') {
           const category = normalizeErrorCategory(parsedData.category || parsedData.code, response.status || 502);
           throw new AiServiceError(
-            getHumanReadableErrorMessage(category, parsedData.error),
+            getHumanReadableErrorMessage(category, parsedData.error, parsedData.code),
             category,
             {
               status: response.status || 502,

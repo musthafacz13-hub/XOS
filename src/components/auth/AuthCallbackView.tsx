@@ -1,6 +1,6 @@
 /**
  * XOS Authentication Callback Processor
- * Handles incoming Supabase auth redirects (PKCE codes, token_hash OTP, token fragments, password recovery, email verification).
+ * Handles incoming Supabase auth redirects (PKCE codes, token_hash OTP, password recovery, email verification).
  */
 import React, { useEffect, useState, useRef } from 'react';
 import type { EmailOtpType } from '@supabase/supabase-js';
@@ -161,48 +161,7 @@ export const AuthCallbackView: React.FC<AuthCallbackViewProps> = ({
         }
       }
 
-      // 5. Check for implicit hash fragment tokens (detectSessionInUrl is intentionally false)
-      const accessToken = hashParams.get('access_token');
-      const refreshToken = hashParams.get('refresh_token');
-      if (accessToken) {
-        if (!refreshToken) {
-          clearAuthUrlParams();
-          if (active) {
-            setErrorMessage('This authentication link is incomplete or corrupted. Please request a new link.');
-          }
-          return;
-        }
-        try {
-          const { data, error } = await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken
-          });
-          clearAuthUrlParams();
-          if (!active) return;
-
-          if (error) {
-            setErrorMessage(sanitizeAuthErrorMessage(error));
-            return;
-          }
-
-          if (isRecovery && data.session) {
-            onPasswordRecovery();
-          } else if (data.session) {
-            onSuccess();
-          } else {
-            setErrorMessage('This authentication link has expired or could not establish a session.');
-          }
-          return;
-        } catch (err) {
-          clearAuthUrlParams();
-          if (active) {
-            setErrorMessage(sanitizeAuthErrorMessage(err));
-          }
-          return;
-        }
-      }
-
-      // 6. Interrupted, stripped, or empty callback URL: fail safely without reusing a pre-existing session
+      // 5. Interrupted, stripped, or empty callback URL: fail safely without reusing a pre-existing session
       clearAuthUrlParams();
       if (active) {
         setErrorMessage('This sign-in callback is incomplete, expired, or has already been used. Please try signing in again.');

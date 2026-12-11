@@ -102,7 +102,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
           <nav
             id="welcome-mobile-menu"
             aria-label="Mobile page navigation"
-            className="md:hidden border-t border-black/[0.06] bg-white/95 backdrop-blur-xl px-4 py-3"
+            className="md:hidden border-t border-black/[0.06] dark:border-white/10 bg-white/95 dark:bg-[#121318]/95 backdrop-blur-xl px-4 py-3"
           >
             <div className="max-w-6xl mx-auto flex flex-col gap-1">
               {SECTION_LINKS.map((item) => (
@@ -110,19 +110,19 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                   key={item.href}
                   href={item.href}
                   onClick={() => setMobileMenuOpen(false)}
-                  className="min-h-[44px] px-3 rounded-xl flex items-center justify-between text-[15px] font-medium text-[#1d1d1f] hover:bg-[#f5f5f7] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
+                  className="min-h-[44px] px-3 rounded-xl flex items-center justify-between text-[15px] font-medium text-[#1d1d1f] dark:text-[#f5f5f7] hover:bg-[#f5f5f7] dark:hover:bg-[#23262f] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
                 >
                   <span>{item.label}</span>
                 </a>
               ))}
-              <div className="pt-2 mt-1 border-t border-black/[0.06]">
+              <div className="pt-2 mt-1 border-t border-black/[0.06] dark:border-white/10">
                 <a
                   href="/signup"
                   onClick={(e) => handleLinkNav(e, 'signup')}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#f5f5f7] hover:bg-[#ebebf0] flex items-center justify-between text-[15px] font-medium text-[#1d1d1f] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
+                  className="min-h-[44px] px-4 rounded-xl bg-[#f5f5f7] dark:bg-[#1e2028] hover:bg-[#ebebf0] dark:hover:bg-[#2c303b] flex items-center justify-between text-[15px] font-medium text-[#1d1d1f] dark:text-[#f5f5f7] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
                 >
                   <span>Create account</span>
-                  <ArrowRight className="w-4 h-4 text-[#6e6e73]" />
+                  <ArrowRight className="w-4 h-4 text-[#6e6e73] dark:text-[#9ea4b0]" />
                 </a>
               </div>
             </div>
@@ -169,7 +169,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
             <a
               href="/login"
               onClick={(e) => handleLinkNav(e, 'login')}
-              className="min-h-[48px] px-7 py-3 bg-[#f5f5f7] hover:bg-[#ebebf0] text-[#1d1d1f] text-[15px] font-medium rounded-full transition-colors inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
+              className="min-h-[48px] px-7 py-3 bg-[#f5f5f7] dark:bg-[#1e2028] hover:bg-[#ebebf0] dark:hover:bg-[#2c303b] text-[#1d1d1f] dark:text-[#f5f5f7] text-[15px] font-medium rounded-full transition-colors inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
             >
               Sign in
             </a>
@@ -193,7 +193,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
               <article
                 onMouseEnter={() => setHoveredModule('money')}
                 onMouseLeave={() => setHoveredModule(null)}
-                className="md:col-span-7 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4]"
+                className="md:col-span-7 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4] dark:hover:bg-[#1e2028]"
               >
                 <div className="space-y-3 max-w-lg">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0071e3]">
@@ -227,7 +227,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
               <article
                 onMouseEnter={() => setHoveredModule('work')}
                 onMouseLeave={() => setHoveredModule(null)}
-                className="md:col-span-5 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4]"
+                className="md:col-span-5 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4] dark:hover:bg-[#1e2028]"
               >
                 <div className="space-y-3">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0071e3]">
@@ -251,7 +251,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
               <article
                 onMouseEnter={() => setHoveredModule('goals')}
                 onMouseLeave={() => setHoveredModule(null)}
-                className="md:col-span-5 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4]"
+                className="md:col-span-5 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4] dark:hover:bg-[#1e2028]"
               >
                 <div className="space-y-3">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0071e3]">

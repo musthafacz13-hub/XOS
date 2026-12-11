@@ -8,6 +8,7 @@ import { motion } from 'motion/react';
 import { AlertCircle, Eye, EyeOff, Loader2, ArrowRight, Mail, CheckCircle2 } from 'lucide-react';
 import { AuthLayout } from './AuthLayout';
 import { GoogleAuthButton } from './GoogleAuthButton';
+import { TurnstileWidget, isTurnstileEnabled } from './TurnstileWidget';
 import { useAuth } from '../../context/AuthContext';
 import { tapScale } from '../../utils/motion';
 import { validateLoginInputs, normalizeAuthEmail } from '../../utils/authValidation';
@@ -28,9 +29,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   const mountedRef = useRef(true);
   const isSubmittingRef = useRef(false);
+  const turnstileEnabled = isTurnstileEnabled();
 
   const isBusy = loading || googleLoading;
 
@@ -97,12 +101,17 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
       return;
     }
 
+    if (turnstileEnabled && !captchaToken) {
+      setErrorMessage('Please complete the security verification check before signing in.');
+      return;
+    }
+
     const cleanEmail = normalizeAuthEmail(email);
     isSubmittingRef.current = true;
     setLoading(true);
 
     try {
-      const { error } = await loginWithPassword(cleanEmail, password);
+      const { error } = await loginWithPassword(cleanEmail, password, captchaToken ?? undefined);
       if (!mountedRef.current) return;
 
       if (error) {
@@ -115,6 +124,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
       isSubmittingRef.current = false;
       if (mountedRef.current) {
         setLoading(false);
+        if (turnstileEnabled) {
+          setCaptchaToken(null);
+          setCaptchaResetKey(prev => prev + 1);
+        }
       }
     }
   };
@@ -245,11 +258,23 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
           </div>
         </div>
 
+        <TurnstileWidget
+          action="login"
+          onTokenChange={(token) => {
+            setCaptchaToken(token);
+            if (token && errorMessage?.includes('security verification')) {
+              setErrorMessage(null);
+            }
+          }}
+          resetSignal={captchaResetKey}
+          disabled={isBusy}
+        />
+
         {/* Submit Button */}
         <motion.button
           whileTap={tapScale.button}
           type="submit"
-          disabled={isBusy}
+          disabled={isBusy || (turnstileEnabled && !captchaToken)}
           className={`${ACCENT_BUTTON_CLASS} w-full min-h-[48px] text-sm font-semibold`}
         >
           {loading ? (
@@ -265,18 +290,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
           )}
         </motion.button>
 
-        {/* Alternative Actions Divider */}
-        <div className="relative my-4 flex items-center justify-center">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-black/[0.06]" />
-          </div>
-          <span className="relative px-3 bg-white text-[11px] font-medium text-[#86868b]">
-            Or continue with
-          </span>
-        </div>
-
         {/* Magic Link Alternative Button */}
-        <div className="space-y-2.5">
+        <div>
           <button
             type="button"
             disabled={isBusy}
@@ -286,13 +301,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
             <Mail className="w-3.5 h-3.5 text-[#0071e3]" />
             <span>Passwordless Magic Link</span>
           </button>
-
-          {/* Free Plan Magic Link Notice */}
-          <div className="text-[11px] text-[#6e6e73] leading-relaxed space-y-1 px-3.5 py-2.5 bg-[#f5f5f7] rounded-xl text-left">
-            <span className="font-semibold text-[#1d1d1f] block">Free Plan Notice</span>
-            <p>On the free plan, you can request up to 2 magic links per hour. This limit helps prevent abuse and maintain reliable service.</p>
-            <p>Please wait until your hourly limit resets before requesting another magic link.</p>
-          </div>
         </div>
 
         {/* Route to Sign Up */}

@@ -301,6 +301,62 @@ function deduplicateById<T extends { id: string }>(records: T[]): T[] {
   return result;
 }
 
+const REPOSITORY_PAGE_SIZE = 1000;
+
+async function fetchAllPaginatedRows<T = any>(
+  buildPageQuery: () => any,
+  pageSize: number = REPOSITORY_PAGE_SIZE
+): Promise<{ data: T[] | null; error: any }> {
+  const firstQuery = buildPageQuery();
+  if (!firstQuery || typeof firstQuery.range !== 'function') {
+    const res = await firstQuery;
+    return {
+      data: Array.isArray(res?.data) ? res.data : null,
+      error: res?.error ?? null
+    };
+  }
+
+  const rows: T[] = [];
+  const seenIds = new Set<string>();
+  let offset = 0;
+
+  while (true) {
+    const pageQuery =
+      offset === 0
+        ? firstQuery.range(0, pageSize - 1)
+        : buildPageQuery().range(offset, offset + pageSize - 1);
+    const res = await pageQuery;
+    if (res?.error) {
+      return { data: null, error: res.error };
+    }
+
+    const pageRows: T[] = Array.isArray(res?.data) ? res.data : [];
+    let addedInPage = 0;
+    for (const row of pageRows) {
+      const id =
+        row && typeof row === 'object' && typeof (row as Record<string, unknown>).id === 'string'
+          ? String((row as Record<string, unknown>).id)
+          : '';
+      if (id) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      rows.push(row);
+      addedInPage += 1;
+    }
+
+    if (pageRows.length < pageSize) {
+      break;
+    }
+    if (offset > 0 && addedInPage === 0) {
+      break;
+    }
+    offset += pageSize;
+  }
+
+  return { data: rows, error: null };
+}
+
 function invalidateDashboardPeriodCache(bumpRevision: boolean = true): void {
   dashboardFetchSeq += 1;
   if (dashboardAbortController) {
@@ -1157,6 +1213,13 @@ export const repository = {
     return getCachedFetchErrors();
   },
 
+  async refreshUserData(): Promise<FetchAllResult> {
+    if (!isBackendActive() || !activeUserId) {
+      return { partialErrors: [], stale: false };
+    }
+    return this.fetchAllUserData(activeUserId);
+  },
+
   /**
    * Diagnostic backend integration status
    */
@@ -1189,31 +1252,80 @@ export const repository = {
     const queryDefs = [
       {
         table: 'expenses',
-        promise: client.from('expenses').select('*').eq('user_id', userId).order('expense_date', { ascending: false })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('expenses')
+            .select('*')
+            .eq('user_id', userId)
+            .order('expense_date', { ascending: false })
+            .order('id', { ascending: false })
+        )
       },
       {
         table: 'incomes',
-        promise: client.from('incomes').select('*').eq('user_id', userId).order('income_date', { ascending: false })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('incomes')
+            .select('*')
+            .eq('user_id', userId)
+            .order('income_date', { ascending: false })
+            .order('id', { ascending: false })
+        )
       },
       {
         table: 'attendance_records',
-        promise: client.from('attendance_records').select('*').eq('user_id', userId).order('attendance_date', { ascending: false })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('attendance_records')
+            .select('*')
+            .eq('user_id', userId)
+            .order('attendance_date', { ascending: false })
+            .order('id', { ascending: false })
+        )
       },
       {
         table: 'savings_goals',
-        promise: client.from('savings_goals').select('*').eq('user_id', userId).order('created_at', { ascending: true })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('savings_goals')
+            .select('*')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
+        )
       },
       {
         table: 'savings_transactions',
-        promise: client.from('savings_transactions').select('*').eq('user_id', userId).order('transaction_date', { ascending: false })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('savings_transactions')
+            .select('*')
+            .eq('user_id', userId)
+            .order('transaction_date', { ascending: false })
+            .order('id', { ascending: false })
+        )
       },
       {
         table: 'salary_payouts',
-        promise: client.from('salary_payouts').select('*').eq('user_id', userId).order('period_start', { ascending: false })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('salary_payouts')
+            .select('*')
+            .eq('user_id', userId)
+            .order('period_start', { ascending: false })
+            .order('id', { ascending: false })
+        )
       },
       {
         table: 'goals',
-        promise: client.from('goals').select('*').eq('user_id', userId).order('created_at', { ascending: false })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('goals')
+            .select('*')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+        )
       },
       {
         table: 'user_settings',
@@ -1229,11 +1341,25 @@ export const repository = {
       },
       {
         table: 'debts',
-        promise: client.from('debts').select('*').eq('user_id', userId).order('debt_date', { ascending: false })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('debts')
+            .select('*')
+            .eq('user_id', userId)
+            .order('debt_date', { ascending: false })
+            .order('id', { ascending: false })
+        )
       },
       {
         table: 'debt_repayments',
-        promise: client.from('debt_repayments').select('*').eq('user_id', userId).order('transaction_date', { ascending: false })
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('debt_repayments')
+            .select('*')
+            .eq('user_id', userId)
+            .order('transaction_date', { ascending: false })
+            .order('id', { ascending: false })
+        )
       }
     ] as const;
 
@@ -1499,7 +1625,7 @@ export const repository = {
 
     if (
       (expensesRes.ok || incomesRes.ok) &&
-      (dashboardPeriodState.data !== null || dashboardPeriodCache.size > 0)
+      (dashboardPeriodState.data !== null || dashboardPeriodCache.size > 0 || dashboardPeriodState.error !== null)
     ) {
       invalidateDashboardPeriodCache(true);
     }
@@ -1702,7 +1828,8 @@ export const repository = {
             .eq('user_id', expectedUserId)
             .gte('expense_date', bounds.startDate)
             .lte('expense_date', bounds.endDate)
-            .order('expense_date', { ascending: false });
+            .order('expense_date', { ascending: false })
+            .order('id', { ascending: false });
           if (typeof q.abortSignal === 'function') {
             q = q.abortSignal(controller.signal);
           }
@@ -1716,7 +1843,8 @@ export const repository = {
             .eq('user_id', expectedUserId)
             .gte('income_date', bounds.startDate)
             .lte('income_date', bounds.endDate)
-            .order('income_date', { ascending: false });
+            .order('income_date', { ascending: false })
+            .order('id', { ascending: false });
           if (typeof q.abortSignal === 'function') {
             q = q.abortSignal(controller.signal);
           }
@@ -1724,8 +1852,8 @@ export const repository = {
         };
 
         let [expensesRes, incomesRes] = await Promise.all([
-          buildExpensesQuery(EXPENSE_DASHBOARD_COLUMNS),
-          buildIncomesQuery(INCOME_DASHBOARD_COLUMNS)
+          fetchAllPaginatedRows(() => buildExpensesQuery(EXPENSE_DASHBOARD_COLUMNS)),
+          fetchAllPaginatedRows(() => buildIncomesQuery(INCOME_DASHBOARD_COLUMNS))
         ]);
 
         if (isStale()) {
@@ -1738,10 +1866,10 @@ export const repository = {
         if (expMissingOriginCol || incMissingOriginCol) {
           const [expRetry, incRetry] = await Promise.all([
             expMissingOriginCol
-              ? buildExpensesQuery(EXPENSE_DASHBOARD_LEGACY_COLUMNS)
+              ? fetchAllPaginatedRows(() => buildExpensesQuery(EXPENSE_DASHBOARD_LEGACY_COLUMNS))
               : Promise.resolve(expensesRes),
             incMissingOriginCol
-              ? buildIncomesQuery(INCOME_DASHBOARD_LEGACY_COLUMNS)
+              ? fetchAllPaginatedRows(() => buildIncomesQuery(INCOME_DASHBOARD_LEGACY_COLUMNS))
               : Promise.resolve(incomesRes)
           ]);
           expensesRes = expRetry;

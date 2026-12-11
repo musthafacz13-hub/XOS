@@ -19,6 +19,7 @@ import {
 } from '../../utils/calculations';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import {
   SectionDateFilterBar,
   SectionDatePreset,
@@ -396,6 +397,45 @@ export const GoalsAndSavingsView: React.FC = () => {
         ariaLabel="Filter goals and savings by date"
       />
 
+      {(() => {
+        const goalsLoadError = getSectionFetchError(data.fetchErrors, [
+          'goals',
+          'savings_goals',
+          'savings_transactions'
+        ]);
+        const showGoalsErrorStage = Boolean(
+          goalsLoadError &&
+            data.goals.length === 0 &&
+            data.savingsGoals.length === 0 &&
+            data.savingsTransactions.length === 0
+        );
+        if (!goalsLoadError) return null;
+        if (showGoalsErrorStage) {
+          return (
+            <SectionErrorState
+              title="Could not load goals and savings"
+              message={goalsLoadError}
+              onRetry={data.retryFetchData}
+            />
+          );
+        }
+        return (
+          <SectionErrorState
+            variant="banner"
+            title="Could not refresh goals and savings"
+            message={goalsLoadError}
+            onRetry={data.retryFetchData}
+          />
+        );
+      })()}
+
+      {!(
+        getSectionFetchError(data.fetchErrors, ['goals', 'savings_goals', 'savings_transactions']) &&
+        data.goals.length === 0 &&
+        data.savingsGoals.length === 0 &&
+        data.savingsTransactions.length === 0
+      ) && (
+      <>
       {/* Unified Savings Progress Stage */}
       <section aria-label="Goals & Savings Summary" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
@@ -574,6 +614,8 @@ export const GoalsAndSavingsView: React.FC = () => {
             );
           })}
         </div>
+      )}
+      </>
       )}
 
       {/* CREATE / EDIT GOAL MODAL */}

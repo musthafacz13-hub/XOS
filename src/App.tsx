@@ -21,6 +21,10 @@ import {
   PublicOrAuthRoute,
   resolveAuthRouteFromLocation
 } from './utils/seo';
+import {
+  buildWorkspaceTabUrl,
+  resolveWorkspaceTabFromSearch
+} from './utils/workspaceNavigation';
 
 // Lazy-loaded Workspace Views
 const DashboardView = lazy(() =>
@@ -139,6 +143,7 @@ function XOSApplication() {
 
     const handlePopState = () => {
       setAuthRoute(resolveAuthRouteFromLocation(window.location));
+      setActiveTab(resolveWorkspaceTabFromSearch(window.location.search));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -153,8 +158,11 @@ function XOSApplication() {
     }
   }, [isPasswordRecovery, user]);
 
-  // Workspace Navigation State
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  // Workspace Navigation State (initialized from ?tab= query parameter)
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    return resolveWorkspaceTabFromSearch(window.location.search);
+  });
   const [collapsed, setCollapsed] = useState(false);
   const [isAiActive, setIsAiActive] = useState(false);
 
@@ -197,14 +205,56 @@ function XOSApplication() {
   const isAuthenticated = Boolean(user);
   const showingAuthScreen = !isAuthenticated || authRoute === 'callback' || authRoute === 'reset-password';
 
+  const wasAuthenticatedRef = React.useRef(isAuthenticated);
+  useEffect(() => {
+    if (wasAuthenticatedRef.current && !isAuthenticated) {
+      setActiveTab('dashboard');
+      if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+        const currentUrl = new URL(window.location.href);
+        if (currentUrl.searchParams.has('tab')) {
+          currentUrl.searchParams.delete('tab');
+          const cleanUrl = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}` || '/';
+          try {
+            window.history.replaceState(null, '', cleanUrl);
+          } catch {
+            // Ignore history API restrictions in embedded contexts
+          }
+        }
+      }
+    }
+    wasAuthenticatedRef.current = isAuthenticated;
+  }, [isAuthenticated]);
+
+  const handleSelectTab = useCallback((nextTab: ActiveTab) => {
+    setActiveTab(nextTab);
+    if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
+      const targetUrl = buildWorkspaceTabUrl(window.location.search, nextTab, '/');
+      const currentRelative = `${normalizePathname(window.location.pathname)}${window.location.search}`;
+      if (currentRelative !== targetUrl || window.location.hash) {
+        try {
+          window.history.pushState(null, '', targetUrl);
+        } catch {
+          // Ignore history API restrictions in embedded contexts
+        }
+      }
+    }
+  }, []);
+
   const navigateAuthRoute = useCallback((nextRoute: Exclude<AuthRoute, 'not-found'>) => {
     setAuthRoute(nextRoute);
     if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
-      const targetPath = getPathForAuthRoute(nextRoute);
-      const currentNormalized = normalizePathname(window.location.pathname);
-      if (currentNormalized !== targetPath || window.location.hash) {
+      const basePath = getPathForAuthRoute(nextRoute);
+      const preservedParams = new URLSearchParams();
+      const currentTab = new URLSearchParams(window.location.search).get('tab');
+      if (currentTab) {
+        preservedParams.set('tab', currentTab);
+      }
+      const query = preservedParams.toString();
+      const targetUrl = query ? `${basePath}?${query}` : basePath;
+      const currentRelative = `${normalizePathname(window.location.pathname)}${window.location.search}`;
+      if (currentRelative !== targetUrl || window.location.hash) {
         try {
-          window.history.pushState(null, '', targetPath);
+          window.history.pushState(null, '', targetUrl);
         } catch {
           // Ignore history API restrictions in embedded contexts
         }
@@ -213,15 +263,17 @@ function XOSApplication() {
   }, []);
 
   // Clean auth URL parameters/hashes once authenticated in workspace,
-  // and ensure signing out resets stale callback/verify routes back to welcome.
+  // and ensure normalized workspace URL preserves ?tab=.
   useEffect(() => {
     if (isAuthenticated && !showingAuthScreen) {
       clearAuthUrlParams();
       if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
         const currentPath = normalizePathname(window.location.pathname);
-        if (currentPath !== '/') {
+        const expectedUrl = buildWorkspaceTabUrl(window.location.search, activeTab, '/');
+        const currentRelative = `${currentPath}${window.location.search}`;
+        if (currentPath !== '/' || currentRelative !== expectedUrl) {
           try {
-            window.history.replaceState(null, '', `/${window.location.search}${window.location.hash}`);
+            window.history.replaceState(null, '', `${expectedUrl}${window.location.hash}`);
           } catch {
             // Ignore history restrictions
           }
@@ -231,7 +283,7 @@ function XOSApplication() {
         setAuthRoute('welcome');
       }
     }
-  }, [isAuthenticated, showingAuthScreen, authRoute]);
+  }, [isAuthenticated, showingAuthScreen, authRoute, activeTab]);
 
   const navigateWelcome = useCallback(() => {
     clearAuthUrlParams();
@@ -333,6 +385,7 @@ function XOSApplication() {
           {authRoute === 'reset-password' && (
             <ResetPasswordView
               key="reset-password"
+              canResetPassword={Boolean(isPasswordRecovery && user)}
               onSuccess={navigateWelcome}
               onNavigateLogin={navigateLogin}
               onNavigateForgotPassword={() => navigateAuthRoute('forgot-password')}
@@ -384,7 +437,7 @@ function XOSApplication() {
         {/* Desktop Sidebar */}
         <Sidebar
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
+          setActiveTab={handleSelectTab}
           collapsed={collapsed}
           setCollapsed={setCollapsed}
           settings={data.settings}
@@ -405,7 +458,7 @@ function XOSApplication() {
                 {activeTab === 'dashboard' && (
                   <DashboardView
                     onOpenQuickAction={handleOpenQuickAction}
-                    onNavigateTab={setActiveTab}
+                    onNavigateTab={handleSelectTab}
                   />
                 )}
 
@@ -427,7 +480,7 @@ function XOSApplication() {
           {/* Mobile Navigation Bar */}
           <MobileBottomNav
             activeTab={activeTab}
-            setActiveTab={setActiveTab}
+            setActiveTab={handleSelectTab}
             settings={data.settings}
           />
         </div>

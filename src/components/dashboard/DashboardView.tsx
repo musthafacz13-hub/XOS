@@ -26,6 +26,7 @@ import {
 import { formatCurrency, formatHumanDate, getMonthString } from '../../utils/formatters';
 import { formatDashboardPeriodLabel, normalizeDashboardPreset } from '../../utils/dateRangeFilter';
 import { EmptyState } from '../common/EmptyState';
+import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import { XOSModuleIcon } from '../icons/XOSIcons';
 import { DashboardDateFilterControl } from '../layout/DashboardDateFilterControl';
 import {
@@ -263,6 +264,58 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const salaryConfigured = isSalaryConfigured(data.settings.salaryConfig);
   const salaryUnset = !salaryConfigured && monthlySalarySummary.earnedSalary === 0;
 
+  const periodUnavailable = Boolean(periodError && !periodDataMatchesActiveFilter);
+  const globalCashError = getSectionFetchError(data.fetchErrors, [
+    'incomes',
+    'expenses',
+    'savings_goals',
+    'savings_transactions',
+    'debts',
+    'debt_repayments'
+  ]);
+  const globalCashUnavailable = Boolean(
+    globalCashError &&
+      data.incomes.length === 0 &&
+      data.expenses.length === 0 &&
+      data.savingsGoals.length === 0 &&
+      data.debts.length === 0
+  );
+  const savingsReservesError = getSectionFetchError(data.fetchErrors, ['savings_goals', 'goals']);
+  const savingsReservesUnavailable = Boolean(
+    savingsReservesError && data.savingsGoals.length === 0 && data.goals.length === 0
+  );
+  const workLoadError = getSectionFetchError(data.fetchErrors, [
+    'attendance_records',
+    'salary_payouts',
+    'salary_configs'
+  ]);
+  const salarySummaryUnavailable = Boolean(
+    workLoadError && data.attendance.length === 0 && data.salaryPayouts.length === 0
+  );
+  const debtLoadError = getSectionFetchError(data.fetchErrors, ['debts', 'debt_repayments']);
+  const goalsLoadError = getSectionFetchError(data.fetchErrors, ['goals', 'savings_goals']);
+  const activityLoadError = getSectionFetchError(data.fetchErrors, [
+    'expenses',
+    'incomes',
+    'savings_transactions',
+    'debts',
+    'debt_repayments'
+  ]);
+
+  const handleRetryOverview = async () => {
+    await Promise.all([
+      data.retryFetchData(),
+      fetchDashboardPeriodData(
+        {
+          preset: activePreset,
+          startDate: dateFilter.startDate,
+          endDate: dateFilter.endDate
+        },
+        { forceRefresh: true }
+      ).catch(() => {})
+    ]);
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -329,29 +382,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
         )}
-        {periodError && (
-          <div
-            role="status"
-            className="mb-3 px-3 py-2 rounded-xl bg-white border border-[#b42318]/20 flex flex-wrap items-center justify-between gap-2 text-xs text-[#b42318]"
-          >
-            <span>{periodError}</span>
-            <button
-              type="button"
-              onClick={() => {
-                void fetchDashboardPeriodData(
-                  {
-                    preset: activePreset,
-                    startDate: dateFilter.startDate,
-                    endDate: dateFilter.endDate
-                  },
-                  { forceRefresh: true }
-                ).catch(() => {});
-              }}
-              className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer shrink-0"
-            >
-              Retry
-            </button>
-          </div>
+        {(periodError || globalCashError) && (
+          <SectionErrorState
+            variant="banner"
+            title={periodError ? 'Could not load period totals' : 'Some financial data failed to refresh'}
+            message={periodError || globalCashError!}
+            onRetry={handleRetryOverview}
+            className="mb-3"
+          />
         )}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           {/* Focal Liquid Balance & Total Outflow Anchor */}
@@ -365,9 +403,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
               <div>
                 <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1d1d1f] leading-tight">
-                  {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+                  {globalCashUnavailable
+                    ? '—'
+                    : formatCurrency(globalTotals.availableBalance, data.settings.currency)}
                 </div>
-                <p className="mt-1.5 text-xs text-[#86868b]">Total liquid cash balance across accounts</p>
+                <p className="mt-1.5 text-xs text-[#86868b]">
+                  {globalCashUnavailable
+                    ? 'Unable to load liquid cash balance'
+                    : 'Total liquid cash balance across accounts'}
+                </p>
               </div>
             </div>
 
@@ -386,29 +430,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 {isPeriodLoading && !periodDataMatchesActiveFilter ? (
                   <span className="text-base font-medium text-[#6e6e73] font-sans">Loading...</span>
+                ) : periodUnavailable ? (
+                  '—'
                 ) : (
                   formatCurrency(financialTotals.totalOutflow, data.settings.currency)
                 )}
               </div>
               <span className="text-xs text-[#86868b] font-mono tabular-nums">
-                {financialTotals.goalAllocations > 0 ||
-                financialTotals.debtRepaymentOutflow > 0 ||
-                financialTotals.creditPurchaseExpenses > 0
-                  ? [
-                      `Cash expenses ${formatCurrency(financialTotals.cashExpenses, data.settings.currency)}`,
-                      financialTotals.goalAllocations > 0
-                        ? `Goal allocations ${formatCurrency(financialTotals.goalAllocations, data.settings.currency)}`
-                        : null,
-                      financialTotals.debtRepaymentOutflow > 0
-                        ? `Debt repayments ${formatCurrency(financialTotals.debtRepaymentOutflow, data.settings.currency)}`
-                        : null
-                    ]
-                      .filter(Boolean)
-                      .join(' + ') +
-                    (financialTotals.creditPurchaseExpenses > 0
-                      ? ` · ${formatCurrency(financialTotals.creditPurchaseExpenses, data.settings.currency)} on credit`
-                      : '')
-                  : `Expenses + Goal allocations · ${periodLabel}`}
+                {periodUnavailable
+                  ? 'Unable to load outflow for this period'
+                  : financialTotals.goalAllocations > 0 ||
+                      financialTotals.debtRepaymentOutflow > 0 ||
+                      financialTotals.creditPurchaseExpenses > 0
+                    ? [
+                        `Cash expenses ${formatCurrency(financialTotals.cashExpenses, data.settings.currency)}`,
+                        financialTotals.goalAllocations > 0
+                          ? `Goal allocations ${formatCurrency(financialTotals.goalAllocations, data.settings.currency)}`
+                          : null,
+                        financialTotals.debtRepaymentOutflow > 0
+                          ? `Debt repayments ${formatCurrency(financialTotals.debtRepaymentOutflow, data.settings.currency)}`
+                          : null
+                      ]
+                        .filter(Boolean)
+                        .join(' + ') +
+                      (financialTotals.creditPurchaseExpenses > 0
+                        ? ` · ${formatCurrency(financialTotals.creditPurchaseExpenses, data.settings.currency)} on credit`
+                        : '')
+                    : `Expenses + Goal allocations · ${periodLabel}`}
               </span>
             </div>
           </div>
@@ -427,12 +475,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 {isPeriodLoading && !periodDataMatchesActiveFilter ? (
                   <span className="text-base font-medium text-[#6e6e73] font-sans">Loading...</span>
+                ) : periodUnavailable ? (
+                  '—'
                 ) : (
                   formatCurrency(financialTotals.totalIncome, data.settings.currency)
                 )}
               </div>
               <span className="text-xs text-[#86868b]">
-                {filteredIncomes.length} {filteredIncomes.length === 1 ? 'entry' : 'entries'} · {periodLabel}
+                {periodUnavailable
+                  ? 'Unable to load income summary'
+                  : `${filteredIncomes.length} ${filteredIncomes.length === 1 ? 'entry' : 'entries'} · ${periodLabel}`}
               </span>
             </div>
 
@@ -448,26 +500,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 {isPeriodLoading && !periodDataMatchesActiveFilter ? (
                   <span className="text-base font-medium text-[#6e6e73] font-sans">Loading...</span>
+                ) : periodUnavailable ? (
+                  '—'
                 ) : (
                   formatCurrency(financialTotals.totalExpenses, data.settings.currency)
                 )}
               </div>
               <span className="text-xs text-[#86868b]">
-                {filteredExpenses.length} {filteredExpenses.length === 1 ? 'transaction' : 'transactions'} · {periodLabel}
+                {periodUnavailable
+                  ? 'Unable to load expense summary'
+                  : `${filteredExpenses.length} ${filteredExpenses.length === 1 ? 'transaction' : 'transactions'} · ${periodLabel}`}
               </span>
             </div>
 
             <div className="p-5 sm:border-r border-black/[0.06] flex flex-col justify-between gap-1.5">
               <span className="text-xs font-medium text-[#6e6e73]">Earned Salary ({currentMonthStr})</span>
               <div className="text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#1d1d1f]">
-                {salaryUnset ? (
+                {salarySummaryUnavailable ? (
+                  '—'
+                ) : salaryUnset ? (
                   <span className="text-base font-medium text-[#6e6e73] font-sans">Not configured</span>
                 ) : (
                   formatCurrency(monthlySalarySummary.earnedSalary, data.settings.currency)
                 )}
               </div>
               <div className="text-xs text-[#86868b]">
-                {salaryUnset ? (
+                {salarySummaryUnavailable ? (
+                  <span>Unable to load salary summary</span>
+                ) : salaryUnset ? (
                   <button
                     type="button"
                     onClick={() => onNavigateTab('settings')}
@@ -486,10 +546,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="p-5 flex flex-col justify-between gap-1.5">
               <span className="text-xs font-medium text-[#6e6e73]">Savings Reserves</span>
               <div className="text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#0071e3]">
-                {formatCurrency(globalTotals.currentSavingsBalance, data.settings.currency)}
+                {savingsReservesUnavailable
+                  ? '—'
+                  : formatCurrency(globalTotals.currentSavingsBalance, data.settings.currency)}
               </div>
               <span className="text-xs text-[#86868b] font-mono tabular-nums">
-                {activeSavingsGoals.length} active {activeSavingsGoals.length === 1 ? 'fund' : 'funds'} · {activeGoalItems.length} {activeGoalItems.length === 1 ? 'goal' : 'goals'}
+                {savingsReservesUnavailable
+                  ? 'Unable to load savings reserves'
+                  : `${activeSavingsGoals.length} active ${activeSavingsGoals.length === 1 ? 'fund' : 'funds'} · ${activeGoalItems.length} ${activeGoalItems.length === 1 ? 'goal' : 'goals'}`}
               </span>
             </div>
           </div>
@@ -510,61 +574,80 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         }
       >
-        {attendanceStats.totalRecorded === 0 ? (
-          <div className="py-6 text-center space-y-3">
-            <p className="text-sm text-[#6e6e73]">
-              No attendance recorded yet for this month.
-            </p>
-            <button
-              onClick={() => onOpenQuickAction('attendance')}
-              type="button"
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-full bg-[#1d1d1f] text-white text-xs font-medium hover:bg-black transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Log Today&apos;s Work</span>
-            </button>
-          </div>
+        {workLoadError && attendanceStats.totalRecorded === 0 ? (
+          <SectionErrorState
+            variant="compact"
+            title="Could not load attendance"
+            message={workLoadError}
+            onRetry={data.retryFetchData}
+          />
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <MetricCard
-              variant="subtle"
-              label="Full Days"
-              value={attendanceStats.fullDays}
-              sublabel={`${attendanceStats.halfDays} Half Day${attendanceStats.halfDays === 1 ? '' : 's'} · ${attendanceStats.presentDays} Present`}
-            />
+          <div className="space-y-3">
+            {workLoadError && (
+              <SectionErrorState
+                variant="banner"
+                title="Could not refresh attendance"
+                message={workLoadError}
+                onRetry={data.retryFetchData}
+              />
+            )}
+            {attendanceStats.totalRecorded === 0 ? (
+              <div className="py-6 text-center space-y-3">
+                <p className="text-sm text-[#6e6e73]">
+                  No attendance recorded yet for this month.
+                </p>
+                <button
+                  onClick={() => onOpenQuickAction('attendance')}
+                  type="button"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-full bg-[#1d1d1f] text-white text-xs font-medium hover:bg-black transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Log Today&apos;s Work</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <MetricCard
+                  variant="subtle"
+                  label="Full Days"
+                  value={attendanceStats.fullDays}
+                  sublabel={`${attendanceStats.halfDays} Half Day${attendanceStats.halfDays === 1 ? '' : 's'} · ${attendanceStats.presentDays} Present`}
+                />
 
-            <MetricCard
-              variant="subtle"
-              label="Absent & Holidays"
-              value={attendanceStats.absentDays + attendanceStats.holidayDays + attendanceStats.leaveDays}
-              sublabel={
-                salaryConfigured
-                  ? `${attendanceStats.absentDays} Absent · ${attendanceStats.holidayDays} Holiday · Daily ${formatCurrency(data.settings.salaryConfig.dailyBaseSalary ?? 0, data.settings.currency)}`
-                  : `${attendanceStats.absentDays} Absent · ${attendanceStats.holidayDays} Holiday · Daily salary unset`
-              }
-            />
+                <MetricCard
+                  variant="subtle"
+                  label="Absent & Holidays"
+                  value={attendanceStats.absentDays + attendanceStats.holidayDays + attendanceStats.leaveDays}
+                  sublabel={
+                    salaryConfigured
+                      ? `${attendanceStats.absentDays} Absent · ${attendanceStats.holidayDays} Holiday · Daily ${formatCurrency(data.settings.salaryConfig.dailyBaseSalary ?? 0, data.settings.currency)}`
+                      : `${attendanceStats.absentDays} Absent · ${attendanceStats.holidayDays} Holiday · Daily salary unset`
+                  }
+                />
 
-            <MetricCard
-              variant="subtle"
-              label={`Earned Salary (${currentMonthStr})`}
-              value={formatCurrency(monthlySalarySummary.earnedSalary, data.settings.currency)}
-              sublabel={
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono tabular-nums">
-                    {salaryConfigured
-                      ? `Daily: ${formatCurrency(data.settings.salaryConfig.dailyBaseSalary ?? 0, data.settings.currency)}`
-                      : 'Set in Finance Settings'}
-                  </span>
-                  <button
-                    onClick={() => onNavigateTab('salary')}
-                    type="button"
-                    className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer shrink-0"
-                  >
-                    Salary →
-                  </button>
-                </div>
-              }
-            />
+                <MetricCard
+                  variant="subtle"
+                  label={`Earned Salary (${currentMonthStr})`}
+                  value={formatCurrency(monthlySalarySummary.earnedSalary, data.settings.currency)}
+                  sublabel={
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono tabular-nums">
+                        {salaryConfigured
+                          ? `Daily: ${formatCurrency(data.settings.salaryConfig.dailyBaseSalary ?? 0, data.settings.currency)}`
+                          : 'Set in Finance Settings'}
+                      </span>
+                      <button
+                        onClick={() => onNavigateTab('salary')}
+                        type="button"
+                        className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer shrink-0"
+                      >
+                        Salary →
+                      </button>
+                    </div>
+                  }
+                />
+              </div>
+            )}
           </div>
         )}
       </SectionCard>
@@ -583,84 +666,101 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         }
       >
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <MetricCard
-              variant="subtle"
-              label="Total Money to Receive"
-              value={formatCurrency(debtSummary.totalToReceive, data.settings.currency)}
-              sublabel={`Collected ${formatCurrency(debtSummary.totalCollected, data.settings.currency)}`}
-              tone="positive"
-            />
-            <MetricCard
-              variant="subtle"
-              label="Outstanding Receivables"
-              value={formatCurrency(debtSummary.outstandingReceivables, data.settings.currency)}
-              sublabel={`${debtSummary.activeReceivableCount} active ${debtSummary.activeReceivableCount === 1 ? 'record' : 'records'}`}
-              tone="accent"
-            />
-            <MetricCard
-              variant="subtle"
-              label="Total Money to Pay"
-              value={formatCurrency(debtSummary.totalToPay, data.settings.currency)}
-              sublabel={`Paid ${formatCurrency(debtSummary.totalPaidOut, data.settings.currency)}`}
-            />
-            <MetricCard
-              variant="subtle"
-              label="Outstanding Payables"
-              value={formatCurrency(debtSummary.outstandingPayables, data.settings.currency)}
-              sublabel={`${debtSummary.activePayableCount} active ${debtSummary.activePayableCount === 1 ? 'record' : 'records'}`}
-              tone={debtSummary.outstandingPayables > 0 ? 'negative' : 'default'}
-            />
-          </div>
+        {debtLoadError && data.debts.length === 0 && data.debtRepayments.length === 0 ? (
+          <SectionErrorState
+            variant="compact"
+            title="Could not load debt summary"
+            message={debtLoadError}
+            onRetry={data.retryFetchData}
+          />
+        ) : (
+          <div className="space-y-4">
+            {debtLoadError && (
+              <SectionErrorState
+                variant="banner"
+                title="Could not refresh debt summary"
+                message={debtLoadError}
+                onRetry={data.retryFetchData}
+              />
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <MetricCard
+                variant="subtle"
+                label="Total Money to Receive"
+                value={formatCurrency(debtSummary.totalToReceive, data.settings.currency)}
+                sublabel={`Collected ${formatCurrency(debtSummary.totalCollected, data.settings.currency)}`}
+                tone="positive"
+              />
+              <MetricCard
+                variant="subtle"
+                label="Outstanding Receivables"
+                value={formatCurrency(debtSummary.outstandingReceivables, data.settings.currency)}
+                sublabel={`${debtSummary.activeReceivableCount} active ${debtSummary.activeReceivableCount === 1 ? 'record' : 'records'}`}
+                tone="accent"
+              />
+              <MetricCard
+                variant="subtle"
+                label="Total Money to Pay"
+                value={formatCurrency(debtSummary.totalToPay, data.settings.currency)}
+                sublabel={`Paid ${formatCurrency(debtSummary.totalPaidOut, data.settings.currency)}`}
+              />
+              <MetricCard
+                variant="subtle"
+                label="Outstanding Payables"
+                value={formatCurrency(debtSummary.outstandingPayables, data.settings.currency)}
+                sublabel={`${debtSummary.activePayableCount} active ${debtSummary.activePayableCount === 1 ? 'record' : 'records'}`}
+                tone={debtSummary.outstandingPayables > 0 ? 'negative' : 'default'}
+              />
+            </div>
 
-          {recentDebtActivity.length > 0 ? (
-            <div className="rounded-xl border border-black/[0.06] bg-white px-4 divide-y divide-black/[0.06]">
-              {recentDebtActivity.map((item) => (
+            {recentDebtActivity.length > 0 ? (
+              <div className="rounded-xl border border-black/[0.06] bg-white px-4 divide-y divide-black/[0.06]">
+                {recentDebtActivity.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onNavigateTab('debt')}
+                    className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:opacity-80 transition-opacity cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {item.direction === 'receive' ? (
+                        <ArrowDownLeft className="w-4 h-4 text-[#1f7a4c] shrink-0" />
+                      ) : (
+                        <ArrowUpRight className="w-4 h-4 text-[#b45309] shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <span className="text-[13px] font-medium text-[#1d1d1f] block truncate">
+                          {item.title}
+                        </span>
+                        <span className="text-[11px] text-[#6e6e73] block truncate">
+                          {item.subtitle}
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono font-semibold text-[13px] tabular-nums shrink-0 ${
+                        item.direction === 'receive' ? 'text-[#1f7a4c]' : 'text-[#1d1d1f]'
+                      }`}
+                    >
+                      {formatCurrency(item.amount, data.settings.currency)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#86868b]">
+                <span>No active receivables or payables tracked yet.</span>
                 <button
-                  key={item.id}
                   type="button"
                   onClick={() => onNavigateTab('debt')}
-                  className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:opacity-80 transition-opacity cursor-pointer"
+                  className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {item.direction === 'receive' ? (
-                      <ArrowDownLeft className="w-4 h-4 text-[#1f7a4c] shrink-0" />
-                    ) : (
-                      <ArrowUpRight className="w-4 h-4 text-[#b45309] shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <span className="text-[13px] font-medium text-[#1d1d1f] block truncate">
-                        {item.title}
-                      </span>
-                      <span className="text-[11px] text-[#6e6e73] block truncate">
-                        {item.subtitle}
-                      </span>
-                    </div>
-                  </div>
-                  <span
-                    className={`font-mono font-semibold text-[13px] tabular-nums shrink-0 ${
-                      item.direction === 'receive' ? 'text-[#1f7a4c]' : 'text-[#1d1d1f]'
-                    }`}
-                  >
-                    {formatCurrency(item.amount, data.settings.currency)}
-                  </span>
+                  Open Debt Module →
                 </button>
-              ))}
-            </div>
-          ) : (
-            <div className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#86868b]">
-              <span>No active receivables or payables tracked yet.</span>
-              <button
-                type="button"
-                onClick={() => onNavigateTab('debt')}
-                className="font-medium text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer"
-              >
-                Open Debt Module →
-              </button>
-            </div>
-          )}
-        </div>
+              </div>
+            )}
+          </div>
+        )}
       </SectionCard>
 
       {/* Goals & Recent Activity Two-Column Split */}
@@ -677,55 +777,74 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           }
         >
-          {activeGoalItems.length === 0 ? (
-            <EmptyState
-              icon={Target}
-              iconName="goals"
-              title="No active goals yet"
-              description="Define a personal ambition or financial target to start tracking your progress."
-              actionLabel="Create First Goal"
-              onAction={() => onOpenQuickAction('goal')}
+          {goalsLoadError && activeGoalItems.length === 0 ? (
+            <SectionErrorState
+              variant="compact"
+              title="Could not load goals"
+              message={goalsLoadError}
+              onRetry={data.retryFetchData}
             />
           ) : (
-            <div className="divide-y divide-black/[0.06] -my-2">
-              {activeGoalItems.slice(0, 4).map((item) => {
-                const { goal, savedAmount, targetAmount, progressPercentage } = item;
-                const hasAmount = targetAmount > 0;
+            <div className="space-y-3">
+              {goalsLoadError && (
+                <SectionErrorState
+                  variant="banner"
+                  title="Could not refresh goals"
+                  message={goalsLoadError}
+                  onRetry={data.retryFetchData}
+                />
+              )}
+              {activeGoalItems.length === 0 ? (
+                <EmptyState
+                  icon={Target}
+                  iconName="goals"
+                  title="No active goals yet"
+                  description="Define a personal ambition or financial target to start tracking your progress."
+                  actionLabel="Create First Goal"
+                  onAction={() => onOpenQuickAction('goal')}
+                />
+              ) : (
+                <div className="divide-y divide-black/[0.06] -my-2">
+                  {activeGoalItems.slice(0, 4).map((item) => {
+                    const { goal, savedAmount, targetAmount, progressPercentage } = item;
+                    const hasAmount = targetAmount > 0;
 
-                return (
-                  <button
-                    key={goal.id}
-                    type="button"
-                    onClick={() => onNavigateTab('goals')}
-                    className="w-full py-3.5 text-left space-y-2 hover:opacity-80 transition-opacity cursor-pointer block"
-                  >
-                    <div className="flex items-baseline justify-between gap-3">
-                      <div className="min-w-0">
-                        <h4 className="font-medium text-sm text-[#1d1d1f] truncate">{goal.title}</h4>
-                        <span className="text-xs text-[#6e6e73] block mt-0.5">
-                          {goal.category} · {goal.priority} priority
-                        </span>
-                      </div>
-                      <span className="text-xs font-mono font-semibold text-[#1d1d1f] tabular-nums shrink-0">
-                        {progressPercentage}%
-                      </span>
-                    </div>
+                    return (
+                      <button
+                        key={goal.id}
+                        type="button"
+                        onClick={() => onNavigateTab('goals')}
+                        className="w-full py-3.5 text-left space-y-2 hover:opacity-80 transition-opacity cursor-pointer block"
+                      >
+                        <div className="flex items-baseline justify-between gap-3">
+                          <div className="min-w-0">
+                            <h4 className="font-medium text-sm text-[#1d1d1f] truncate">{goal.title}</h4>
+                            <span className="text-xs text-[#6e6e73] block mt-0.5">
+                              {goal.category} · {goal.priority} priority
+                            </span>
+                          </div>
+                          <span className="text-xs font-mono font-semibold text-[#1d1d1f] tabular-nums shrink-0">
+                            {progressPercentage}%
+                          </span>
+                        </div>
 
-                    <div className="w-full h-1.5 bg-black/[0.06] rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-[#0071e3] rounded-full transition-all duration-300"
-                        style={{ width: `${progressPercentage}%` }}
-                      />
-                    </div>
+                        <div className="w-full h-1.5 bg-black/[0.06] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#0071e3] rounded-full transition-all duration-300"
+                            style={{ width: `${progressPercentage}%` }}
+                          />
+                        </div>
 
-                    <div className="text-xs text-[#6e6e73] font-mono tabular-nums">
-                      {hasAmount
-                        ? `${formatCurrency(savedAmount, data.settings.currency)} / ${formatCurrency(targetAmount, data.settings.currency)}`
-                        : (goal.targetDate ? formatHumanDate(goal.targetDate) : 'In progress')}
-                    </div>
-                  </button>
-                );
-              })}
+                        <div className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                          {hasAmount
+                            ? `${formatCurrency(savedAmount, data.settings.currency)} / ${formatCurrency(targetAmount, data.settings.currency)}`
+                            : (goal.targetDate ? formatHumanDate(goal.targetDate) : 'In progress')}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </SectionCard>
@@ -760,12 +879,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           }
         >
-          {recentActivity.length === 0 ? (
+          {activityLoadError && recentActivity.length === 0 ? (
+            <SectionErrorState
+              variant="compact"
+              title="Could not load recent activity"
+              message={activityLoadError}
+              onRetry={data.retryFetchData}
+            />
+          ) : recentActivity.length === 0 ? (
             <div className="py-10 text-center text-sm text-[#86868b]">
               No recent activity recorded yet.
             </div>
           ) : (
-            <div className="divide-y divide-black/[0.06] -my-2">
+            <div className="space-y-3">
+              {activityLoadError && (
+                <SectionErrorState
+                  variant="banner"
+                  title="Some recent activity could not refresh"
+                  message={activityLoadError}
+                  onRetry={data.retryFetchData}
+                />
+              )}
+              <div className="divide-y divide-black/[0.06] -my-2">
               {recentActivity.map((act) => {
                 const isPositive =
                   act.type === 'income' ||
@@ -806,6 +941,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </SectionCard>

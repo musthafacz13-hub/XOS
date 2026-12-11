@@ -124,30 +124,45 @@ function runSecurityMatrixTests() {
     callbackSrc.includes('exchangeCodeOnce') &&
       callbackSrc.includes('pkceExchangeInFlight') &&
       callbackSrc.includes('verifyOtp') &&
-      callbackSrc.includes('setSession'),
-    'AuthCallbackView coalesces PKCE code exchange and handles token_hash & hash fragments'
+      !callbackSrc.includes('setSession') &&
+      !callbackSrc.includes("hashParams.get('access_token')") &&
+      !callbackSrc.includes("hashParams.get('refresh_token')"),
+    'AuthCallbackView coalesces PKCE code exchange & verifies token_hash while removing implicit setSession token handling'
   );
   assert(
     !callbackSrc.includes('supabase.auth.getSession()'),
     'AuthCallbackView never falls back to pre-existing getSession() when callback tokens are missing'
   );
 
-  // 5. Password Recovery Guard & Cancel Signout
-  console.log('5. Testing Password Recovery session guard & cancel safety...');
+  // 5. Password Recovery Guard, Cancel Signout & Turnstile Wiring
+  console.log('5. Testing Password Recovery session guard, cancel safety & optional Turnstile wiring...');
   assert(
     !authContextSrc.includes("window.location.hash.includes('type=recovery')"),
     'AuthContext does not blindly enter recovery mode from unverified URL hash'
   );
   assert(
     authContextSrc.includes("event === 'PASSWORD_RECOVERY' && currentSession") &&
-      appSrc.includes('if (isPasswordRecovery && user)'),
-    'Recovery route transition requires an authenticated session'
+      appSrc.includes('if (isPasswordRecovery && user)') &&
+      appSrc.includes('canResetPassword={Boolean(isPasswordRecovery && user)}'),
+    'Recovery route transition and ResetPasswordView gate require both isPasswordRecovery and an authenticated user'
   );
   assert(
-    resetPasswordSrc.includes('disabled={loading || !user}') &&
+    resetPasswordSrc.includes('isRecoveryAuthorized') &&
+      resetPasswordSrc.includes('if (!user || !isPasswordRecovery)') &&
+      !resetPasswordSrc.includes('disabled={loading || !user}') &&
       resetPasswordSrc.includes('handleReturnToLogin') &&
-      resetPasswordSrc.includes('await signOut()'),
-    'ResetPasswordView disables submission without active session and signs out recovery session on cancel'
+      resetPasswordSrc.includes('await signOut()') &&
+      authContextSrc.includes('if (!user || !isPasswordRecovery)'),
+    'ResetPasswordView renders the new-password form only during verified recovery and blocks normally signed-in users'
+  );
+  assert(
+    authContextSrc.includes('captchaToken') &&
+      loginViewSrc.includes('TurnstileWidget') &&
+      fs.readFileSync(path.join(rootDir, 'src/components/auth/SignUpView.tsx'), 'utf8').includes('TurnstileWidget') &&
+      magicLinkSrc.includes('TurnstileWidget') &&
+      verifyEmailSrc.includes('TurnstileWidget') &&
+      fs.readFileSync(path.join(rootDir, 'src/components/auth/ForgotPasswordView.tsx'), 'utf8').includes('TurnstileWidget'),
+    'Optional Cloudflare Turnstile widget and captchaToken forwarding are wired across all auth forms'
   );
 
   // 6. Session persistence, logout cleanup, & URL token scrubbing

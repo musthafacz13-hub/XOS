@@ -5,6 +5,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Mail, CheckCircle, RotateCcw, ArrowRight } from 'lucide-react';
 import { AuthLayout } from './AuthLayout';
+import { TurnstileWidget, isTurnstileEnabled } from './TurnstileWidget';
 import { useAuth } from '../../context/AuthContext';
 import { ACCENT_BUTTON_CLASS, SUBTLE_BUTTON_CLASS } from '../ui/FormControls';
 
@@ -21,9 +22,12 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
   const [cooldownSeconds, setCooldownSeconds] = useState(60);
   const [resending, setResending] = useState(false);
   const [resendNotice, setResendNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   const mountedRef = useRef(true);
   const isResendingRef = useRef(false);
+  const turnstileEnabled = isTurnstileEnabled();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -43,12 +47,20 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
   const handleResend = async () => {
     if (user || cooldownSeconds > 0 || isResendingRef.current || resending || !email) return;
 
+    if (turnstileEnabled && !captchaToken) {
+      setResendNotice({
+        type: 'error',
+        text: 'Please complete the security verification check before resending.'
+      });
+      return;
+    }
+
     isResendingRef.current = true;
     setResending(true);
     setResendNotice(null);
 
     try {
-      const { error } = await resendVerificationEmail(email);
+      const { error } = await resendVerificationEmail(email, captchaToken ?? undefined);
       if (!mountedRef.current) return;
 
       if (error) {
@@ -64,6 +76,10 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
       isResendingRef.current = false;
       if (mountedRef.current) {
         setResending(false);
+        if (turnstileEnabled) {
+          setCaptchaToken(null);
+          setCaptchaResetKey(prev => prev + 1);
+        }
       }
     }
   };
@@ -130,21 +146,34 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({
         {/* Actions */}
         <div className="pt-2 space-y-2.5">
           {!user && (
-            <button
-              type="button"
-              disabled={cooldownSeconds > 0 || resending || !email}
-              onClick={handleResend}
-              className={`${SUBTLE_BUTTON_CLASS} w-full min-h-[44px] text-xs`}
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>
-                {cooldownSeconds > 0
-                  ? `Resend verification link in ${cooldownSeconds}s`
-                  : resending
-                  ? 'Sending...'
-                  : 'Resend Verification Email'}
-              </span>
-            </button>
+            <>
+              <TurnstileWidget
+                action="resend_verification"
+                onTokenChange={(token) => {
+                  setCaptchaToken(token);
+                  if (token && resendNotice?.type === 'error' && resendNotice.text.includes('security verification')) {
+                    setResendNotice(null);
+                  }
+                }}
+                resetSignal={captchaResetKey}
+                disabled={resending}
+              />
+              <button
+                type="button"
+                disabled={cooldownSeconds > 0 || resending || !email || (turnstileEnabled && !captchaToken)}
+                onClick={handleResend}
+                className={`${SUBTLE_BUTTON_CLASS} w-full min-h-[44px] text-xs`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>
+                  {cooldownSeconds > 0
+                    ? `Resend verification link in ${cooldownSeconds}s`
+                    : resending
+                    ? 'Sending...'
+                    : 'Resend Verification Email'}
+                </span>
+              </button>
+            </>
           )}
 
           <button

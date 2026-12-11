@@ -7,6 +7,7 @@ import { filterRecordsByDateRange, resolveDebtType } from '../../utils/calculati
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import {
   SectionDateFilterBar,
   SectionDatePreset,
@@ -247,6 +248,9 @@ export const ExpensesView: React.FC = () => {
     return expenseCategoryOptions;
   }, [expenseCategoryOptions, category]);
 
+  const expensesLoadError = getSectionFetchError(data.fetchErrors, ['expenses']);
+  const showExpensesErrorStage = Boolean(expensesLoadError && data.expenses.length === 0);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -284,119 +288,136 @@ export const ExpensesView: React.FC = () => {
         ariaLabel="Filter expenses by date"
       />
 
-      {/* Unified Summary & Distribution Stage */}
-      <section aria-label="Expense Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-          <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
-            <span className="text-xs font-medium text-[#6e6e73]">Total Expenses · {activePeriodLabel}</span>
-            <div>
-              <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1d1d1f] leading-tight">
-                {formatCurrency(totalExpenseSum, data.settings.currency)}
-              </div>
-              <p className="mt-1.5 text-xs text-[#86868b]">
-                {filteredExpenses.length} {filteredExpenses.length === 1 ? 'transaction' : 'transactions'} · {categoryChartData.length} {categoryChartData.length === 1 ? 'category' : 'categories'}
-              </p>
-            </div>
-          </div>
+      {expensesLoadError && !showExpensesErrorStage && (
+        <SectionErrorState
+          variant="banner"
+          title="Could not refresh expenses"
+          message={expensesLoadError}
+          onRetry={data.retryFetchData}
+        />
+      )}
 
-          <SectionCard
-            title="Expense Distribution"
-            subtitle="Spending breakdown by category"
-            className="lg:col-span-8"
-          >
-            {categoryChartData.length === 0 ? (
-              <div className="h-36 flex items-center justify-center text-xs text-[#86868b]">
-                No expense transactions logged yet. Add an expense to view distribution.
-              </div>
-            ) : (
-              <div className="h-44 w-full flex items-center justify-center">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={categoryChartData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={40}
-                      outerRadius={60}
-                      paddingAngle={2}
-                      dataKey="value"
-                    >
-                      {categoryChartData.map((_, index) => (
-                        <Cell key={`cell-${index}`} fill={CHART_COLORS[index % CHART_COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      formatter={(val: any) => [formatCurrency(Number(val || 0), data.settings.currency), 'Amount']}
-                      contentStyle={{
-                        backgroundColor: '#ffffff',
-                        color: '#1d1d1f',
-                        borderRadius: '12px',
-                        fontSize: '12px',
-                        border: '1px solid rgba(0,0,0,0.08)',
-                        boxShadow: '0 8px 24px rgba(0,0,0,0.08)'
-                      }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '11px', color: '#6e6e73' }} />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </SectionCard>
-        </div>
-      </section>
-
-      {/* Filters */}
-      <FilterBar
-        searchValue={searchQuery}
-        onSearchChange={setSearchQuery}
-        searchPlaceholder="Search expense titles or notes…"
-        searchAriaLabel="Search expenses"
-        filters={
-          <>
-            <select
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              aria-label="Filter by category"
-              className={`${SELECT_CLASS} sm:w-44`}
-            >
-              <option value="all">All Categories</option>
-              {filterCategoryOptions.map(c => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-
-            <select
-              value={selectedPaymentMethod}
-              onChange={(e) => setSelectedPaymentMethod(e.target.value)}
-              aria-label="Filter by payment method"
-              className={`${SELECT_CLASS} sm:w-48`}
-            >
-              <option value="all">All Payment Methods</option>
-              <option value="Cash">Cash</option>
-              <option value="Credit Card">Credit Card</option>
-              <option value="Debit Card">Debit Card</option>
-              <option value="Bank Transfer">Bank Transfer</option>
-              <option value="Digital Wallet">Digital Wallet</option>
-            </select>
-          </>
-        }
-      />
-
-      {/* Data Presentation */}
-      {filteredExpenses.length === 0 ? (
-        <EmptyState
-          icon={CreditCard}
-          iconName="expenses"
-          title={datePreset !== 'all' && data.expenses.length > 0 ? 'No expenses in this period' : 'No expenses recorded yet'}
-          description={
-            datePreset !== 'all' || searchQuery || selectedCategory !== 'all' || selectedPaymentMethod !== 'all'
-              ? 'No transactions found with the active date or filter criteria.'
-              : 'Keep track of where your money goes by recording your first expense entry.'
-          }
-          actionLabel="Log Expense"
-          onAction={openCreateModal}
+      {showExpensesErrorStage ? (
+        <SectionErrorState
+          title="Could not load expenses"
+          message={expensesLoadError!}
+          onRetry={data.retryFetchData}
         />
       ) : (
+        <>
+          {/* Unified Summary & Distribution Stage */}
+          <section aria-label="Expense Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+              <div className="lg:col-span-4 rounded-2xl bg-white border border-black/[0.06] p-5 sm:p-6 flex flex-col justify-between gap-4">
+                <span className="text-xs font-medium text-[#6e6e73]">Total Expenses · {activePeriodLabel}</span>
+                <div>
+                  <div className="text-[28px] sm:text-[32px] font-semibold font-mono tabular-nums tracking-[-0.03em] text-[#1d1d1f] leading-tight">
+                    {formatCurrency(totalExpenseSum, data.settings.currency)}
+                  </div>
+                  <p className="mt-1.5 text-xs text-[#86868b]">
+                    {filteredExpenses.length} {filteredExpenses.length === 1 ? 'transaction' : 'transactions'} · {categoryChartData.length} {categoryChartData.length === 1 ? 'category' : 'categories'}
+                  </p>
+                </div>
+              </div>
+
+              <SectionCard
+                title="Expense Distribution"
+                subtitle="Spending breakdown by category"
+                className="lg:col-span-8"
+              >
+                {categoryChartData.length === 0 ? (
+                  <div className="h-36 flex items-center justify-center text-xs text-[#86868b]">
+                    No expense transactions logged yet. Add an expense to view distribution.
+                  </div>
+                ) : (
+                  <div className="h-44 w-full flex items-center justify-center">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={categoryChartData}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={40}
+                          outerRadius={60}
+                          paddingAngle={2}
+                          dataKey="value"
+                        >
+                          {categoryChartData.map((_, index) => (
+                            <Cell key={`cell-${index}`} fill={CHART_COLORS[index % CHART_COLORS.length]} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          formatter={(val: any) => [formatCurrency(Number(val || 0), data.settings.currency), 'Amount']}
+                          contentStyle={{
+                            backgroundColor: '#ffffff',
+                            color: '#1d1d1f',
+                            borderRadius: '12px',
+                            fontSize: '12px',
+                            border: '1px solid rgba(0,0,0,0.08)',
+                            boxShadow: '0 8px 24px rgba(0,0,0,0.08)'
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '11px', color: '#6e6e73' }} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </SectionCard>
+            </div>
+          </section>
+
+          {/* Filters */}
+          <FilterBar
+            searchValue={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchPlaceholder="Search expense titles or notes…"
+            searchAriaLabel="Search expenses"
+            filters={
+              <>
+                <select
+                  value={selectedCategory}
+                  onChange={(e) => setSelectedCategory(e.target.value)}
+                  aria-label="Filter by category"
+                  className={`${SELECT_CLASS} sm:w-44`}
+                >
+                  <option value="all">All Categories</option>
+                  {filterCategoryOptions.map(c => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+
+                <select
+                  value={selectedPaymentMethod}
+                  onChange={(e) => setSelectedPaymentMethod(e.target.value)}
+                  aria-label="Filter by payment method"
+                  className={`${SELECT_CLASS} sm:w-48`}
+                >
+                  <option value="all">All Payment Methods</option>
+                  <option value="Cash">Cash</option>
+                  <option value="Credit Card">Credit Card</option>
+                  <option value="Debit Card">Debit Card</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Digital Wallet">Digital Wallet</option>
+                </select>
+              </>
+            }
+          />
+
+          {/* Data Presentation */}
+          {filteredExpenses.length === 0 ? (
+            <EmptyState
+              icon={CreditCard}
+              iconName="expenses"
+              title={datePreset !== 'all' && data.expenses.length > 0 ? 'No expenses in this period' : 'No expenses recorded yet'}
+              description={
+                datePreset !== 'all' || searchQuery || selectedCategory !== 'all' || selectedPaymentMethod !== 'all'
+                  ? 'No transactions found with the active date or filter criteria.'
+                  : 'Keep track of where your money goes by recording your first expense entry.'
+              }
+              actionLabel="Log Expense"
+              onAction={openCreateModal}
+            />
+          ) : (
         <>
           {/* Mobile List */}
           <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
@@ -542,6 +563,8 @@ export const ExpensesView: React.FC = () => {
               </div>
             </div>
           )}
+        </>
+      )}
         </>
       )}
 

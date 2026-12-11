@@ -34,6 +34,7 @@ import {
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import {
   SectionDateFilterBar,
   SectionDatePreset,
@@ -499,6 +500,33 @@ export const DebtView: React.FC = () => {
         </div>
       )}
 
+      {(() => {
+        const debtLoadError = getSectionFetchError(data.fetchErrors, ['debts', 'debt_repayments']);
+        const showDebtErrorStage = Boolean(
+          debtLoadError && data.debts.length === 0 && data.debtRepayments.length === 0
+        );
+        if (!debtLoadError) return null;
+        if (showDebtErrorStage) {
+          return (
+            <SectionErrorState
+              title="Could not load debt records"
+              message={debtLoadError}
+              onRetry={data.retryFetchData}
+            />
+          );
+        }
+        return (
+          <SectionErrorState
+            variant="banner"
+            title="Could not refresh debt records"
+            message={debtLoadError}
+            onRetry={data.retryFetchData}
+          />
+        );
+      })()}
+
+      {!(getSectionFetchError(data.fetchErrors, ['debts', 'debt_repayments']) && data.debts.length === 0 && data.debtRepayments.length === 0) && (
+      <>
       {/* Unified Overview Stage */}
       <section aria-label="Debt Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -905,6 +933,8 @@ export const DebtView: React.FC = () => {
               </div>
             </div>
           )}
+        </>
+      )}
         </>
       )}
 

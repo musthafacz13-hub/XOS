@@ -17,6 +17,7 @@ import {
 import { formatCurrency, formatHumanDate, getIstTodayString, getMonthString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
@@ -297,6 +298,45 @@ export const SalaryView: React.FC = () => {
         </div>
       </div>
 
+      {(() => {
+        const salaryLoadError = getSectionFetchError(data.fetchErrors, [
+          'attendance_records',
+          'salary_payouts',
+          'salary_configs'
+        ]);
+        const showSalaryErrorStage = Boolean(
+          salaryLoadError && data.attendance.length === 0 && data.salaryPayouts.length === 0
+        );
+        if (!salaryLoadError) return null;
+        if (showSalaryErrorStage) {
+          return (
+            <SectionErrorState
+              title="Could not load salary data"
+              message={salaryLoadError}
+              onRetry={data.retryFetchData}
+            />
+          );
+        }
+        return (
+          <SectionErrorState
+            variant="banner"
+            title="Could not refresh salary data"
+            message={salaryLoadError}
+            onRetry={data.retryFetchData}
+          />
+        );
+      })()}
+
+      {!(
+        getSectionFetchError(data.fetchErrors, [
+          'attendance_records',
+          'salary_payouts',
+          'salary_configs'
+        ]) &&
+        data.attendance.length === 0 &&
+        data.salaryPayouts.length === 0
+      ) && (
+      <>
       {/* SUMMARY TAB */}
       {activeTab === 'summary' && (
         <div className="space-y-6">
@@ -522,6 +562,8 @@ export const SalaryView: React.FC = () => {
             </>
           )}
         </div>
+      )}
+      </>
       )}
 
       {/* Add / Edit Day Modal */}

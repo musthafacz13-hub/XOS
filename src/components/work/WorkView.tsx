@@ -18,6 +18,7 @@ import {
 import { formatCurrency, formatHumanDate, getIstTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import {
   SectionDateFilterBar,
   SectionDatePreset,
@@ -334,6 +335,31 @@ export const WorkView: React.FC = () => {
         </div>
       )}
 
+      {(() => {
+        const attendanceLoadError = getSectionFetchError(data.fetchErrors, ['attendance_records']);
+        const showAttendanceErrorStage = Boolean(attendanceLoadError && data.attendance.length === 0);
+        if (!attendanceLoadError) return null;
+        if (showAttendanceErrorStage) {
+          return (
+            <SectionErrorState
+              title="Could not load attendance"
+              message={attendanceLoadError}
+              onRetry={data.retryFetchData}
+            />
+          );
+        }
+        return (
+          <SectionErrorState
+            variant="banner"
+            title="Could not refresh attendance"
+            message={attendanceLoadError}
+            onRetry={data.retryFetchData}
+          />
+        );
+      })()}
+
+      {!(getSectionFetchError(data.fetchErrors, ['attendance_records']) && data.attendance.length === 0) && (
+      <>
       {/* Today & Period Counters Stage */}
       <section aria-label="Attendance Summary" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
@@ -643,6 +669,8 @@ export const WorkView: React.FC = () => {
               </div>
             </div>
           )}
+        </>
+      )}
         </>
       )}
 

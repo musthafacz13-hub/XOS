@@ -7,7 +7,8 @@ import {
   X,
   ShieldCheck,
   Sun,
-  Moon
+  Moon,
+  RefreshCw
 } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
 import { CURRENCIES, formatCurrency } from '../../utils/formatters';
@@ -522,10 +523,22 @@ export const SettingsView: React.FC = () => {
       {connectionError && (
         <div
           role="alert"
-          className="p-3.5 rounded-xl bg-[#fefce8] border border-[#a16207]/20 text-[#854d0e] text-xs sm:text-sm flex items-start gap-2.5"
+          className="p-3.5 rounded-xl bg-[#fefce8] border border-[#a16207]/20 text-[#854d0e] text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3"
         >
-          <AlertCircle className="w-4 h-4 text-[#a16207] mt-0.5 shrink-0" />
-          <span>Some settings could not load from the server: {connectionError}</span>
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 text-[#a16207] mt-0.5 shrink-0" />
+            <span>Some settings could not load from the server: {connectionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void data.retryFetchData();
+            }}
+            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg bg-white border border-[#a16207]/25 hover:bg-[#fef9c3] text-[#854d0e] text-xs font-semibold transition-colors cursor-pointer shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 

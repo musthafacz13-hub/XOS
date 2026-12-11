@@ -6,6 +6,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
 import { AlertCircle, Mail, Loader2, ArrowRight, CheckCircle2, RotateCcw } from 'lucide-react';
 import { AuthLayout } from './AuthLayout';
+import { TurnstileWidget, isTurnstileEnabled } from './TurnstileWidget';
 import { useAuth } from '../../context/AuthContext';
 import { tapScale } from '../../utils/motion';
 import { validateEmailAddress, normalizeAuthEmail } from '../../utils/authValidation';
@@ -24,9 +25,12 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
   const [sentSuccess, setSentSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   const mountedRef = useRef(true);
   const isSubmittingRef = useRef(false);
+  const turnstileEnabled = isTurnstileEnabled();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -56,12 +60,17 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
       return;
     }
 
+    if (turnstileEnabled && !captchaToken) {
+      setErrorMessage('Please complete the security verification check before requesting a magic link.');
+      return;
+    }
+
     const cleanEmail = normalizeAuthEmail(email);
     isSubmittingRef.current = true;
     setLoading(true);
 
     try {
-      const { error } = await loginWithMagicLink(cleanEmail);
+      const { error } = await loginWithMagicLink(cleanEmail, captchaToken ?? undefined);
       if (!mountedRef.current) return;
 
       if (error) {
@@ -75,6 +84,10 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
       isSubmittingRef.current = false;
       if (mountedRef.current) {
         setLoading(false);
+        if (turnstileEnabled) {
+          setCaptchaToken(null);
+          setCaptchaResetKey(prev => prev + 1);
+        }
       }
     }
   };
@@ -132,9 +145,31 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
           </div>
 
           <div className="pt-2 space-y-2">
+            {errorMessage && (
+              <div
+                role="alert"
+                className="p-3 bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] text-xs rounded-xl flex items-start gap-2 text-left"
+              >
+                <AlertCircle className="w-4 h-4 text-[#c92a2a] mt-0.5 shrink-0" />
+                <span className="leading-relaxed">{errorMessage}</span>
+              </div>
+            )}
+
+            <TurnstileWidget
+              action="magic_link"
+              onTokenChange={(token) => {
+                setCaptchaToken(token);
+                if (token && errorMessage?.includes('security verification')) {
+                  setErrorMessage(null);
+                }
+              }}
+              resetSignal={captchaResetKey}
+              disabled={loading}
+            />
+
             <button
               type="button"
-              disabled={loading || cooldownSeconds > 0}
+              disabled={loading || cooldownSeconds > 0 || (turnstileEnabled && !captchaToken)}
               onClick={handleSendLink}
               className={`${SUBTLE_BUTTON_CLASS} w-full min-h-[44px] text-xs`}
             >
@@ -198,10 +233,22 @@ export const MagicLinkView: React.FC<MagicLinkViewProps> = ({ onNavigate }) => {
             />
           </div>
 
+          <TurnstileWidget
+            action="magic_link"
+            onTokenChange={(token) => {
+              setCaptchaToken(token);
+              if (token && errorMessage?.includes('security verification')) {
+                setErrorMessage(null);
+              }
+            }}
+            resetSignal={captchaResetKey}
+            disabled={loading}
+          />
+
           <motion.button
             whileTap={tapScale.button}
             type="submit"
-            disabled={loading}
+            disabled={loading || (turnstileEnabled && !captchaToken)}
             className={`${ACCENT_BUTTON_CLASS} w-full min-h-[48px] text-sm font-semibold`}
           >
             {loading ? (

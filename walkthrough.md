@@ -30,6 +30,12 @@
 - `supabase/migrations/20261205_production_backend_hardening.sql`
 - `supabase/preflight/production_preflight_and_debt_reconciliation.sql`
 - `vercel.json`
+- `api/_lib/authSecurity.ts`
+- `api/auth/gateway.ts`
+- `supabase/functions/auth-captcha-gate/index.ts`
+- `supabase/migrations/20261211_auth_security_hardening.sql`
+- `src/components/auth/TurnstileWidget.tsx`
+- `.env.example`
 
 ## Issues Resolved
 | Severity | Issue | Fix Applied | Location |
@@ -50,6 +56,7 @@
 | Medium | `verifySupabaseSessionToken` omitted explicit HTTP status `401`/`504` fields on rejected token results. | Added explicit `status: 401` and `status: timedOut ? 504 : 401` fields on token rejection branches. | `api/_lib/aiHandler.ts` |
 | Medium | Serverless `/api/ai/*` handlers lacked shared `Content-Type`, 4.5MB body size bounds, malformed-JSON `400` responses, rate limiting, security headers, and nested prototype-key stripping, and verified Supabase JWTs repeatedly via network round-trips. | Added shared `httpSecurity.ts` guards (`415`, `413`, `400`, `429` + `Retry-After`, security/`no-store` headers, recursive forbidden-key removal) across serverless AI routes and `server.ts`, plus a short-lived SHA-256 + expiry-aware JWT verification cache. | `api/_lib/httpSecurity.ts`, `api/_lib/aiHandler.ts`, `api/ai/assistant.ts`, `api/ai/transcribe.ts`, `api/ai/speak.ts`, `server.ts` |
 | Medium | `repository.importJSON` parsed arbitrary keys/arrays directly into memory without prototype-key filtering or item-count caps, and `addExpense`/`addIncome` retried transient drops before checking if Postgres had already committed the row. | Added recursive forbidden-key stripping and bounded object-array filtering in `importJSON`, and moved duplicate row reconciliation inside the retry loop in `addExpense`/`addIncome` before firing repeat inserts. | `src/services/repository.ts` |
+| High | Auth forms submitted to Supabase without server-side Cloudflare Turnstile secret verification (`TURNSTILE_SECRET_KEY`), token replay claim, or action/hostname validation; submit/resend buttons remained enabled before Turnstile completion; `ForgotPasswordView` treated rate-limit/CAPTCHA operational errors as successful dispatches; and `ResetPasswordView` lacked Turnstile recovery verification. | Built `/api/auth/gateway` (`api/_lib/authSecurity.ts`, `api/auth/gateway.ts`, `server.ts`), deployable Edge Function `supabase/functions/auth-captcha-gate/index.ts`, and PostgreSQL `auth_captcha_tokens` / `auth_rate_limits` / `auth_security_events` RPCs (`20261211_auth_security_hardening.sql`); bound Turnstile actions across all 6 auth forms; disabled submit/resend buttons until verified; added Retry UI and loading/expired/error states; and fixed operational error detection in `ForgotPasswordView`. | `api/_lib/authSecurity.ts`, `api/auth/gateway.ts`, `supabase/functions/auth-captcha-gate/index.ts`, `supabase/migrations/20261211_auth_security_hardening.sql`, `src/context/AuthContext.tsx`, `src/components/auth/*`, `server.ts`, `vercel.json` |
 
 ## Safeguards Verified
 - **Debt, Notes & Savings RLS & Atomicity (Migration SQL + Local/Mocked Tests)**:
@@ -64,6 +71,7 @@
   - All auth redirects pin to same-origin `${window.location.origin}/auth/callback` with no open-redirect parameters.
   - `vercel.json` and `server.ts` enforce security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` on `/api/*` and `/auth/*`); AI endpoints fail closed with HTTP `401` / `503` / `400` and apply Express rate limiting.
   - Workspace views are gated behind authenticated session state in `src/App.tsx`.
+  - Server-side Auth Gateway (`api/_lib/authSecurity.ts`, `api/auth/gateway.ts`, `server.ts`, `supabase/functions/auth-captcha-gate/index.ts`) verifies Cloudflare Turnstile tokens against `siteverify` using server-only `TURNSTILE_SECRET_KEY`, checks action/hostname/freshness, atomically consumes single-use token hashes via `xos_consume_auth_captcha_token`, enforces layered IP & identifier rate limits (`429` + `Retry-After`) via `xos_check_auth_rate_limit`, and fails closed (`503`) if Cloudflare or PostgreSQL token stores are unavailable.
 - **Dependency Audit Status (`bun audit`)**:
   - Transitive advisories remain in upstream packages (`cross-spawn`, `dompurify` via `jspdf`, `ws` via `@google/genai`, `glob`, `minimatch`, `terser` via `vite-plugin-pwa`). Direct application inputs to AI routes and PDF generators are sanitized/WinAnsi-filtered, and Vite/PWA builds exclude internal assets.
 
@@ -80,4 +88,7 @@
 - **PoC 10 — Serverless AI Request Bounds, Rate Limiting & Key Stripping**: Verified in `src/tests/backend-audit-regression.test.ts` that `parseAndValidateJsonRequest` rejects non-JSON (`415`), malformed JSON (`400`), oversized (`413`) payloads, and strips `__proto__` / `constructor` / `prototype` keys cleanly, `enforceAiRateLimit` blocks excess calls (`429` + `Retry-After`), and `repository.importJSON` rejects arrays and prevents prototype pollution.
 - **PoC 11 — Bounded JWT Verification Cache & Atomic SSE Streaming**: Verified in `src/tests/ai-agent.test.ts` that `verifySupabaseSessionToken` rejects expired JWTs before network calls, never caches invalid (`401`) tokens, serves valid repeat checks from bounded SHA-256 memory cache, and `handleAssistantStreamRequest` streams read-only Groq/Gemini chunks while buffering transaction write proposals until validated.
 - **PoC 12 — 120+ Record Session Scalability & Duplicate-Safe Retry Recovery**: Verified in `src/tests/rapid-submissions.test.ts` that 120 sequential Expense + 120 sequential Income submissions succeed without hangs or duplicates, and transient post-commit drops (`TypeError: Load failed`) reconcile the committed row inside the retry loop before firing a duplicate `INSERT`.
+- **PoC 13 — PostgreSQL Single-Use CAPTCHA Replay & Rate-Limit RPC Isolation (PGlite)**: Verified in `src/tests/captcha-auth-security.test.ts` against `20261211_auth_security_hardening.sql` that `anon` and `authenticated` roles receive `permission denied` on `auth_captcha_tokens`, `auth_rate_limits`, `auth_security_events`, and both Security Definer RPCs, while `service_role` atomically consumes each token hash once and enforces sliding-window + lockout rate limits.
+- **PoC 14 — 12-Scenario Controlled Bot-Attack Simulation & Fail-Closed Gateway**: Verified in `src/tests/captcha-auth-security.test.ts` that missing tokens, `captchaVerified: true` spoofs, invalid/mismatched/expired/reused tokens, direct GET/array/open-redirect attacks, concurrent token races, brute-force/signup/password-reset floods, unauthenticated recovery password updates, and Cloudflare `siteverify` outages or missing secrets all fail closed (`400`/`401`/`403`/`405`/`429`/`503`) without invoking upstream auth calls, while all valid Turnstile auth actions succeed.
+- **PoC 15 — Frontend Turnstile Action Binding, Disabled Gates & CSP**: Verified in `src/tests/captcha-auth-security.test.ts` and `src/tests/security.test.ts` that all 6 auth views bind unique Turnstile actions, disable submit/resend until a token is issued, scrub errors cleanly, expose no server secrets in `src/`, and permit `https://challenges.cloudflare.com` across `script-src`, `frame-src`, and `connect-src` in `vercel.json` and `server.ts`.
 

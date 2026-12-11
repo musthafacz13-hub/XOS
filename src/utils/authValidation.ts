@@ -202,8 +202,22 @@ export function sanitizeAuthErrorMessage(err: unknown): string {
   ) {
     return 'Email sending limit reached (2 emails/hour on the current plan). Please wait before requesting another email, or sign in with your Password or Google.';
   }
-  if (lower.includes('rate limit') || lower.includes('over_request_rate_limit')) {
+  if (lower.includes('rate limit') || lower.includes('over_request_rate_limit') || lower.includes('rate_limited')) {
     return 'Too many attempts. Please wait a moment before trying again, or sign in with your Password or Google.';
+  }
+  if (lower.includes('captcha_unavailable') || lower.includes('verification service unavailable')) {
+    return 'Security verification is temporarily unavailable. Please try again in a moment.';
+  }
+  if (
+    lower.includes('captcha_replay') ||
+    lower.includes('already been used') ||
+    lower.includes('timeout-or-duplicate') ||
+    lower.includes('captcha_expired')
+  ) {
+    return 'Your security verification expired or was already used. Please complete the check again.';
+  }
+  if (lower.includes('captcha') || lower.includes('turnstile')) {
+    return 'Security verification failed. Please complete the check again.';
   }
 
   if (!msg || INTERNAL_ERROR_LEAK_PATTERN.test(msg) || msg.length > 220) {
