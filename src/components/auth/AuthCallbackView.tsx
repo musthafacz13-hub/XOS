@@ -104,7 +104,8 @@ export const AuthCallbackView: React.FC<AuthCallbackViewProps> = ({
             return;
           }
 
-          if (isRecovery && data.session) {
+          const dataRedirectType = (data as { redirectType?: string | null } | null)?.redirectType;
+          if ((isRecovery || dataRedirectType === 'recovery') && data.session) {
             onPasswordRecovery();
           } else if (data.session) {
             onSuccess();
@@ -144,7 +145,8 @@ export const AuthCallbackView: React.FC<AuthCallbackViewProps> = ({
             return;
           }
 
-          if (isRecovery && data.session) {
+          const dataRedirectType = (data as { redirectType?: string | null } | null)?.redirectType;
+          if ((isRecovery || dataRedirectType === 'recovery') && data.session) {
             onPasswordRecovery();
           } else if (data.session) {
             onSuccess();

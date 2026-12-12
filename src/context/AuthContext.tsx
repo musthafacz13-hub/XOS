@@ -18,7 +18,58 @@ import { createThrottledRefreshTrigger } from '../utils/refreshScheduler';
 import { isTurnstileEnabled } from '../components/auth/TurnstileWidget';
 
 const MAX_CLIENT_GATEWAY_TIMEOUT_MS = 12000;
+const SUPABASE_PKCE_VERIFIER_STORAGE_KEY = 'xos_auth_session-code-verifier';
 const usedClientCaptchaTokens = new Set<string>();
+
+interface PreparedPkceFlow {
+  codeChallenge: string;
+  codeChallengeMethod: 's256';
+  serializedValue: string;
+}
+
+async function preparePkceChallengeForGateway(isPasswordRecovery = false): Promise<PreparedPkceFlow | null> {
+  if (
+    typeof window === 'undefined' ||
+    !window.localStorage ||
+    typeof crypto === 'undefined' ||
+    typeof crypto.getRandomValues !== 'function' ||
+    !crypto.subtle
+  ) {
+    return null;
+  }
+  try {
+    const randomBytes = new Uint8Array(56);
+    crypto.getRandomValues(randomBytes);
+    const codeVerifier = Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+    const hashBytes = new Uint8Array(digest);
+    const binary = Array.from(hashBytes, (c) => String.fromCharCode(c)).join('');
+    const codeChallenge = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const storedValue = isPasswordRecovery ? `${codeVerifier}/recovery` : codeVerifier;
+    const serializedValue = JSON.stringify(storedValue);
+    window.localStorage.setItem(SUPABASE_PKCE_VERIFIER_STORAGE_KEY, serializedValue);
+    return {
+      codeChallenge,
+      codeChallengeMethod: 's256',
+      serializedValue
+    };
+  } catch {
+    return null;
+  }
+}
+
+function rollbackPkceVerifierIfUnused(prepared: PreparedPkceFlow | null): void {
+  if (!prepared || typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    if (window.localStorage.getItem(SUPABASE_PKCE_VERIFIER_STORAGE_KEY) === prepared.serializedValue) {
+      window.localStorage.removeItem(SUPABASE_PKCE_VERIFIER_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function claimClientCaptchaToken(rawToken?: string): boolean {
   const token = typeof rawToken === 'string' ? rawToken.trim() : '';
@@ -470,19 +521,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before continuing.' };
           }
+          const pkce = await preparePkceChallengeForGateway(false);
           const gw = await postAuthGateway({
             action: 'signup',
             email: cleanEmail,
             password,
             fullName: fullName.trim(),
             redirectTo: redirectUrl,
-            captchaToken: captchaToken?.trim()
+            captchaToken: captchaToken?.trim(),
+            ...(pkce ? { codeChallenge: pkce.codeChallenge, codeChallengeMethod: pkce.codeChallengeMethod } : {})
           });
           if (!gw.ok) {
+            rollbackPkceVerifierIfUnused(pkce);
             return { error: sanitizeAuthErrorMessage(gw.error) };
           }
           const gwSession = gw.data.session as { access_token?: string; refresh_token?: string } | undefined;
           if (gwSession?.access_token && gwSession?.refresh_token) {
+            rollbackPkceVerifierIfUnused(pkce);
             const { data: setSessionData, error: sessionError } = await supabase.auth.setSession({
               access_token: gwSession.access_token,
               refresh_token: gwSession.refresh_token
@@ -587,13 +642,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before continuing.' };
           }
+          const pkce = await preparePkceChallengeForGateway(false);
           const gw = await postAuthGateway({
             action: 'magic_link',
             email: cleanEmail,
             redirectTo: redirectUrl,
-            captchaToken: captchaToken?.trim()
+            captchaToken: captchaToken?.trim(),
+            ...(pkce ? { codeChallenge: pkce.codeChallenge, codeChallengeMethod: pkce.codeChallengeMethod } : {})
           });
           if (!gw.ok) {
+            rollbackPkceVerifierIfUnused(pkce);
             if (gw.status === 429) {
               apiOptimization.recordOtpRateLimitHit(cleanEmail, 'magiclink');
             }
@@ -687,13 +745,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before continuing.' };
           }
+          const pkce = await preparePkceChallengeForGateway(false);
           const gw = await postAuthGateway({
             action: 'resend_verification',
             email: cleanEmail,
             redirectTo: redirectUrl,
-            captchaToken: captchaToken?.trim()
+            captchaToken: captchaToken?.trim(),
+            ...(pkce ? { codeChallenge: pkce.codeChallenge, codeChallengeMethod: pkce.codeChallengeMethod } : {})
           });
           if (!gw.ok) {
+            rollbackPkceVerifierIfUnused(pkce);
             if (gw.status === 429) {
               apiOptimization.recordOtpRateLimitHit(cleanEmail, 'resend');
             }
@@ -760,13 +821,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before continuing.' };
           }
+          const pkce = await preparePkceChallengeForGateway(true);
           const gw = await postAuthGateway({
             action: 'forgot_password',
             email: cleanEmail,
             redirectTo: redirectUrl,
-            captchaToken: captchaToken?.trim()
+            captchaToken: captchaToken?.trim(),
+            ...(pkce ? { codeChallenge: pkce.codeChallenge, codeChallengeMethod: pkce.codeChallengeMethod } : {})
           });
           if (!gw.ok) {
+            rollbackPkceVerifierIfUnused(pkce);
             if (gw.status === 429) {
               apiOptimization.recordAction(`auth:reset:${cleanEmail}`);
             }

@@ -44,6 +44,7 @@ const MAX_TOKEN_LENGTH = 4096;
 const DEFAULT_MAX_TOKEN_AGE_MS = 300_000;
 const CONSUMED_TTL_MS = 600_000;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const PKCE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const localConsumedTokens = new Map<string, number>();
@@ -393,8 +394,32 @@ export async function handleAuthCaptchaEdgeRequest(
   }
 
   const rawEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-  if (typedAction !== 'reset_password' && !EMAIL_PATTERN.test(rawEmail)) {
+  if (typedAction !== 'reset_password' && (rawEmail.length > 254 || !EMAIL_PATTERN.test(rawEmail))) {
     return jsonResponse(400, { error: 'Please enter a valid email address.', code: 'invalid_email' }, origin, deps);
+  }
+
+  let pkcePayload: { code_challenge: string; code_challenge_method: 's256' } | null = null;
+  if (
+    typedAction === 'signup' ||
+    typedAction === 'magic_link' ||
+    typedAction === 'forgot_password' ||
+    typedAction === 'resend_verification'
+  ) {
+    const rawChallenge = typeof body.codeChallenge === 'string' ? body.codeChallenge.trim() : '';
+    const hasChallengeField = body.codeChallenge !== undefined && body.codeChallenge !== null && rawChallenge !== '';
+    if (hasChallengeField) {
+      const rawMethod =
+        typeof body.codeChallengeMethod === 'string' && body.codeChallengeMethod.trim()
+          ? body.codeChallengeMethod.trim().toLowerCase()
+          : 's256';
+      if (!PKCE_CHALLENGE_PATTERN.test(rawChallenge) || rawMethod !== 's256') {
+        return jsonResponse(400, { error: 'Invalid PKCE challenge parameters.', code: 'invalid_pkce_challenge' }, origin, deps);
+      }
+      pkcePayload = {
+        code_challenge: rawChallenge,
+        code_challenge_method: 's256'
+      };
+    }
   }
 
   const clientIp = (
@@ -428,16 +453,16 @@ export async function handleAuthCaptchaEdgeRequest(
   }
 
   if (typedAction === 'login') {
-    if (typeof body.password !== 'string' || !body.password) {
+    if (typeof body.password !== 'string' || !body.password || body.password.length > 1024) {
       return jsonResponse(400, { error: 'Please enter your password.', code: 'invalid_password' }, origin, deps);
     }
   } else if (typedAction === 'signup') {
     const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
-    if (!fullName) {
-      return jsonResponse(400, { error: 'Please enter your full name.', code: 'invalid_name' }, origin, deps);
+    if (!fullName || fullName.length > 120) {
+      return jsonResponse(400, { error: 'Please enter a valid full name.', code: 'invalid_name' }, origin, deps);
     }
-    if (password.length < 8) {
+    if (password.length < 8 || password.length > 1024) {
       return jsonResponse(400, { error: 'Password must be at least 8 characters long.', code: 'weak_password' }, origin, deps);
     }
   }
@@ -688,7 +713,8 @@ export async function handleAuthCaptchaEdgeRequest(
         body: JSON.stringify({
           email: rawEmail,
           password: String(body.password),
-          data: { display_name: fullName, full_name: fullName }
+          data: { display_name: fullName, full_name: fullName },
+          ...(pkcePayload ?? {})
         }),
         signal: AbortSignal.timeout(10000)
       });
@@ -730,7 +756,11 @@ export async function handleAuthCaptchaEdgeRequest(
       const upstream = await fetchImpl(`${supabaseUrl}/auth/v1/otp?redirect_to=${encodeURIComponent(redirectTo)}`, {
         method: 'POST',
         headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: rawEmail, create_user: false }),
+        body: JSON.stringify({
+          email: rawEmail,
+          create_user: false,
+          ...(pkcePayload ?? {})
+        }),
         signal: AbortSignal.timeout(10000)
       });
       if (!upstream.ok) {
@@ -749,7 +779,10 @@ export async function handleAuthCaptchaEdgeRequest(
       const upstream = await fetchImpl(`${supabaseUrl}/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`, {
         method: 'POST',
         headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: rawEmail }),
+        body: JSON.stringify({
+          email: rawEmail,
+          ...(pkcePayload ?? {})
+        }),
         signal: AbortSignal.timeout(10000)
       });
       if (!upstream.ok) {
@@ -767,7 +800,11 @@ export async function handleAuthCaptchaEdgeRequest(
     const upstream = await fetchImpl(`${supabaseUrl}/auth/v1/resend?redirect_to=${encodeURIComponent(redirectTo)}`, {
       method: 'POST',
       headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'signup', email: rawEmail }),
+      body: JSON.stringify({
+        type: 'signup',
+        email: rawEmail,
+        ...(pkcePayload ?? {})
+      }),
       signal: AbortSignal.timeout(10000)
     });
     if (!upstream.ok) {

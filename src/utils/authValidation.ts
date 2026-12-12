@@ -178,12 +178,17 @@ export function sanitizeAuthErrorMessage(err: unknown): string {
     lower.includes('invalid_oauth_state') ||
     lower.includes('oauth_state') ||
     lower.includes('flow_state_not_found') ||
-    lower.includes('flow_state_expired') ||
-    lower.includes('code verifier') ||
-    lower.includes('code_verifier') ||
-    lower.includes('both auth code and code verifier')
+    lower.includes('flow_state_expired')
   ) {
     return 'Your Google sign-in session expired or could not be verified. Please start Google sign-in again.';
+  }
+  if (
+    lower.includes('code verifier') ||
+    lower.includes('code_verifier') ||
+    lower.includes('pkce_code_verifier_not_found') ||
+    lower.includes('both auth code and code verifier')
+  ) {
+    return 'This verification link expired or must be opened in the same browser where you requested it. Please request a new link and try again.';
   }
   if (lower.includes('bad_oauth_callback') || lower.includes('oauth_callback')) {
     return 'Google authentication could not be completed. Please try again.';

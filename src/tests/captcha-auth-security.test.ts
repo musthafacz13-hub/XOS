@@ -951,3 +951,111 @@ test('Pre-CAPTCHA DoS Protection: Bots Without Valid CAPTCHA Cannot Lock Out Vic
   assert.strictEqual(upstreamCalls, 1);
 });
 
+test('PKCE Bridging, Recovery Detection, Error Distinction & No-CAPTCHA Logout Lifecycle', async () => {
+  resetEdgeAuthSecurityStateForTests();
+
+  const forwardedBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const validChallenge = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdefg';
+  const deps: EdgeAuthDeps = {
+    env: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_ANON_KEY: 'mock-anon-key',
+      TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA'
+    },
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('https://challenges.cloudflare.com/')) {
+        return new Response(JSON.stringify({ success: true, hostname: 'xos-chi.vercel.app' }), { status: 200 });
+      }
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      forwardedBodies.push({ url, body: parsedBody });
+      return new Response(JSON.stringify({ id: USER_A, identities: [{ id: '1' }] }), { status: 200 });
+    }
+  };
+
+  // 1. Edge gateway forwards validated s256 PKCE code_challenge to GoTrue for signup, magic_link, forgot_password, resend_verification
+  const pkceActions = ['signup', 'magic_link', 'forgot_password', 'resend_verification'] as const;
+  for (let i = 0; i < pkceActions.length; i++) {
+    const action = pkceActions[i];
+    const res = await invokeEdge(
+      {
+        headers: { 'x-forwarded-for': `198.51.100.${100 + i}` },
+        body: {
+          action,
+          email: `pkce-${i}@example.com`,
+          ...(action === 'signup' ? { password: 'Password123!', fullName: 'PKCE User' } : {}),
+          captchaToken: `pkce-tok-${i}`,
+          codeChallenge: validChallenge,
+          codeChallengeMethod: 's256'
+        }
+      },
+      deps
+    );
+    assert.strictEqual(res.status, 200, `PKCE action ${action} should succeed`);
+  }
+  assert.strictEqual(forwardedBodies.length, 4);
+  for (const call of forwardedBodies) {
+    assert.strictEqual(call.body.code_challenge, validChallenge);
+    assert.strictEqual(call.body.code_challenge_method, 's256');
+  }
+
+  // 2. Reject downgraded/plain or malformed PKCE challenge parameters before hitting Turnstile or GoTrue
+  const plainDowngrade = await invokeEdge(
+    {
+      body: {
+        action: 'magic_link',
+        email: 'pkce-bad@example.com',
+        captchaToken: 'pkce-tok-bad',
+        codeChallenge: validChallenge,
+        codeChallengeMethod: 'plain'
+      }
+    },
+    deps
+  );
+  assert.strictEqual(plainDowngrade.status, 400);
+  assert.strictEqual(plainDowngrade.body.code, 'invalid_pkce_challenge');
+
+  const shortChallenge = await invokeEdge(
+    {
+      body: {
+        action: 'forgot_password',
+        email: 'pkce-short@example.com',
+        captchaToken: 'pkce-tok-short',
+        codeChallenge: 'too-short',
+        codeChallengeMethod: 's256'
+      }
+    },
+    deps
+  );
+  assert.strictEqual(shortChallenge.status, 400);
+  assert.strictEqual(shortChallenge.body.code, 'invalid_pkce_challenge');
+
+  // 3. Frontend AuthContext bridges xos_auth_session-code-verifier, AuthCallbackView checks redirectType, and errors remain distinct
+  const authCtxSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/context/AuthContext.tsx'), 'utf8');
+  assert.ok(
+    authCtxSrc.includes('preparePkceChallengeForGateway') &&
+      authCtxSrc.includes('rollbackPkceVerifierIfUnused') &&
+      authCtxSrc.includes('xos_auth_session-code-verifier'),
+    'AuthContext must generate and manage PKCE verifier/challenge across email gateway calls'
+  );
+
+  const callbackSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/auth/AuthCallbackView.tsx'), 'utf8');
+  assert.ok(
+    callbackSrc.includes("dataRedirectType === 'recovery'"),
+    'AuthCallbackView must check PKCE redirectType === recovery alongside URL type'
+  );
+
+  const pkceMissingMsg = sanitizeAuthErrorMessage({
+    message: 'PKCE code verifier not found in storage. Both auth code and code verifier should be non-empty.'
+  });
+  assert.ok(
+    !pkceMissingMsg.includes('Google') && pkceMissingMsg.includes('same browser'),
+    `Generic PKCE missing-verifier error must not blame Google Sign-In (got: ${pkceMissingMsg})`
+  );
+  const oauthStateMsg = sanitizeAuthErrorMessage({ message: 'flow_state_expired' });
+  assert.ok(oauthStateMsg.includes('Google sign-in'));
+
+  // 4. Logout in SettingsView calls signOut directly without gating on CAPTCHA
+  const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/settings/SettingsView.tsx'), 'utf8');
+  assert.ok(settingsSrc.includes('signOut()') && !settingsSrc.includes('TurnstileWidget'));
+});
