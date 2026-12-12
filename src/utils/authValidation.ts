@@ -119,18 +119,31 @@ export function sanitizeDatabaseErrorMessage(
 export function sanitizeAuthErrorMessage(err: unknown): string {
   if (!err) return '';
 
-  const name = err instanceof Error ? err.name : '';
+  const errObj = typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : null;
+  const name = err instanceof Error ? err.name : typeof errObj?.name === 'string' ? errObj.name : '';
+  const rawCode =
+    typeof errObj?.code === 'string'
+      ? errObj.code.trim().toLowerCase()
+      : typeof errObj?.error_code === 'string'
+        ? errObj.error_code.trim().toLowerCase()
+        : '';
+  const status = typeof errObj?.status === 'number' ? Number(errObj.status) : 0;
   const msg =
     typeof err === 'string'
       ? err
       : err instanceof Error
         ? err.message
-        : typeof (err as { message?: unknown })?.message === 'string'
-          ? String((err as { message: string }).message)
+        : typeof errObj?.message === 'string'
+          ? String(errObj.message)
           : '';
   const lower = msg.toLowerCase();
 
-  if (name === 'TimeoutError' || lower.includes('timed out')) {
+  if (
+    name === 'TimeoutError' ||
+    rawCode === 'gateway_timeout' ||
+    lower.includes('timed out') ||
+    lower.includes('due to timeout')
+  ) {
     return 'The authentication request timed out. Please check your connection and try again.';
   }
   if (name === 'AbortError' || lower.includes('fetch is aborted') || lower.includes('aborted')) {
@@ -139,11 +152,15 @@ export function sanitizeAuthErrorMessage(err: unknown): string {
   if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('network request failed')) {
     return 'Network connection unavailable. Check your internet connection and try again.';
   }
-  if (lower.includes('invalid login credentials') || lower.includes('invalid_grant')) {
-    return 'Incorrect email or password. Please verify and try again.';
-  }
-  if (lower.includes('email not confirmed')) {
+  if (rawCode === 'email_not_confirmed' || lower.includes('email not confirmed')) {
     return 'Please verify your email address before logging in. Check your inbox for the confirmation link.';
+  }
+  if (
+    rawCode === 'invalid_credentials' ||
+    lower.includes('invalid login credentials') ||
+    lower.includes('invalid_grant')
+  ) {
+    return 'Incorrect email or password. Please verify and try again.';
   }
   if (lower.includes('user already registered') || lower.includes('already been registered')) {
     return 'Unable to complete sign up with this email. If you already have an account, please log in or reset your password.';
@@ -196,27 +213,35 @@ export function sanitizeAuthErrorMessage(err: unknown): string {
   if (lower.includes('identity_already_exists') || lower.includes('manual_linking')) {
     return 'Unable to complete Google sign-in with this account automatically. Please sign in with your existing method or link Google in account settings.';
   }
-  const status = typeof (err as { status?: unknown })?.status === 'number'
-    ? Number((err as { status: number }).status)
-    : 0;
   if (
-    status === 429 ||
     lower.includes('over_email_send_rate_limit') ||
     lower.includes('email rate limit') ||
-    lower.includes('429')
+    lower.includes('email sending limit')
   ) {
     return 'Email sending limit reached (2 emails/hour on the current plan). Please wait before requesting another email, or sign in with your Password or Google.';
   }
-  if (lower.includes('rate limit') || lower.includes('over_request_rate_limit') || lower.includes('rate_limited')) {
+  if (
+    status === 429 ||
+    rawCode === 'rate_limited' ||
+    lower.includes('rate limit') ||
+    lower.includes('over_request_rate_limit') ||
+    lower.includes('rate_limited') ||
+    lower.includes('too many login attempts') ||
+    lower.includes('429')
+  ) {
+    if (lower.includes('too many login attempts') && msg.length <= 220 && !INTERNAL_ERROR_LEAK_PATTERN.test(msg)) {
+      return msg;
+    }
     return 'Too many attempts. Please wait a moment before trying again, or sign in with your Password or Google.';
   }
   if (
+    rawCode === 'captcha_unavailable' ||
     lower.includes('captcha_unavailable') ||
     lower.includes('verification service unavailable') ||
     lower.includes('security verification service') ||
+    (lower.includes('security verification') && lower.includes('unavailable')) ||
     lower.includes('not configured on the server') ||
-    lower.includes('misconfigured on the server') ||
-    lower.includes('temporarily unavailable')
+    lower.includes('misconfigured on the server')
   ) {
     return 'Security verification is temporarily unavailable. Please try again in a moment.';
   }
@@ -227,6 +252,8 @@ export function sanitizeAuthErrorMessage(err: unknown): string {
     return 'Security verification did not match this action. Please complete the check again.';
   }
   if (
+    rawCode === 'captcha_replay' ||
+    rawCode === 'captcha_expired' ||
     lower.includes('captcha_replay') ||
     lower.includes('already been used') ||
     lower.includes('timeout-or-duplicate') ||
@@ -234,8 +261,32 @@ export function sanitizeAuthErrorMessage(err: unknown): string {
   ) {
     return 'Your security verification expired or was already used. Please complete the check again.';
   }
-  if (lower.includes('captcha') || lower.includes('turnstile')) {
+  if (rawCode.startsWith('captcha_') || lower.includes('captcha') || lower.includes('turnstile')) {
     return 'Security verification failed. Please complete the check again.';
+  }
+  if (rawCode === 'invalid_gateway_response') {
+    return 'Received an invalid response from the authentication service. Please try again.';
+  }
+  if (
+    rawCode === 'invalid_session_response' ||
+    rawCode === 'bad_jwt' ||
+    rawCode === 'session_not_found' ||
+    name === 'AuthSessionMissingError' ||
+    name === 'AuthInvalidJwtError' ||
+    lower.includes('invalid jwt') ||
+    lower.includes('auth session missing')
+  ) {
+    return 'Unable to establish an authenticated session. Please try again.';
+  }
+  if (
+    rawCode === 'upstream_unavailable' ||
+    rawCode === 'service_unavailable' ||
+    name === 'AuthRetryableFetchError' ||
+    status >= 500 ||
+    lower.includes('authentication service is temporarily unavailable') ||
+    lower.includes('temporarily unavailable')
+  ) {
+    return 'Authentication service is temporarily unavailable. Please try again in a moment.';
   }
 
   if (!msg || INTERNAL_ERROR_LEAK_PATTERN.test(msg) || msg.length > 220) {

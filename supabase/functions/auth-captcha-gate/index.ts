@@ -369,13 +369,67 @@ function classifyGoTrueFailure(
     }
   }
 
+  if (status >= 500) {
+    return {
+      httpStatus: 503,
+      code: 'upstream_unavailable',
+      error: 'Authentication service is temporarily unavailable. Please try again.',
+      isCaptchaFailure: false,
+      auditReason: 'upstream_unavailable'
+    };
+  }
+
+  if (!isEmailAction && (errorCode === 'email_not_confirmed' || lowerMsg.includes('email not confirmed'))) {
+    return {
+      httpStatus: 403,
+      code: 'email_not_confirmed',
+      error: 'Please verify your email address before logging in. Check your inbox for the confirmation link.',
+      isCaptchaFailure: false,
+      auditReason: 'email_not_confirmed'
+    };
+  }
+
+  if (
+    !isEmailAction &&
+    (errorCode === 'invalid_credentials' ||
+      errorCode === 'invalid_grant' ||
+      lowerMsg.includes('invalid login credentials') ||
+      lowerMsg.includes('invalid_grant'))
+  ) {
+    return {
+      httpStatus: 401,
+      code: 'invalid_credentials',
+      error: 'Incorrect email or password. Please verify and try again.',
+      isCaptchaFailure: false,
+      auditReason: 'invalid_credentials'
+    };
+  }
+
   return {
-    httpStatus: 400,
+    httpStatus: status === 401 ? 401 : 400,
     code: defaultCode,
     error: sanitizeUpstreamMessage(rawMsg),
     isCaptchaFailure: false,
     auditReason: defaultCode
   };
+}
+
+async function parseUpstreamJsonObject(
+  res: Response
+): Promise<{ okJson: boolean; data: Record<string, unknown> }> {
+  const raw = await res.text().catch(() => '');
+  if (!raw.trim()) {
+    return { okJson: false, data: {} };
+  }
+  try {
+    const parsed = stripForbiddenKeys(JSON.parse(raw));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { okJson: true, data: parsed as Record<string, unknown> };
+    }
+    return { okJson: false, data: {} };
+  } catch {
+    return { okJson: false, data: {} };
+  }
 }
 
 const MAX_LOCAL_CACHE_ENTRIES = 5000;
@@ -508,7 +562,16 @@ export async function handleAuthCaptchaEdgeRequest(
   const serviceRoleKey = getEnv('SUPABASE_SERVICE_ROLE_KEY', deps);
   const turnstileSecret = getEnv('TURNSTILE_SECRET_KEY', deps);
 
-  if (!supabaseUrl || !supabaseAnonKey || !turnstileSecret) {
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return jsonResponse(
+      503,
+      { error: 'Authentication service is not configured on the server.', code: 'service_unavailable' },
+      origin,
+      deps
+    );
+  }
+
+  if (typedAction === 'reset_password' && !turnstileSecret) {
     return jsonResponse(
       503,
       { error: 'Security verification is not configured on the server.', code: 'captcha_unavailable' },
@@ -824,31 +887,53 @@ export async function handleAuthCaptchaEdgeRequest(
         }),
         signal: AbortSignal.timeout(10000)
       });
-      const data = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!upstream.ok || !data?.access_token || !data?.user) {
-        const msg = String(data?.error_description || data?.msg || data?.message || 'Invalid login credentials');
+      const { okJson, data } = await parseUpstreamJsonObject(upstream);
+      if (!upstream.ok) {
+        const msg = String(data?.error_description || data?.msg || data?.message || '');
         const failure = classifyGoTrueFailure(upstream.status, data, msg, false, 'invalid_credentials');
         if (failure.isCaptchaFailure) {
           void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
           return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
         }
+        const extraHeaders: Record<string, string> | undefined =
+          failure.code === 'rate_limited'
+            ? { 'Retry-After': String(Math.max(1, Number(upstream.headers.get('retry-after')) || 60)) }
+            : undefined;
         return jsonResponse(
-          failure.code === 'rate_limited' ? 429 : 401,
+          failure.httpStatus,
           { error: failure.error, code: failure.code },
+          origin,
+          deps,
+          extraHeaders
+        );
+      }
+
+      const accessToken = typeof data.access_token === 'string' ? data.access_token.trim() : '';
+      const refreshToken = typeof data.refresh_token === 'string' ? data.refresh_token.trim() : '';
+      const sessionUser =
+        data.user && typeof data.user === 'object' && !Array.isArray(data.user)
+          ? (data.user as Record<string, unknown>)
+          : null;
+
+      if (!okJson || !accessToken || !refreshToken || !sessionUser) {
+        return jsonResponse(
+          502,
+          { error: 'Unable to establish an authenticated session. Please try again.', code: 'invalid_session_response' },
           origin,
           deps
         );
       }
+
       return jsonResponse(200, {
         ok: true,
         session: {
-          access_token: data.access_token,
-          refresh_token: data.refresh_token,
+          access_token: accessToken,
+          refresh_token: refreshToken,
           expires_in: data.expires_in,
           expires_at: data.expires_at,
           token_type: data.token_type
         },
-        user: data.user
+        user: sessionUser
       }, origin, deps);
     }
 
@@ -1016,10 +1101,20 @@ export async function handleAuthCaptchaEdgeRequest(
     const postBlocked = await enforceRules(postVerificationIdentifierRules);
     if (postBlocked) return postBlocked;
     return jsonResponse(200, { ok: true }, origin, deps);
-  } catch {
+  } catch (err) {
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === 'TimeoutError' ||
+        err.message.toLowerCase().includes('timed out') ||
+        err.message.toLowerCase().includes('timeout'));
     return jsonResponse(
-      503,
-      { error: 'Authentication service is temporarily unavailable. Please try again.', code: 'upstream_unavailable' },
+      isTimeout ? 504 : 503,
+      {
+        error: isTimeout
+          ? 'Authentication request timed out. Please try again.'
+          : 'Authentication service is temporarily unavailable. Please try again.',
+        code: isTimeout ? 'gateway_timeout' : 'upstream_unavailable'
+      },
       origin,
       deps
     );

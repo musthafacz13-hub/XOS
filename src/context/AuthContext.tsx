@@ -17,9 +17,28 @@ import {
 import { createThrottledRefreshTrigger } from '../utils/refreshScheduler';
 import { isTurnstileEnabled } from '../components/auth/TurnstileWidget';
 
-const MAX_CLIENT_GATEWAY_TIMEOUT_MS = 12000;
+const MAX_CLIENT_GATEWAY_TIMEOUT_MS = 15000;
 const SUPABASE_PKCE_VERIFIER_STORAGE_KEY = 'xos_auth_session-code-verifier';
 const usedClientCaptchaTokens = new Set<string>();
+
+export function resetClientCaptchaTokensForTests(): void {
+  usedClientCaptchaTokens.clear();
+}
+
+function createGatewayTimeoutSignal(timeoutMs: number): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => {
+    const timeoutErr =
+      typeof DOMException !== 'undefined'
+        ? new DOMException(`Authentication request timed out after ${timeoutMs}ms`, 'TimeoutError')
+        : Object.assign(new Error(`Authentication request timed out after ${timeoutMs}ms`), { name: 'TimeoutError' });
+    controller.abort(timeoutErr);
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => clearTimeout(timerId)
+  };
+}
 
 interface PreparedPkceFlow {
   codeChallenge: string;
@@ -94,60 +113,250 @@ function shouldUseAuthGateway(): boolean {
   return isSupabaseConfigured && isTurnstileEnabled();
 }
 
-async function postAuthGateway(
+export interface AuthGatewayCallDeps {
+  fetchImpl?: typeof fetch;
+  gatewayUrl?: string;
+  anonKey?: string;
+  timeoutMs?: number;
+}
+
+export interface AuthGatewayResult {
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+  error?: string;
+  code?: string;
+}
+
+export async function postAuthGateway(
   payload: Record<string, unknown>,
-  accessToken?: string
-): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; error?: string }> {
+  accessToken?: string,
+  deps?: AuthGatewayCallDeps
+): Promise<AuthGatewayResult> {
   const token = typeof payload.captchaToken === 'string' ? payload.captchaToken.trim() : '';
+  if (!token) {
+    return {
+      ok: false,
+      status: 400,
+      data: { code: 'captcha_required' },
+      code: 'captcha_required',
+      error: 'Please complete the security verification check before continuing.'
+    };
+  }
   if (!claimClientCaptchaToken(token)) {
     return {
       ok: false,
       status: 403,
       data: { code: 'captcha_replay' },
+      code: 'captcha_replay',
       error: 'Your security verification expired or was already used. Please complete the check again.'
     };
   }
 
+  const resolvedAnonKey = deps?.anonKey ?? supabaseAnonKey;
+  const resolvedFetch = deps?.fetchImpl ?? fetch;
+  const resolvedUrl = deps?.gatewayUrl ?? getAuthEdgeGateUrl();
+  const timeoutMs = deps?.timeoutMs ?? MAX_CLIENT_GATEWAY_TIMEOUT_MS;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    apikey: supabaseAnonKey,
-    Authorization: `Bearer ${accessToken || supabaseAnonKey}`
+    apikey: resolvedAnonKey,
+    Authorization: `Bearer ${accessToken || resolvedAnonKey}`
   };
 
   let res: Response;
+  const timeoutControl = createGatewayTimeoutSignal(timeoutMs);
   try {
-    res = await fetch(getAuthEdgeGateUrl(), {
+    res = await resolvedFetch(resolvedUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(MAX_CLIENT_GATEWAY_TIMEOUT_MS)
+      signal: timeoutControl.signal
     });
   } catch (err) {
+    const isTimeout =
+      (err instanceof Error && err.name === 'TimeoutError') ||
+      timeoutControl.signal.aborted;
     return {
       ok: false,
-      status: 503,
-      data: { code: 'captcha_unavailable' },
-      error: sanitizeAuthErrorMessage(err) || 'Security verification is temporarily unavailable. Please try again in a moment.'
+      status: isTimeout ? 504 : 503,
+      data: { code: isTimeout ? 'gateway_timeout' : 'upstream_unavailable' },
+      code: isTimeout ? 'gateway_timeout' : 'upstream_unavailable',
+      error: sanitizeAuthErrorMessage(
+        isTimeout ? { name: 'TimeoutError', code: 'gateway_timeout', message: 'Authentication request timed out' } : err
+      ) || 'Authentication service is temporarily unavailable. Please try again in a moment.'
     };
+  } finally {
+    timeoutControl.cleanup();
   }
 
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  let parsedData: Record<string, unknown> = {};
+  let validJsonObject = false;
+  try {
+    const rawText = await res.text();
+    if (rawText.trim()) {
+      const parsed = JSON.parse(rawText) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsedData = parsed as Record<string, unknown>;
+        validJsonObject = true;
+      }
+    }
+  } catch {
+    validJsonObject = false;
+  }
+
   if (!res.ok) {
-    const serverCode = typeof data.code === 'string' ? data.code.trim() : '';
-    const serverMsg = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+    const serverCode =
+      typeof parsedData.code === 'string' && parsedData.code.trim()
+        ? parsedData.code.trim()
+        : typeof parsedData.error_code === 'string' && parsedData.error_code.trim()
+          ? parsedData.error_code.trim()
+          : '';
+    const serverMsg = [parsedData.error, parsedData.msg, parsedData.message, parsedData.error_description]
+      .find((candidate): candidate is string => typeof candidate === 'string' && candidate.trim().length > 0)
+      ?.trim() || '';
+
     const fallbackError =
-      res.status === 404 || res.status >= 500
-        ? 'Security verification is temporarily unavailable. Please try again in a moment.'
-        : 'Security verification failed. Please complete the check again.';
+      res.status === 429
+        ? 'Too many attempts. Please wait a moment before trying again.'
+        : res.status === 404 || res.status >= 500
+          ? 'Authentication service is temporarily unavailable. Please try again in a moment.'
+          : res.status === 401
+            ? 'Incorrect email or password. Please verify and try again.'
+            : 'Authentication request could not be completed. Please try again.';
+
     return {
       ok: false,
       status: res.status,
-      data,
-      error: serverMsg || (serverCode ? `${serverCode}: ${fallbackError}` : fallbackError)
+      data: parsedData,
+      ...(serverCode ? { code: serverCode } : {}),
+      error: sanitizeAuthErrorMessage({
+        message: serverMsg || fallbackError,
+        status: res.status,
+        ...(serverCode ? { code: serverCode } : {})
+      })
     };
   }
 
-  return { ok: true, status: res.status, data };
+  if (!validJsonObject || parsedData.ok === false) {
+    return {
+      ok: false,
+      status: 502,
+      data: { code: 'invalid_gateway_response' },
+      code: 'invalid_gateway_response',
+      error: 'Received an invalid response from the authentication service. Please try again.'
+    };
+  }
+
+  return { ok: true, status: res.status, data: parsedData };
+}
+
+export interface PasswordLoginFlowDeps {
+  useGateway: boolean;
+  turnstileRequired: boolean;
+  callGateway?: (payload: Record<string, unknown>) => Promise<AuthGatewayResult>;
+  setSession: (tokens: { access_token: string; refresh_token: string }) => Promise<{
+    data: { session: Session | null; user: User | null } | null;
+    error: unknown;
+  }>;
+  signInWithPassword: (credentials: {
+    email: string;
+    password: string;
+    options?: { captchaToken?: string };
+  }) => Promise<{
+    data: { session: Session | null; user: User | null } | null;
+    error: unknown;
+  }>;
+  onSessionEstablished: (session: Session, user: User) => Promise<void> | void;
+}
+
+export async function executePasswordLoginFlow(
+  email: string,
+  password: string,
+  captchaToken: string | undefined,
+  deps: PasswordLoginFlowDeps
+): Promise<{ error: string | null }> {
+  const cleanEmail = normalizeAuthEmail(email);
+  const cleanToken = typeof captchaToken === 'string' ? captchaToken.trim() : '';
+
+  try {
+    if (deps.useGateway) {
+      if (deps.turnstileRequired && !cleanToken) {
+        return { error: 'Please complete the security verification check before continuing.' };
+      }
+
+      const gw = await (deps.callGateway ?? ((payload) => postAuthGateway(payload)))({
+        action: 'login',
+        email: cleanEmail,
+        password,
+        captchaToken: cleanToken
+      });
+
+      if (!gw.ok) {
+        return {
+          error: sanitizeAuthErrorMessage({
+            message: gw.error || 'Authentication request could not be completed. Please try again.',
+            status: gw.status,
+            code: gw.code ?? (typeof gw.data?.code === 'string' ? gw.data.code : undefined)
+          })
+        };
+      }
+
+      const gwSession =
+        gw.data.session && typeof gw.data.session === 'object' && !Array.isArray(gw.data.session)
+          ? (gw.data.session as { access_token?: unknown; refresh_token?: unknown })
+          : null;
+      const accessToken = typeof gwSession?.access_token === 'string' ? gwSession.access_token.trim() : '';
+      const refreshToken = typeof gwSession?.refresh_token === 'string' ? gwSession.refresh_token.trim() : '';
+
+      if (!accessToken || !refreshToken) {
+        return { error: 'Unable to establish an authenticated session. Please try again.' };
+      }
+
+      const { data: setSessionData, error: sessionError } = await deps.setSession({
+        access_token: accessToken,
+        refresh_token: refreshToken
+      });
+
+      if (sessionError || !setSessionData?.session || !setSessionData?.user) {
+        return {
+          error:
+            sanitizeAuthErrorMessage(sessionError) ||
+            'Unable to establish an authenticated session. Please try again.'
+        };
+      }
+
+      try {
+        await deps.onSessionEstablished(setSessionData.session, setSessionData.user);
+      } catch {
+        // Post-session hydration errors are tracked inside repository state and must not negate an established session
+      }
+      return { error: null };
+    }
+
+    const { data, error } = await deps.signInWithPassword({
+      email: cleanEmail,
+      password,
+      ...(cleanToken ? { options: { captchaToken: cleanToken } } : {})
+    });
+
+    if (error) {
+      return { error: sanitizeAuthErrorMessage(error) };
+    }
+
+    if (!data?.session || !data?.user) {
+      return { error: 'Unable to establish an authenticated session. Please try again.' };
+    }
+
+    try {
+      await deps.onSessionEstablished(data.session, data.user);
+    } catch {
+      // Non-fatal post-login hydration error
+    }
+
+    return { error: null };
+  } catch (err) {
+    return { error: sanitizeAuthErrorMessage(err) || 'Network request failed.' };
+  }
 }
 
 export interface AuthContextType {
@@ -412,63 +621,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       credentialDigest = ((credentialDigest << 5) + credentialDigest) ^ rawCredential.charCodeAt(i);
     }
     // Coalesce duplicate in-flight login requests with the same credentials while isolating different passwords
-    return apiOptimization.coalesce(`auth:login:${cleanEmail}:${credentialDigest >>> 0}`, async () => {
-      try {
-        if (shouldUseAuthGateway()) {
-          if (isTurnstileEnabled() && !captchaToken?.trim()) {
-            return { error: 'Please complete the security verification check before continuing.' };
-          }
-          const gw = await postAuthGateway({
-            action: 'login',
-            email: cleanEmail,
-            password,
-            captchaToken: captchaToken?.trim()
-          });
-          if (!gw.ok) {
-            return { error: sanitizeAuthErrorMessage(gw.error) };
-          }
-          const gwSession = gw.data.session as { access_token?: string; refresh_token?: string } | undefined;
-          if (!gwSession?.access_token || !gwSession?.refresh_token) {
-            return { error: 'Unable to establish an authenticated session. Please try again.' };
-          }
-          const { data: setSessionData, error: sessionError } = await supabase.auth.setSession({
-            access_token: gwSession.access_token,
-            refresh_token: gwSession.refresh_token
-          });
-          if (sessionError || !setSessionData?.session || !setSessionData?.user) {
-            return { error: sanitizeAuthErrorMessage(sessionError) || 'Unable to establish an authenticated session. Please try again.' };
-          }
-          setSession(setSessionData.session);
-          setUser(setSessionData.user);
+    return apiOptimization.coalesce(`auth:login:${cleanEmail}:${credentialDigest >>> 0}`, () =>
+      executePasswordLoginFlow(cleanEmail, password, captchaToken, {
+        useGateway: shouldUseAuthGateway(),
+        turnstileRequired: isTurnstileEnabled(),
+        setSession: (tokens) => supabase.auth.setSession(tokens),
+        signInWithPassword: (creds) => supabase.auth.signInWithPassword(creds),
+        onSessionEstablished: async (establishedSession, establishedUser) => {
+          setSession(establishedSession);
+          setUser(establishedUser);
           apiOptimization.invalidateCache();
-          await ensureUserHydrated(setSessionData.user);
-          return { error: null };
+          await ensureUserHydrated(establishedUser);
         }
-
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: cleanEmail,
-          password,
-          ...(captchaToken ? { options: { captchaToken } } : {})
-        });
-
-        if (error) {
-          return { error: sanitizeAuthErrorMessage(error) };
-        }
-
-        if (!data.session || !data.user) {
-          return { error: 'Unable to establish an authenticated session. Please try again.' };
-        }
-
-        setSession(data.session);
-        setUser(data.user);
-        apiOptimization.invalidateCache();
-        await ensureUserHydrated(data.user);
-
-        return { error: null };
-      } catch (err) {
-        return { error: sanitizeAuthErrorMessage(err) || 'Network request failed.' };
-      }
-    });
+      })
+    );
   }, [ensureUserHydrated]);
 
   const loginWithGoogle = useCallback(async () => {

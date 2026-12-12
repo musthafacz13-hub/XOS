@@ -716,13 +716,26 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
   });
 
   await t.test('11. CAPTCHA provider unavailable / 500 / missing secret fails CLOSED (503)', async () => {
-    const missingSecret = await invokeEdge(
-      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-1' } },
+    const missingSecretReset = await invokeEdge(
+      {
+        headers: { authorization: 'Bearer recovery-jwt-token' },
+        body: { action: 'reset_password', captchaToken: 'tok-reset-missing-secret' }
+      },
       buildEdgeDeps({ turnstileSecret: '' })
     );
-    assert.strictEqual(missingSecret.status, 503);
-    assert.strictEqual(missingSecret.body.code, 'captcha_unavailable');
+    assert.strictEqual(missingSecretReset.status, 503);
+    assert.strictEqual(missingSecretReset.body.code, 'captcha_unavailable');
     assert.strictEqual(upstreamAuthCalls, 0);
+
+    // GoTrue-proxied actions (login/signup/magic_link) verify CAPTCHA inside GoTrue via gotrue_meta_security
+    // and must NOT fail 503 solely because TURNSTILE_SECRET_KEY is absent from Edge Secrets
+    const loginWithoutEdgeTurnstileSecret = await invokeEdge(
+      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-login-no-edge-secret' } },
+      buildEdgeDeps({ turnstileSecret: '' })
+    );
+    assert.strictEqual(loginWithoutEdgeTurnstileSecret.status, 200);
+    assert.strictEqual(upstreamAuthCalls, 1);
+
 
     const outageRes = await invokeEdge(
       {

@@ -11,7 +11,7 @@ import { GoogleAuthButton } from './GoogleAuthButton';
 import { TurnstileWidget, isTurnstileEnabled } from './TurnstileWidget';
 import { useAuth } from '../../context/AuthContext';
 import { tapScale } from '../../utils/motion';
-import { validateLoginInputs, normalizeAuthEmail } from '../../utils/authValidation';
+import { validateLoginInputs, normalizeAuthEmail, sanitizeAuthErrorMessage } from '../../utils/authValidation';
 import { INPUT_CLASS, LABEL_CLASS, ACCENT_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '../ui/FormControls';
 
 interface LoginViewProps {
@@ -119,6 +119,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
       } else {
         setSuccessMessage('Signed in successfully. Opening your workspace...');
         onSuccess();
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setErrorMessage(sanitizeAuthErrorMessage(err) || 'Unable to sign in right now. Please try again.');
       }
     } finally {
       isSubmittingRef.current = false;

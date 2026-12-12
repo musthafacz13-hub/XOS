@@ -44,6 +44,17 @@
       "status": "draft",
       "preparedAt": "2026-12-12T10:35:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-12-password-login-reliability-fix",
+      "versionNumber": null,
+      "title": "Password Sign-In Reliability & Error Handling Fix",
+      "description": "Fixed password sign-in handling so Turnstile verification, session establishment, server outage reporting, and login retries work reliably across all network and server conditions.",
+      "updateType": "Bug Fixed",
+      "changelogDetails": "- Removed an unnecessary Edge Function secret dependency from password sign-in, sign-up, Magic Link, and password-recovery email flows that verify Turnstile directly through Supabase Auth.\n- Fixed authentication error classification so service outages, rate limits, unconfirmed emails, timeouts, and incomplete session responses report accurate messages instead of appearing as wrong-password or verification failures.\n- Hardened session token validation, malformed gateway response checks, timeout cleanup, and loading-state recovery on the login screen.",
+      "status": "draft",
+      "preparedAt": "2026-12-12T11:50:00.000Z",
+      "publishedAt": null
     }
   ]
 }
