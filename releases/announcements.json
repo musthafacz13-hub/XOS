@@ -33,6 +33,17 @@
       "status": "draft",
       "preparedAt": "2026-12-11T10:55:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-12-auth-single-captcha-fix",
+      "versionNumber": null,
+      "title": "Magic Link & Sign-In Security Verification Reliability Fix",
+      "description": "Resolved duplicate security verification checks across Magic Link, sign-in, sign-up, and password recovery so verification tokens are validated once cleanly and delivery errors report accurately.",
+      "updateType": "Bug Fixed",
+      "changelogDetails": "- Forwarded Cloudflare Turnstile tokens directly to Supabase authentication without consuming single-use tokens twice.\n- Preserved server-side replay protection, rate limiting, hostname checks, PKCE protection, and dedicated verification on recovery password updates.\n- Improved error classification so security check failures and email delivery issues report distinct messages.",
+      "status": "draft",
+      "preparedAt": "2026-12-12T10:35:00.000Z",
+      "publishedAt": null
     }
   ]
 }

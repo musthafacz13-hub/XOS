@@ -254,6 +254,130 @@ function sanitizeUpstreamMessage(rawMsg: string): string {
   return 'Authentication request could not be completed. Please try again.';
 }
 
+interface UpstreamFailureClassification {
+  httpStatus: number;
+  code: string;
+  error: string;
+  isCaptchaFailure: boolean;
+  auditReason: string;
+}
+
+function classifyGoTrueFailure(
+  status: number,
+  data: Record<string, unknown>,
+  rawMsg: string,
+  isEmailAction: boolean,
+  defaultCode: string
+): UpstreamFailureClassification {
+  const errorCode = String(data?.error_code || data?.error || '').trim().toLowerCase();
+  const lowerMsg = rawMsg.toLowerCase();
+
+  if (
+    errorCode === 'captcha_failed' ||
+    lowerMsg.includes('captcha protection') ||
+    lowerMsg.includes('captcha_token') ||
+    lowerMsg.includes('captcha verification') ||
+    lowerMsg.includes('captcha_failed')
+  ) {
+    if (lowerMsg.includes('invalid-input-secret') || lowerMsg.includes('missing-input-secret')) {
+      return {
+        httpStatus: 503,
+        code: 'captcha_unavailable',
+        error: 'Security verification is misconfigured on the server.',
+        isCaptchaFailure: true,
+        auditReason: 'captcha_secret_invalid'
+      };
+    }
+    if (lowerMsg.includes('timeout-or-duplicate') || lowerMsg.includes('expired')) {
+      return {
+        httpStatus: 403,
+        code: 'captcha_expired',
+        error: 'Your security verification expired or was already used. Please complete it again.',
+        isCaptchaFailure: true,
+        auditReason: 'captcha_expired'
+      };
+    }
+    if (status >= 500 || lowerMsg.includes('unavailable')) {
+      return {
+        httpStatus: 503,
+        code: 'captcha_unavailable',
+        error: 'Security verification provider is temporarily unavailable. Please try again.',
+        isCaptchaFailure: true,
+        auditReason: 'captcha_unavailable'
+      };
+    }
+    return {
+      httpStatus: 403,
+      code: 'captcha_failed',
+      error: 'Security verification failed. Please complete the check again.',
+      isCaptchaFailure: true,
+      auditReason: 'captcha_failed'
+    };
+  }
+
+  if (
+    status === 429 ||
+    errorCode === 'over_email_send_rate_limit' ||
+    errorCode === 'over_request_rate_limit' ||
+    lowerMsg.includes('over_email_send_rate_limit') ||
+    lowerMsg.includes('rate limit')
+  ) {
+    return {
+      httpStatus: 429,
+      code: 'rate_limited',
+      error: sanitizeUpstreamMessage(rawMsg || 'over_request_rate_limit'),
+      isCaptchaFailure: false,
+      auditReason: 'rate_limited'
+    };
+  }
+
+  if (isEmailAction) {
+    if (
+      errorCode === 'email_address_not_authorized' ||
+      lowerMsg.includes('not authorized')
+    ) {
+      return {
+        httpStatus: 400,
+        code: 'email_not_authorized',
+        error: 'Email delivery for this address could not be completed under current sender restrictions.',
+        isCaptchaFailure: false,
+        auditReason: 'email_not_authorized'
+      };
+    }
+    if (errorCode === 'email_provider_disabled') {
+      return {
+        httpStatus: 400,
+        code: 'email_delivery_failed',
+        error: 'Email sign-in delivery could not be completed because email delivery is disabled on the server.',
+        isCaptchaFailure: false,
+        auditReason: 'email_provider_disabled'
+      };
+    }
+    if (
+      status >= 500 ||
+      lowerMsg.includes('error sending') ||
+      lowerMsg.includes('smtp') ||
+      lowerMsg.includes('mailer')
+    ) {
+      return {
+        httpStatus: 502,
+        code: 'email_delivery_failed',
+        error: 'Email delivery failed and could not be completed right now. Please try again shortly or sign in with Password / Google.',
+        isCaptchaFailure: false,
+        auditReason: 'email_delivery_failed'
+      };
+    }
+  }
+
+  return {
+    httpStatus: 400,
+    code: defaultCode,
+    error: sanitizeUpstreamMessage(rawMsg),
+    isCaptchaFailure: false,
+    auditReason: defaultCode
+  };
+}
+
 const MAX_LOCAL_CACHE_ENTRIES = 5000;
 
 function pruneAndCapLocalCaches(nowMs: number): void {
@@ -609,88 +733,111 @@ export async function handleAuthCaptchaEdgeRequest(
     }
   }
 
-  const formBody = new URLSearchParams({
-    secret: turnstileSecret,
-    response: rawToken,
-    idempotency_key: crypto.randomUUID()
-  });
-  if (clientIp && clientIp !== 'unknown') {
-    formBody.set('remoteip', clientIp);
-  }
-
-  const verifyRes = await fetchImpl(TURNSTILE_VERIFY_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: formBody.toString(),
-    signal: AbortSignal.timeout(5000)
-  }).catch(() => null);
-
-  if (!verifyRes || !verifyRes.ok) {
-    return jsonResponse(503, { error: 'Security verification provider is temporarily unavailable. Please try again.', code: 'captcha_unavailable' }, origin, deps);
-  }
-
-  const verifyJson = (await verifyRes.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!verifyJson || verifyJson.success !== true) {
-    const errorCodes = Array.isArray(verifyJson?.['error-codes'])
-      ? verifyJson['error-codes'].map(c => String(c).toLowerCase())
-      : [];
-    if (errorCodes.includes('invalid-input-secret') || errorCodes.includes('missing-input-secret')) {
-      void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_secret_invalid', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
-      return jsonResponse(503, { error: 'Security verification is misconfigured on the server.', code: 'captcha_unavailable' }, origin, deps);
-    }
-    if (errorCodes.includes('timeout-or-duplicate')) {
-      void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_expired', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
-      return jsonResponse(403, { error: 'Your security verification expired or was already used. Please complete it again.', code: 'captcha_expired' }, origin, deps);
-    }
-    void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_failed', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
-    return jsonResponse(403, { error: 'Security verification failed. Please complete the check again.', code: 'captcha_failed' }, origin, deps);
-  }
-
-  const returnedAction = typeof verifyJson.action === 'string' ? verifyJson.action.trim() : '';
-  if (returnedAction && returnedAction !== typedAction) {
-    void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_action_mismatch', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
-    return jsonResponse(403, { error: 'Security verification does not match this action. Please complete it again.', code: 'captcha_action_mismatch' }, origin, deps);
-  }
-
-  const returnedHostname = typeof verifyJson.hostname === 'string' ? verifyJson.hostname.trim().toLowerCase() : '';
-  if (returnedHostname && !resolveAllowedEdgeHostnames(origin, deps).includes(returnedHostname)) {
+  if (origin && !isAllowedCorsOrigin(origin, deps)) {
     void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_hostname_mismatch', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
     return jsonResponse(403, { error: 'Security verification hostname could not be validated.', code: 'captcha_hostname_mismatch' }, origin, deps);
   }
 
-  const challengeTs = typeof verifyJson.challenge_ts === 'string' ? verifyJson.challenge_ts.trim() : '';
-  if (challengeTs) {
-    const parsedTs = Date.parse(challengeTs);
-    const maxAgeMs = deps.maxTokenAgeMs ?? DEFAULT_MAX_TOKEN_AGE_MS;
-    if (!Number.isFinite(parsedTs) || nowMs - parsedTs > maxAgeMs || parsedTs - nowMs > 60_000) {
-      void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_expired', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
-      return jsonResponse(403, { error: 'Your security verification has expired. Please complete the check again.', code: 'captcha_expired' }, origin, deps);
-    }
-  }
-
-  // Enforce global per-email/account cooldown & quota ONLY after Turnstile verification succeeds
-  // so unauthenticated bots with invalid/missing tokens cannot lock out legitimate users.
-  const postBlocked = await enforceRules(postVerificationIdentifierRules);
-  if (postBlocked) return postBlocked;
-
   if (typedAction === 'reset_password') {
+    const formBody = new URLSearchParams({
+      secret: turnstileSecret,
+      response: rawToken,
+      idempotency_key: crypto.randomUUID()
+    });
+    if (clientIp && clientIp !== 'unknown') {
+      formBody.set('remoteip', clientIp);
+    }
+
+    const verifyRes = await fetchImpl(TURNSTILE_VERIFY_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: formBody.toString(),
+      signal: AbortSignal.timeout(5000)
+    }).catch(() => null);
+
+    if (!verifyRes || !verifyRes.ok) {
+      return jsonResponse(503, { error: 'Security verification provider is temporarily unavailable. Please try again.', code: 'captcha_unavailable' }, origin, deps);
+    }
+
+    const verifyJson = (await verifyRes.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!verifyJson || verifyJson.success !== true) {
+      const errorCodes = Array.isArray(verifyJson?.['error-codes'])
+        ? verifyJson['error-codes'].map(c => String(c).toLowerCase())
+        : [];
+      if (errorCodes.includes('invalid-input-secret') || errorCodes.includes('missing-input-secret')) {
+        void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_secret_invalid', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+        return jsonResponse(503, { error: 'Security verification is misconfigured on the server.', code: 'captcha_unavailable' }, origin, deps);
+      }
+      if (errorCodes.includes('timeout-or-duplicate')) {
+        void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_expired', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+        return jsonResponse(403, { error: 'Your security verification expired or was already used. Please complete it again.', code: 'captcha_expired' }, origin, deps);
+      }
+      void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_failed', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+      return jsonResponse(403, { error: 'Security verification failed. Please complete the check again.', code: 'captcha_failed' }, origin, deps);
+    }
+
+    const returnedAction = typeof verifyJson.action === 'string' ? verifyJson.action.trim() : '';
+    if (returnedAction && returnedAction !== typedAction) {
+      void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_action_mismatch', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+      return jsonResponse(403, { error: 'Security verification does not match this action. Please complete it again.', code: 'captcha_action_mismatch' }, origin, deps);
+    }
+
+    const returnedHostname = typeof verifyJson.hostname === 'string' ? verifyJson.hostname.trim().toLowerCase() : '';
+    if (returnedHostname && !resolveAllowedEdgeHostnames(origin, deps).includes(returnedHostname)) {
+      void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_hostname_mismatch', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+      return jsonResponse(403, { error: 'Security verification hostname could not be validated.', code: 'captcha_hostname_mismatch' }, origin, deps);
+    }
+
+    const challengeTs = typeof verifyJson.challenge_ts === 'string' ? verifyJson.challenge_ts.trim() : '';
+    if (challengeTs) {
+      const parsedTs = Date.parse(challengeTs);
+      const maxAgeMs = deps.maxTokenAgeMs ?? DEFAULT_MAX_TOKEN_AGE_MS;
+      if (!Number.isFinite(parsedTs) || nowMs - parsedTs > maxAgeMs || parsedTs - nowMs > 60_000) {
+        void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: 'captcha_expired', ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+        return jsonResponse(403, { error: 'Your security verification has expired. Please complete the check again.', code: 'captcha_expired' }, origin, deps);
+      }
+    }
+
+    const postBlocked = await enforceRules(postVerificationIdentifierRules);
+    if (postBlocked) return postBlocked;
+
     return jsonResponse(200, { ok: true, verified: true }, origin, deps);
   }
 
   const redirectTo = validateSafeRedirectTo(body.redirectTo, origin, deps);
+  const goTrueHeaders = {
+    apikey: supabaseAnonKey,
+    Authorization: `Bearer ${supabaseAnonKey}`,
+    'Content-Type': 'application/json'
+  };
+  const goTrueSecurityPayload = { gotrue_meta_security: { captcha_token: rawToken } };
 
   try {
     if (typedAction === 'login') {
       const upstream = await fetchImpl(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
         method: 'POST',
-        headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: rawEmail, password: String(body.password) }),
+        headers: goTrueHeaders,
+        body: JSON.stringify({
+          email: rawEmail,
+          password: String(body.password),
+          ...goTrueSecurityPayload
+        }),
         signal: AbortSignal.timeout(10000)
       });
       const data = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
       if (!upstream.ok || !data?.access_token || !data?.user) {
         const msg = String(data?.error_description || data?.msg || data?.message || 'Invalid login credentials');
-        return jsonResponse(upstream.status === 429 ? 429 : 401, { error: sanitizeUpstreamMessage(msg), code: upstream.status === 429 ? 'rate_limited' : 'invalid_credentials' }, origin, deps);
+        const failure = classifyGoTrueFailure(upstream.status, data, msg, false, 'invalid_credentials');
+        if (failure.isCaptchaFailure) {
+          void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+          return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
+        }
+        return jsonResponse(
+          failure.code === 'rate_limited' ? 429 : 401,
+          { error: failure.error, code: failure.code },
+          origin,
+          deps
+        );
       }
       return jsonResponse(200, {
         ok: true,
@@ -709,11 +856,12 @@ export async function handleAuthCaptchaEdgeRequest(
       const fullName = String(body.fullName).trim();
       const upstream = await fetchImpl(`${supabaseUrl}/auth/v1/signup?redirect_to=${encodeURIComponent(redirectTo)}`, {
         method: 'POST',
-        headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' },
+        headers: goTrueHeaders,
         body: JSON.stringify({
           email: rawEmail,
           password: String(body.password),
           data: { display_name: fullName, full_name: fullName },
+          ...goTrueSecurityPayload,
           ...(pkcePayload ?? {})
         }),
         signal: AbortSignal.timeout(10000)
@@ -721,12 +869,24 @@ export async function handleAuthCaptchaEdgeRequest(
       const data = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
       if (!upstream.ok) {
         const msg = String(data?.msg || data?.message || data?.error_description || '');
+        const failure = classifyGoTrueFailure(upstream.status, data, msg, true, 'signup_failed');
+        if (failure.isCaptchaFailure) {
+          void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+          return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
+        }
+        const postBlocked = await enforceRules(postVerificationIdentifierRules);
+        if (postBlocked) return postBlocked;
         const lower = msg.toLowerCase();
         if (lower.includes('already registered') || lower.includes('already been registered')) {
           return jsonResponse(200, { ok: true, needsEmailVerification: true }, origin, deps);
         }
-        return jsonResponse(upstream.status === 429 ? 429 : 400, { error: sanitizeUpstreamMessage(msg), code: upstream.status === 429 ? 'rate_limited' : 'signup_failed' }, origin, deps);
+        if (failure.auditReason === 'email_delivery_failed' || failure.auditReason === 'email_not_authorized' || failure.auditReason === 'email_provider_disabled') {
+          void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+        }
+        return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
       }
+      const postBlocked = await enforceRules(postVerificationIdentifierRules);
+      if (postBlocked) return postBlocked;
       const identities = Array.isArray((data?.user as { identities?: unknown[] } | undefined)?.identities)
         ? (data.user as { identities: unknown[] }).identities
         : Array.isArray(data?.identities)
@@ -755,10 +915,11 @@ export async function handleAuthCaptchaEdgeRequest(
     if (typedAction === 'magic_link') {
       const upstream = await fetchImpl(`${supabaseUrl}/auth/v1/otp?redirect_to=${encodeURIComponent(redirectTo)}`, {
         method: 'POST',
-        headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' },
+        headers: goTrueHeaders,
         body: JSON.stringify({
           email: rawEmail,
           create_user: false,
+          ...goTrueSecurityPayload,
           ...(pkcePayload ?? {})
         }),
         signal: AbortSignal.timeout(10000)
@@ -766,21 +927,34 @@ export async function handleAuthCaptchaEdgeRequest(
       if (!upstream.ok) {
         const data = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
         const msg = String(data?.msg || data?.message || data?.error_description || '');
+        const failure = classifyGoTrueFailure(upstream.status, data, msg, true, 'otp_failed');
+        if (failure.isCaptchaFailure) {
+          void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+          return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
+        }
+        const postBlocked = await enforceRules(postVerificationIdentifierRules);
+        if (postBlocked) return postBlocked;
         const lower = msg.toLowerCase();
         if (upstream.status !== 429 && (lower.includes('signups not allowed') || lower.includes('otp_disabled') || lower.includes('user not found') || lower.includes('not found'))) {
           return jsonResponse(200, { ok: true }, origin, deps);
         }
-        return jsonResponse(upstream.status === 429 ? 429 : 400, { error: sanitizeUpstreamMessage(msg), code: upstream.status === 429 ? 'rate_limited' : 'otp_failed' }, origin, deps);
+        if (failure.auditReason === 'email_delivery_failed' || failure.auditReason === 'email_not_authorized' || failure.auditReason === 'email_provider_disabled') {
+          void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+        }
+        return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
       }
+      const postBlocked = await enforceRules(postVerificationIdentifierRules);
+      if (postBlocked) return postBlocked;
       return jsonResponse(200, { ok: true }, origin, deps);
     }
 
     if (typedAction === 'forgot_password') {
       const upstream = await fetchImpl(`${supabaseUrl}/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`, {
         method: 'POST',
-        headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' },
+        headers: goTrueHeaders,
         body: JSON.stringify({
           email: rawEmail,
+          ...goTrueSecurityPayload,
           ...(pkcePayload ?? {})
         }),
         signal: AbortSignal.timeout(10000)
@@ -788,21 +962,34 @@ export async function handleAuthCaptchaEdgeRequest(
       if (!upstream.ok) {
         const data = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
         const msg = String(data?.msg || data?.message || data?.error_description || '');
+        const failure = classifyGoTrueFailure(upstream.status, data, msg, true, 'recover_failed');
+        if (failure.isCaptchaFailure) {
+          void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+          return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
+        }
+        const postBlocked = await enforceRules(postVerificationIdentifierRules);
+        if (postBlocked) return postBlocked;
         const lower = msg.toLowerCase();
         if (upstream.status !== 429 && (lower.includes('user not found') || lower.includes('not found'))) {
           return jsonResponse(200, { ok: true }, origin, deps);
         }
-        return jsonResponse(upstream.status === 429 ? 429 : 400, { error: sanitizeUpstreamMessage(msg), code: upstream.status === 429 ? 'rate_limited' : 'recover_failed' }, origin, deps);
+        if (failure.auditReason === 'email_delivery_failed' || failure.auditReason === 'email_not_authorized' || failure.auditReason === 'email_provider_disabled') {
+          void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+        }
+        return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
       }
+      const postBlocked = await enforceRules(postVerificationIdentifierRules);
+      if (postBlocked) return postBlocked;
       return jsonResponse(200, { ok: true }, origin, deps);
     }
 
     const upstream = await fetchImpl(`${supabaseUrl}/auth/v1/resend?redirect_to=${encodeURIComponent(redirectTo)}`, {
       method: 'POST',
-      headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' },
+      headers: goTrueHeaders,
       body: JSON.stringify({
         type: 'signup',
         email: rawEmail,
+        ...goTrueSecurityPayload,
         ...(pkcePayload ?? {})
       }),
       signal: AbortSignal.timeout(10000)
@@ -810,12 +997,24 @@ export async function handleAuthCaptchaEdgeRequest(
     if (!upstream.ok) {
       const data = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
       const msg = String(data?.msg || data?.message || data?.error_description || '');
+      const failure = classifyGoTrueFailure(upstream.status, data, msg, true, 'resend_failed');
+      if (failure.isCaptchaFailure) {
+        void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+        return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
+      }
+      const postBlocked = await enforceRules(postVerificationIdentifierRules);
+      if (postBlocked) return postBlocked;
       const lower = msg.toLowerCase();
       if (upstream.status !== 429 && (lower.includes('user not found') || lower.includes('already confirmed') || lower.includes('email_confirmed'))) {
         return jsonResponse(200, { ok: true }, origin, deps);
       }
-      return jsonResponse(upstream.status === 429 ? 429 : 400, { error: sanitizeUpstreamMessage(msg), code: upstream.status === 429 ? 'rate_limited' : 'resend_failed' }, origin, deps);
+      if (failure.auditReason === 'email_delivery_failed' || failure.auditReason === 'email_not_authorized' || failure.auditReason === 'email_provider_disabled') {
+        void recordSecurityEvent({ action: typedAction, outcome: 'blocked', reason: failure.auditReason, ipHash, identifierHash }, supabaseUrl, serviceRoleKey, fetchImpl);
+      }
+      return jsonResponse(failure.httpStatus, { error: failure.error, code: failure.code }, origin, deps);
     }
+    const postBlocked = await enforceRules(postVerificationIdentifierRules);
+    if (postBlocked) return postBlocked;
     return jsonResponse(200, { ok: true }, origin, deps);
   } catch {
     return jsonResponse(

@@ -235,11 +235,13 @@ test('PostgreSQL 20261211_auth_security_hardening.sql RLS, Privileges & Atomic R
 test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scenarios)', async (t) => {
   let upstreamAuthCalls = 0;
   let turnstileVerifyCalls = 0;
+  let capturedGoTruePayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
 
   t.beforeEach(() => {
     resetEdgeAuthSecurityStateForTests();
     upstreamAuthCalls = 0;
     turnstileVerifyCalls = 0;
+    capturedGoTruePayloads = [];
   });
 
   function buildEdgeDeps(overrides: {
@@ -247,19 +249,36 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
     turnstileStatus?: number;
     turnstileError?: boolean;
     turnstileSecret?: string;
+    goTrueCaptchaFailureMsg?: string;
+    goTrueCaptchaStatus?: number;
+    goTrueOtpStatus?: number;
+    goTrueOtpPayload?: Record<string, unknown>;
     authUserOk?: boolean;
     authSignupDuplicate?: boolean;
     authStatus?: number;
     allowedHostnamesEnv?: string;
     now?: () => number;
   } = {}): EdgeAuthDeps {
-    const mockFetch: typeof fetch = async (input) => {
+    const consumedByCloudflare = new Set<string>();
+
+    const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url.startsWith('https://challenges.cloudflare.com/turnstile/v0/siteverify')) {
         turnstileVerifyCalls += 1;
         if (overrides.turnstileError) {
           throw new Error('Cloudflare Turnstile unreachable');
+        }
+        const rawForm = new URLSearchParams(String(init?.body ?? ''));
+        const formToken = rawForm.get('response') || '';
+        if (formToken) {
+          if (consumedByCloudflare.has(formToken)) {
+            return new Response(JSON.stringify({ success: false, 'error-codes': ['timeout-or-duplicate'] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' }
+            });
+          }
+          consumedByCloudflare.add(formToken);
         }
         const status = overrides.turnstileStatus ?? 200;
         const body = overrides.turnstilePayload ?? {
@@ -280,6 +299,46 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
           return new Response(JSON.stringify({ message: 'Invalid JWT' }), { status: 401 });
         }
         return new Response(JSON.stringify({ id: USER_A, email: 'user@ovelis.test' }), { status: 200 });
+      }
+
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      capturedGoTruePayloads.push({ url, body: parsedBody });
+
+      // Simulate Supabase GoTrue native Cloudflare Turnstile CAPTCHA verification
+      const captchaToken = String(
+        (parsedBody.gotrue_meta_security as { captcha_token?: unknown } | undefined)?.captcha_token ?? ''
+      );
+      if (!captchaToken) {
+        return new Response(
+          JSON.stringify({
+            code: 400,
+            error_code: 'captcha_failed',
+            msg: 'captcha protection: request disallowed (no captcha_token found)'
+          }),
+          { status: 400 }
+        );
+      }
+      if (consumedByCloudflare.has(captchaToken)) {
+        return new Response(
+          JSON.stringify({
+            code: 400,
+            error_code: 'captcha_failed',
+            msg: 'captcha protection: request disallowed (timeout-or-duplicate)'
+          }),
+          { status: 400 }
+        );
+      }
+      consumedByCloudflare.add(captchaToken);
+
+      if (overrides.goTrueCaptchaFailureMsg) {
+        return new Response(
+          JSON.stringify({
+            code: overrides.goTrueCaptchaStatus ?? 400,
+            error_code: 'captcha_failed',
+            msg: overrides.goTrueCaptchaFailureMsg
+          }),
+          { status: overrides.goTrueCaptchaStatus ?? 400 }
+        );
       }
 
       if (url.includes('/auth/v1/token?grant_type=password')) {
@@ -305,6 +364,12 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
           return new Response(JSON.stringify({ msg: 'User already registered' }), { status: 422 });
         }
         return new Response(JSON.stringify({ id: USER_A, identities: [{ id: '1' }] }), { status: 200 });
+      }
+
+      if (url.includes('/auth/v1/otp') && overrides.goTrueOtpStatus) {
+        return new Response(JSON.stringify(overrides.goTrueOtpPayload ?? {}), {
+          status: overrides.goTrueOtpStatus
+        });
       }
 
       return new Response(JSON.stringify({}), { status: overrides.authStatus ?? 200 });
@@ -367,46 +432,80 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
     assert.strictEqual(upstreamAuthCalls, 0);
   });
 
-  await t.test('3. Bot sending invalid token, mismatched action, or untrusted hostname is rejected (403)', async () => {
-    const invalidRes = await invokeEdge(
+  await t.test('3. Bot sending invalid token, mismatched action, or untrusted hostname/origin is rejected (403)', async () => {
+    const invalidLoginRes = await invokeEdge(
       { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'bad-tok-1' } },
-      buildEdgeDeps({ turnstilePayload: { success: false, 'error-codes': ['invalid-input-response'] } })
+      buildEdgeDeps({
+        goTrueCaptchaFailureMsg: 'captcha protection: request disallowed (invalid-input-response)'
+      })
     );
-    assert.strictEqual(invalidRes.status, 403);
-    assert.strictEqual(invalidRes.body.code, 'captcha_failed');
+    assert.strictEqual(invalidLoginRes.status, 403);
+    assert.strictEqual(invalidLoginRes.body.code, 'captcha_failed');
+    assert.strictEqual(turnstileVerifyCalls, 0, 'login must verify token once via GoTrue, not Cloudflare siteverify');
+
+    const untrustedOriginRes = await invokeEdge(
+      {
+        headers: { origin: 'https://evil-phish.example' },
+        body: { action: 'magic_link', email: 'u@example.com', captchaToken: 'tok-evil-origin' }
+      },
+      buildEdgeDeps()
+    );
+    assert.strictEqual(untrustedOriginRes.status, 403);
+    assert.strictEqual(untrustedOriginRes.body.code, 'captcha_hostname_mismatch');
 
     const actionMismatchRes = await invokeEdge(
-      { body: { action: 'signup', email: 'u2@example.com', password: 'Password123!', fullName: 'Test', captchaToken: 'tok-wrong-action' } },
+      {
+        headers: { authorization: 'Bearer recovery-jwt-token' },
+        body: { action: 'reset_password', captchaToken: 'tok-wrong-action' }
+      },
       buildEdgeDeps({ turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' } })
     );
     assert.strictEqual(actionMismatchRes.status, 403);
     assert.strictEqual(actionMismatchRes.body.code, 'captcha_action_mismatch');
 
     const hostMismatchRes = await invokeEdge(
-      { body: { action: 'login', email: 'u3@example.com', password: 'Password123!', captchaToken: 'tok-wrong-host' } },
-      buildEdgeDeps({ turnstilePayload: { success: true, action: 'login', hostname: 'evil-phish.example' } })
+      {
+        headers: { authorization: 'Bearer recovery-jwt-token' },
+        body: { action: 'reset_password', captchaToken: 'tok-wrong-host' }
+      },
+      buildEdgeDeps({ turnstilePayload: { success: true, action: 'reset_password', hostname: 'evil-phish.example' } })
     );
     assert.strictEqual(hostMismatchRes.status, 403);
     assert.strictEqual(hostMismatchRes.body.code, 'captcha_hostname_mismatch');
-    assert.strictEqual(upstreamAuthCalls, 0);
   });
 
   await t.test('4. Bot sending expired CAPTCHA token (timeout-or-duplicate / stale challenge_ts) is rejected (403)', async () => {
-    const expiredCodeRes = await invokeEdge(
-      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-expired-code' } },
+    const expiredLoginRes = await invokeEdge(
+      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-expired-login' } },
+      buildEdgeDeps({
+        goTrueCaptchaFailureMsg: 'captcha protection: request disallowed (timeout-or-duplicate)'
+      })
+    );
+    assert.strictEqual(expiredLoginRes.status, 403);
+    assert.strictEqual(expiredLoginRes.body.code, 'captcha_expired');
+    assert.strictEqual(turnstileVerifyCalls, 0);
+
+    const expiredResetCodeRes = await invokeEdge(
+      {
+        headers: { authorization: 'Bearer recovery-jwt-token' },
+        body: { action: 'reset_password', captchaToken: 'tok-expired-code' }
+      },
       buildEdgeDeps({ turnstilePayload: { success: false, 'error-codes': ['timeout-or-duplicate'] } })
     );
-    assert.strictEqual(expiredCodeRes.status, 403);
-    assert.strictEqual(expiredCodeRes.body.code, 'captcha_expired');
+    assert.strictEqual(expiredResetCodeRes.status, 403);
+    assert.strictEqual(expiredResetCodeRes.body.code, 'captcha_expired');
 
     const nowMs = 1_750_000_000_000;
     const staleTsRes = await invokeEdge(
-      { body: { action: 'login', email: 'u2@example.com', password: 'Password123!', captchaToken: 'tok-stale-ts' } },
+      {
+        headers: { authorization: 'Bearer recovery-jwt-token' },
+        body: { action: 'reset_password', captchaToken: 'tok-stale-ts' }
+      },
       buildEdgeDeps({
         now: () => nowMs,
         turnstilePayload: {
           success: true,
-          action: 'login',
+          action: 'reset_password',
           hostname: 'xos-chi.vercel.app',
           challenge_ts: new Date(nowMs - 600_000).toISOString()
         }
@@ -414,19 +513,20 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
     );
     assert.strictEqual(staleTsRes.status, 403);
     assert.strictEqual(staleTsRes.body.code, 'captcha_expired');
-    assert.strictEqual(upstreamAuthCalls, 0);
   });
 
   await t.test('5. Bot reusing previously submitted CAPTCHA token is blocked (403 captcha_replay)', async () => {
-    const deps = buildEdgeDeps({
-      turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' }
-    });
+    const deps = buildEdgeDeps();
     const first = await invokeEdge(
       { body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'single-use-tok-1' } },
       deps
     );
     assert.strictEqual(first.status, 200);
     assert.strictEqual(upstreamAuthCalls, 1);
+    assert.strictEqual(turnstileVerifyCalls, 0);
+    assert.deepStrictEqual(capturedGoTruePayloads[0]?.body.gotrue_meta_security, {
+      captcha_token: 'single-use-tok-1'
+    });
 
     const replay = await invokeEdge(
       { body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'single-use-tok-1' } },
@@ -439,18 +539,22 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
 
   await t.test('6. Direct API bypass, non-object JSON arrays, GET method, & open-redirect manipulation blocked/sanitized', async () => {
     let capturedRedirectTo = '';
+    let capturedSignupBody: Record<string, unknown> = {};
+    let directVerifyCalls = 0;
     const deps: EdgeAuthDeps = {
       env: {
         SUPABASE_URL: 'https://mock-project.supabase.co',
         SUPABASE_ANON_KEY: 'mock-anon-key',
         TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA'
       },
-      fetchImpl: async (input) => {
+      fetchImpl: async (input, init) => {
         const url = String(input);
         if (url.startsWith('https://challenges.cloudflare.com/')) {
+          directVerifyCalls += 1;
           return new Response(JSON.stringify({ success: true, action: 'signup', hostname: 'xos-chi.vercel.app' }), { status: 200 });
         }
         capturedRedirectTo = url;
+        capturedSignupBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
         return new Response(JSON.stringify({ id: USER_A, identities: [{ id: '1' }] }), { status: 200 });
       }
     };
@@ -478,6 +582,8 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
       deps
     );
     assert.strictEqual(signupOpenRedirectAttempt.status, 200);
+    assert.strictEqual(directVerifyCalls, 0);
+    assert.deepStrictEqual(capturedSignupBody.gotrue_meta_security, { captcha_token: 'tok-redirect-check' });
     assert.ok(
       capturedRedirectTo.includes(encodeURIComponent('https://xos-chi.vercel.app/auth/callback')),
       `Untrusted redirectTo must be replaced by allowlisted callback (got: ${capturedRedirectTo})`
@@ -486,10 +592,7 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
   });
 
   await t.test('7. Repeated login attempts trigger server-side brute-force rate limit (429 + Retry-After)', async () => {
-    const deps = buildEdgeDeps({
-      authStatus: 401,
-      turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' }
-    });
+    const deps = buildEdgeDeps({ authStatus: 401 });
 
     for (let i = 1; i <= 8; i++) {
       const r = await invokeEdge(
@@ -515,10 +618,7 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
   });
 
   await t.test('8. Repeated signup attempts trigger rate limit (429) while preserving anti-enumeration on duplicates', async () => {
-    const deps = buildEdgeDeps({
-      authSignupDuplicate: true,
-      turnstilePayload: { success: true, action: 'signup', hostname: 'xos-chi.vercel.app' }
-    });
+    const deps = buildEdgeDeps({ authSignupDuplicate: true });
 
     for (let i = 1; i <= 3; i++) {
       const r = await invokeEdge(
@@ -556,9 +656,7 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
   });
 
   await t.test('9. Password-reset abuse triggers 60s cooldown (429) and unauthenticated reset_password returns 401', async () => {
-    const deps = buildEdgeDeps({
-      turnstilePayload: { success: true, action: 'forgot_password', hostname: 'xos-chi.vercel.app' }
-    });
+    const deps = buildEdgeDeps();
 
     const firstReset = await invokeEdge(
       {
@@ -590,9 +688,7 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
   });
 
   await t.test('10. Concurrent duplicate submissions allow at most one token claim and block concurrent races', async () => {
-    const deps = buildEdgeDeps({
-      turnstilePayload: { success: true, action: 'login', hostname: 'xos-chi.vercel.app' }
-    });
+    const deps = buildEdgeDeps();
 
     const results = await Promise.all(
       Array.from({ length: 5 }, (_, idx) =>
@@ -615,34 +711,51 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
     const replayCount = results.filter(r => r.status === 403 && r.body.code === 'captcha_replay').length;
     assert.strictEqual(okCount, 1);
     assert.strictEqual(replayCount, 4);
-    assert.strictEqual(turnstileVerifyCalls, 1, 'Cloudflare siteverify must only execute once for identical concurrent tokens');
+    assert.strictEqual(upstreamAuthCalls, 1, 'GoTrue must only receive one execution for identical concurrent tokens');
+    assert.strictEqual(turnstileVerifyCalls, 0, 'login must not pre-consume tokens via Cloudflare siteverify');
   });
 
-  await t.test('11. CAPTCHA provider unavailable / 500 / missing secret fails CLOSED (503) without upstream auth calls', async () => {
+  await t.test('11. CAPTCHA provider unavailable / 500 / missing secret fails CLOSED (503)', async () => {
     const missingSecret = await invokeEdge(
       { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-1' } },
       buildEdgeDeps({ turnstileSecret: '' })
     );
     assert.strictEqual(missingSecret.status, 503);
     assert.strictEqual(missingSecret.body.code, 'captcha_unavailable');
+    assert.strictEqual(upstreamAuthCalls, 0);
 
     const outageRes = await invokeEdge(
-      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-2' } },
+      {
+        headers: { authorization: 'Bearer recovery-jwt-token' },
+        body: { action: 'reset_password', captchaToken: 'tok-2' }
+      },
       buildEdgeDeps({ turnstileError: true })
     );
     assert.strictEqual(outageRes.status, 503);
     assert.strictEqual(outageRes.body.code, 'captcha_unavailable');
 
     const server500Res = await invokeEdge(
-      { body: { action: 'login', email: 'u@example.com', password: 'Password123!', captchaToken: 'tok-3' } },
+      {
+        headers: { authorization: 'Bearer recovery-jwt-token' },
+        body: { action: 'reset_password', captchaToken: 'tok-3' }
+      },
       buildEdgeDeps({ turnstileStatus: 500 })
     );
     assert.strictEqual(server500Res.status, 503);
     assert.strictEqual(server500Res.body.code, 'captcha_unavailable');
-    assert.strictEqual(upstreamAuthCalls, 0);
+
+    const goTrueCaptcha500 = await invokeEdge(
+      { body: { action: 'magic_link', email: 'u@example.com', captchaToken: 'tok-4' } },
+      buildEdgeDeps({
+        goTrueCaptchaStatus: 500,
+        goTrueCaptchaFailureMsg: 'captcha protection: verification provider temporarily unavailable'
+      })
+    );
+    assert.strictEqual(goTrueCaptcha500.status, 503);
+    assert.strictEqual(goTrueCaptcha500.body.code, 'captcha_unavailable');
   });
 
-  await t.test('12. Legitimate users complete all Turnstile-verified auth actions cleanly', async () => {
+  await t.test('12. Legitimate users complete all Turnstile-verified auth actions with single authoritative CAPTCHA verification', async () => {
     const actions = [
       { action: 'login', token: 'valid-login-1', extra: { password: 'Password123!' } },
       { action: 'signup', token: 'valid-signup-1', extra: { password: 'Password123!', fullName: 'Legit User' } },
@@ -650,6 +763,10 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
       { action: 'forgot_password', token: 'valid-forgot-1', extra: {} },
       { action: 'resend_verification', token: 'valid-resend-1', extra: {} }
     ] as const;
+
+    const deps = buildEdgeDeps({
+      turnstilePayload: { success: true, action: 'reset_password', hostname: 'xos-chi.vercel.app' }
+    });
 
     for (const item of actions) {
       const res = await invokeEdge(
@@ -662,12 +779,22 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
             ...item.extra
           }
         },
-        buildEdgeDeps({
-          turnstilePayload: { success: true, action: item.action, hostname: 'xos-chi.vercel.app' }
-        })
+        deps
       );
       assert.strictEqual(res.status, 200, `Expected 200 for ${item.action}`);
     }
+
+    assert.strictEqual(
+      turnstileVerifyCalls,
+      0,
+      'GoTrue-proxied actions must forward token in gotrue_meta_security without pre-consuming via Cloudflare siteverify'
+    );
+    assert.strictEqual(capturedGoTruePayloads.length, 5);
+    actions.forEach((item, idx) => {
+      assert.deepStrictEqual(capturedGoTruePayloads[idx]?.body.gotrue_meta_security, {
+        captcha_token: item.token
+      });
+    });
 
     const resetRes = await invokeEdge(
       {
@@ -677,13 +804,11 @@ test('Controlled Bot-Attack Simulation Suite on Edge Function (12 Required Scena
         },
         body: { action: 'reset_password', captchaToken: 'valid-reset-pw-1' }
       },
-      buildEdgeDeps({
-        authUserOk: true,
-        turnstilePayload: { success: true, action: 'reset_password', hostname: 'xos-chi.vercel.app' }
-      })
+      deps
     );
     assert.strictEqual(resetRes.status, 200);
     assert.strictEqual(resetRes.body.verified, true);
+    assert.strictEqual(turnstileVerifyCalls, 1, 'reset_password verifies via Cloudflare siteverify directly');
   });
 });
 
@@ -742,6 +867,7 @@ test('Environment Variable Architecture Audit, Frontend Turnstile Integration & 
   const edgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'supabase/functions/auth-captcha-gate/index.ts'), 'utf8');
   assert.ok(
     edgeSrc.includes('https://challenges.cloudflare.com/turnstile/v0/siteverify') &&
+      edgeSrc.includes('gotrue_meta_security: { captcha_token: rawToken }') &&
       edgeSrc.includes("getEnv('TURNSTILE_SECRET_KEY', deps)") &&
       edgeSrc.includes('xos_consume_auth_captcha_token') &&
       edgeSrc.includes('xos_check_auth_rate_limit') &&
@@ -802,25 +928,46 @@ test('Turnstile Preview Framing, Hostname Allowlist & Error Classification Harde
   );
   assert.strictEqual(rejectedEvilRunApp.headers.get('access-control-allow-origin'), null);
 
-  // 3. invalid-input-secret from Cloudflare siteverify fails CLOSED (503 captcha_unavailable) without hitting Supabase Auth
-  let authCalled = 0;
-  const badSecretRes = await invokeEdge(
-    { body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'tok-bad-secret-1' } },
+  // 3. invalid-input-secret from either Cloudflare siteverify (reset_password) or GoTrue (login) fails CLOSED (503 captcha_unavailable)
+  const badSecretResetRes = await invokeEdge(
+    {
+      headers: { authorization: 'Bearer recovery-jwt-token' },
+      body: { action: 'reset_password', captchaToken: 'tok-bad-secret-reset' }
+    },
     {
       env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'wrong-secret' },
       fetchImpl: async (input) => {
         const u = String(input);
+        if (u.endsWith('/auth/v1/user')) {
+          return new Response(JSON.stringify({ id: USER_A, email: 'legit@example.com' }), { status: 200 });
+        }
         if (u.startsWith('https://challenges.cloudflare.com/')) {
           return new Response(JSON.stringify({ success: false, 'error-codes': ['invalid-input-secret'] }), { status: 200 });
         }
-        authCalled += 1;
         return new Response(JSON.stringify({}), { status: 200 });
       }
     }
   );
-  assert.strictEqual(badSecretRes.status, 503);
-  assert.strictEqual(badSecretRes.body.code, 'captcha_unavailable');
-  assert.strictEqual(authCalled, 0);
+  assert.strictEqual(badSecretResetRes.status, 503);
+  assert.strictEqual(badSecretResetRes.body.code, 'captcha_unavailable');
+
+  const badSecretLoginRes = await invokeEdge(
+    { body: { action: 'login', email: 'legit@example.com', password: 'Password123!', captchaToken: 'tok-bad-secret-login' } },
+    {
+      env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'anon', TURNSTILE_SECRET_KEY: 'secret' },
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            code: 400,
+            error_code: 'captcha_failed',
+            msg: 'captcha protection: request disallowed (invalid-input-secret)'
+          }),
+          { status: 400 }
+        )
+    }
+  );
+  assert.strictEqual(badSecretLoginRes.status, 503);
+  assert.strictEqual(badSecretLoginRes.body.code, 'captcha_unavailable');
 
   // 4. Turnstile frontend error classification & retry/iframe diagnostics
   const domainErr = classifyTurnstileError('110200', { hostname: 'ais-dev-demo.asia-east1.run.app' });
@@ -889,19 +1036,24 @@ test('Pre-CAPTCHA DoS Protection: Bots Without Valid CAPTCHA Cannot Lock Out Vic
   let upstreamCalls = 0;
 
   const makeMockFetch = (turnstileSuccess: boolean): typeof fetch => {
-    return async (input) => {
+    return async (input, init) => {
       const url = String(input);
       if (url.startsWith('https://challenges.cloudflare.com/')) {
-        return new Response(
-          JSON.stringify(
-            turnstileSuccess
-              ? { success: true, action: 'forgot_password', hostname: 'xos-chi.vercel.app' }
-              : { success: false, 'error-codes': ['invalid-input-response'] }
-          ),
-          { status: 200 }
-        );
+        throw new Error('forgot_password must verify CAPTCHA via GoTrue gotrue_meta_security, not pre-consume siteverify');
       }
       upstreamCalls += 1;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const token = (body.gotrue_meta_security as { captcha_token?: string } | undefined)?.captcha_token;
+      if (!turnstileSuccess || !token) {
+        return new Response(
+          JSON.stringify({
+            code: 400,
+            error_code: 'captcha_failed',
+            msg: 'captcha protection: request disallowed (invalid-input-response)'
+          }),
+          { status: 400 }
+        );
+      }
       return new Response(JSON.stringify({}), { status: 200 });
     };
   };
@@ -934,7 +1086,7 @@ test('Pre-CAPTCHA DoS Protection: Bots Without Valid CAPTCHA Cannot Lock Out Vic
     assert.strictEqual(forgedTok.status, 403);
     assert.strictEqual(forgedTok.body.code, 'captcha_failed');
   }
-  assert.strictEqual(upstreamCalls, 0);
+  assert.strictEqual(upstreamCalls, 4, 'Missing-token requests blocked pre-GoTrue; forged-token rejections never exhaust email quota');
 
   // Legitimate user with a valid Turnstile token still succeeds cleanly without being locked out by bots
   const legitRes = await invokeEdge(
@@ -948,13 +1100,14 @@ test('Pre-CAPTCHA DoS Protection: Bots Without Valid CAPTCHA Cannot Lock Out Vic
     }
   );
   assert.strictEqual(legitRes.status, 200);
-  assert.strictEqual(upstreamCalls, 1);
+  assert.strictEqual(upstreamCalls, 5);
 });
 
-test('PKCE Bridging, Recovery Detection, Error Distinction & No-CAPTCHA Logout Lifecycle', async () => {
+test('PKCE Bridging, Recovery Detection, Magic Link & Email Error Distinction, & No-CAPTCHA Logout Lifecycle', async () => {
   resetEdgeAuthSecurityStateForTests();
 
   const forwardedBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let directVerifyCalls = 0;
   const validChallenge = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdefg';
   const deps: EdgeAuthDeps = {
     env: {
@@ -965,6 +1118,7 @@ test('PKCE Bridging, Recovery Detection, Error Distinction & No-CAPTCHA Logout L
     fetchImpl: async (input, init) => {
       const url = String(input);
       if (url.startsWith('https://challenges.cloudflare.com/')) {
+        directVerifyCalls += 1;
         return new Response(JSON.stringify({ success: true, hostname: 'xos-chi.vercel.app' }), { status: 200 });
       }
       const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
@@ -973,7 +1127,7 @@ test('PKCE Bridging, Recovery Detection, Error Distinction & No-CAPTCHA Logout L
     }
   };
 
-  // 1. Edge gateway forwards validated s256 PKCE code_challenge to GoTrue for signup, magic_link, forgot_password, resend_verification
+  // 1. Edge gateway forwards validated s256 PKCE code_challenge and gotrue_meta_security to GoTrue for email flows
   const pkceActions = ['signup', 'magic_link', 'forgot_password', 'resend_verification'] as const;
   for (let i = 0; i < pkceActions.length; i++) {
     const action = pkceActions[i];
@@ -993,13 +1147,56 @@ test('PKCE Bridging, Recovery Detection, Error Distinction & No-CAPTCHA Logout L
     );
     assert.strictEqual(res.status, 200, `PKCE action ${action} should succeed`);
   }
+  assert.strictEqual(directVerifyCalls, 0);
   assert.strictEqual(forwardedBodies.length, 4);
-  for (const call of forwardedBodies) {
+  forwardedBodies.forEach((call, idx) => {
     assert.strictEqual(call.body.code_challenge, validChallenge);
     assert.strictEqual(call.body.code_challenge_method, 's256');
-  }
+    assert.deepStrictEqual(call.body.gotrue_meta_security, { captcha_token: `pkce-tok-${idx}` });
+  });
 
-  // 2. Reject downgraded/plain or malformed PKCE challenge parameters before hitting Turnstile or GoTrue
+  // 2. Magic Link GoTrue error classification distinguishes captcha_failed vs email_not_authorized vs SMTP email_delivery_failed
+  const makeOtpErrorDeps = (status: number, payload: Record<string, unknown>): EdgeAuthDeps => ({
+    env: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_ANON_KEY: 'mock-anon-key',
+      TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA'
+    },
+    fetchImpl: async () => new Response(JSON.stringify(payload), { status })
+  });
+
+  const magicCaptchaErr = await invokeEdge(
+    { body: { action: 'magic_link', email: 'err1@example.com', captchaToken: 'tok-err-captcha' } },
+    makeOtpErrorDeps(400, { code: 400, error_code: 'captcha_failed', msg: 'captcha protection: request disallowed (invalid-input-response)' })
+  );
+  assert.strictEqual(magicCaptchaErr.status, 403);
+  assert.strictEqual(magicCaptchaErr.body.code, 'captcha_failed');
+
+  const magicEmailRestrictedErr = await invokeEdge(
+    { body: { action: 'magic_link', email: 'err2@example.com', captchaToken: 'tok-err-sender' } },
+    makeOtpErrorDeps(400, { code: 400, error_code: 'email_address_not_authorized', msg: 'Email address external@example.com cannot be used as it is not authorized' })
+  );
+  assert.strictEqual(magicEmailRestrictedErr.status, 400);
+  assert.strictEqual(magicEmailRestrictedErr.body.code, 'email_not_authorized');
+  assert.ok(String(magicEmailRestrictedErr.body.error).includes('sender restrictions'));
+  assert.strictEqual(
+    sanitizeAuthErrorMessage(String(magicEmailRestrictedErr.body.error)),
+    String(magicEmailRestrictedErr.body.error)
+  );
+
+  const magicSmtpErr = await invokeEdge(
+    { body: { action: 'magic_link', email: 'err3@example.com', captchaToken: 'tok-err-smtp' } },
+    makeOtpErrorDeps(500, { code: 500, msg: 'Error sending magic link email: SMTP dial failed' })
+  );
+  assert.strictEqual(magicSmtpErr.status, 502);
+  assert.strictEqual(magicSmtpErr.body.code, 'email_delivery_failed');
+  assert.ok(String(magicSmtpErr.body.error).includes('Email delivery failed'));
+  assert.strictEqual(
+    sanitizeAuthErrorMessage(String(magicSmtpErr.body.error)),
+    String(magicSmtpErr.body.error)
+  );
+
+  // 3. Reject downgraded/plain or malformed PKCE challenge parameters before hitting Turnstile or GoTrue
   const plainDowngrade = await invokeEdge(
     {
       body: {
@@ -1030,7 +1227,7 @@ test('PKCE Bridging, Recovery Detection, Error Distinction & No-CAPTCHA Logout L
   assert.strictEqual(shortChallenge.status, 400);
   assert.strictEqual(shortChallenge.body.code, 'invalid_pkce_challenge');
 
-  // 3. Frontend AuthContext bridges xos_auth_session-code-verifier, AuthCallbackView checks redirectType, and errors remain distinct
+  // 4. Frontend AuthContext bridges xos_auth_session-code-verifier, AuthCallbackView checks redirectType, and errors remain distinct
   const authCtxSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/context/AuthContext.tsx'), 'utf8');
   assert.ok(
     authCtxSrc.includes('preparePkceChallengeForGateway') &&
@@ -1055,7 +1252,7 @@ test('PKCE Bridging, Recovery Detection, Error Distinction & No-CAPTCHA Logout L
   const oauthStateMsg = sanitizeAuthErrorMessage({ message: 'flow_state_expired' });
   assert.ok(oauthStateMsg.includes('Google sign-in'));
 
-  // 4. Logout in SettingsView calls signOut directly without gating on CAPTCHA
+  // 5. Logout in SettingsView calls signOut directly without gating on CAPTCHA
   const settingsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/components/settings/SettingsView.tsx'), 'utf8');
   assert.ok(settingsSrc.includes('signOut()') && !settingsSrc.includes('TurnstileWidget'));
 });
