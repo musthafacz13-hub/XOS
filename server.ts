@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import {
@@ -48,6 +49,7 @@ function isPreviewFramingContext(hostHeader: string | undefined): boolean {
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -197,8 +199,27 @@ async function startServer() {
 
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
+    const previewHosts: string[] = [];
+    const rawAppUrl = (process.env.APP_URL || '').trim();
+    if (rawAppUrl) {
+      try {
+        const parsedAppHost = new URL(rawAppUrl).hostname;
+        if (parsedAppHost) {
+          previewHosts.push(parsedAppHost);
+          if (parsedAppHost.endsWith('.run.app')) {
+            previewHosts.push('.run.app');
+          }
+        }
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        ...(previewHosts.length > 0 ? { allowedHosts: previewHosts } : {})
+      },
       appType: 'spa'
     });
     app.use(vite.middlewares);
@@ -247,7 +268,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`OVELIS server listening on http://0.0.0.0:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`);
   });
 }
