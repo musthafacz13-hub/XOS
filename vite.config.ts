@@ -79,6 +79,7 @@ export default defineConfig(() => {
           'assets/branding/favicon.ico',
           'assets/branding/apple-touch-icon.png',
           'assets/branding/ovelis-logo.png',
+          'assets/branding/ovelis-logo.webp',
           'assets/branding/icon-192.png',
           'assets/branding/icon-512.png',
           'assets/branding/icon-512-maskable.png',
@@ -90,6 +91,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/assets\//,
+            /^\/\.well-known\//,
             /^\/manifest\.webmanifest$/,
             /^\/robots\.txt$/,
             /^\/sitemap\.xml$/,
@@ -223,6 +225,11 @@ export default defineConfig(() => {
         output: {
           codeSplitting: {
             groups: [
+              {
+                name: 'vite-preload',
+                test: /vite\/preload-helper/,
+                priority: 50,
+              },
               {
                 name: 'vendor-react',
                 test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,

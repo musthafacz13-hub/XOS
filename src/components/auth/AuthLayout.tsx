@@ -77,7 +77,7 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
         </div>
 
         {/* Quiet Footnote */}
-        <footer className="mt-6 text-center text-xs text-[#86868b]">
+        <footer className="mt-6 text-center text-xs text-[#6e6e73]">
           <span>Protected by end-to-end user isolation &amp; Supabase Row Level Security.</span>
         </footer>
       </motion.main>

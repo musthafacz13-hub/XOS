@@ -40,7 +40,7 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-12 space-y-4">
-        <span className="text-xs font-mono font-medium tracking-wider text-[#86868b]">
+        <span className="text-xs font-mono font-medium tracking-wider text-[#6e6e73]">
           Error 404
         </span>
         <BlurText
@@ -75,7 +75,7 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
         </div>
       </main>
 
-      <footer className="w-full max-w-5xl mx-auto text-center text-xs text-[#86868b]">
+      <footer className="w-full max-w-5xl mx-auto text-center text-xs text-[#6e6e73]">
         <span>© {new Date().getFullYear()} OVELIS</span>
       </footer>
     </div>

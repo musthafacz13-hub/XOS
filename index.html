@@ -31,12 +31,6 @@
     <meta name="twitter:description" content="Track daily expenses, income, debt, work attendance, daily salary, savings, goals, notes, and OVELIS AI insights in one focused personal workspace." />
     <meta name="twitter:image" content="/assets/branding/og-cover.png" />
     <meta name="twitter:image:alt" content="OVELIS — Personal Finance, Attendance, and Salary Tracker" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -82,7 +76,10 @@
         <header class="sticky top-0 z-30 w-full liquid-glass border-b border-black/[0.06] pt-[env(safe-area-inset-top,0px)]">
           <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
             <a href="/" class="inline-flex items-center gap-2.5 shrink-0 whitespace-nowrap rounded-lg">
-              <img src="/assets/branding/ovelis-logo.png" alt="OVELIS logo" width="32" height="32" loading="eager" fetchpriority="high" decoding="async" class="w-8 h-8 rounded-xl border border-black/[0.08] p-1 bg-white object-contain" />
+              <picture class="w-8 h-8 rounded-xl border border-black/[0.08] p-1 bg-white flex items-center justify-center shrink-0">
+                <source srcset="/assets/branding/ovelis-logo.webp" type="image/webp" />
+                <img src="/assets/branding/ovelis-logo.png" alt="OVELIS logo" width="32" height="32" loading="eager" fetchpriority="high" decoding="async" class="w-full h-full object-contain" />
+              </picture>
               <span class="text-[17px] font-semibold tracking-[-0.02em] text-[#1d1d1f]">OVELIS</span>
             </a>
             <nav aria-label="Page sections" class="hidden md:flex items-center gap-8 text-[13px] font-medium text-[#6e6e73]">
@@ -99,7 +96,7 @@
 
         <main class="flex-1">
           <section id="overview" class="max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 pt-14 sm:pt-24 lg:pt-28 pb-16 sm:pb-24 text-center">
-            <p class="text-[13px] font-semibold tracking-[-0.01em] text-[#0071e3] mb-3.5">OVELIS</p>
+            <p class="text-[13px] font-semibold tracking-[-0.01em] text-[#0062c4] mb-3.5">OVELIS</p>
             <h1 class="text-[clamp(2.25rem,5vw,4rem)] font-semibold tracking-[-0.032em] text-[#1d1d1f] leading-[1.06] max-w-3xl mx-auto">
               Your finances. Your work. One clear picture.
             </h1>
@@ -124,17 +121,17 @@
               </div>
               <div class="grid grid-cols-1 md:grid-cols-12 gap-5 lg:gap-6">
                 <article class="md:col-span-7 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 space-y-3">
-                  <p class="text-xs font-semibold text-[#0071e3]">Money</p>
+                  <p class="text-xs font-semibold text-[#0062c4]">Money</p>
                   <h3 class="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-[#1d1d1f] leading-snug">Expenses, income, and debt in clear view.</h3>
                   <p class="text-sm text-[#6e6e73] leading-relaxed">Log daily spending and income by category and payment method, and track money owed or receivable with remaining balances.</p>
                 </article>
                 <article class="md:col-span-5 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 space-y-3">
-                  <p class="text-xs font-semibold text-[#0071e3]">Work</p>
+                  <p class="text-xs font-semibold text-[#0062c4]">Work</p>
                   <h3 class="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-[#1d1d1f] leading-snug">Attendance and salary, aligned day by day.</h3>
                   <p class="text-sm text-[#6e6e73] leading-relaxed">Mark each day as Present (Full Day or Half Day), Absent, or Holiday, and calculate monthly earnings from your configured Daily Salary.</p>
                 </article>
                 <article class="md:col-span-5 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 space-y-3">
-                  <p class="text-xs font-semibold text-[#0071e3]">Goals</p>
+                  <p class="text-xs font-semibold text-[#0062c4]">Goals</p>
                   <h3 class="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-[#1d1d1f] leading-snug">Savings reserves, goals, and notes.</h3>
                   <p class="text-sm text-[#6e6e73] leading-relaxed">Keep dedicated savings deposits separate from everyday spending, follow goal milestones, and organize searchable personal notes.</p>
                 </article>
@@ -147,7 +144,7 @@
             </div>
           </section>
 
-          <section id="privacy" class="max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 py-16 sm:py-24 border-t border-black/[0.06]">
+          <section id="privacy" class="cv-section max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 py-16 sm:py-24 border-t border-black/[0.06]">
             <div class="max-w-xl mb-12">
               <h2 class="text-2xl sm:text-4xl font-semibold tracking-[-0.025em] text-[#1d1d1f]">Your data stays scoped to your account.</h2>
               <p class="mt-3 text-sm sm:text-base text-[#6e6e73] leading-relaxed">Built with authenticated access controls, preview-first AI actions, and portable exports.</p>
@@ -173,12 +170,15 @@
           </section>
         </main>
 
-        <footer class="bg-[#fbfbfd] border-t border-black/[0.06] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]">
+        <footer class="cv-section bg-[#fbfbfd] border-t border-black/[0.06] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]">
           <div class="max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 py-10 sm:py-12">
             <div class="grid grid-cols-1 md:grid-cols-12 gap-8">
               <div class="md:col-span-5 space-y-3">
                 <a href="/" class="inline-flex items-center gap-2.5">
-                  <img src="/assets/branding/ovelis-logo.png" alt="OVELIS logo" width="24" height="24" loading="lazy" decoding="async" class="w-6 h-6 rounded-lg border border-black/[0.08] p-0.5 bg-white object-contain" />
+                  <picture class="w-6 h-6 rounded-lg border border-black/[0.08] p-0.5 bg-white flex items-center justify-center shrink-0">
+                    <source srcset="/assets/branding/ovelis-logo.webp" type="image/webp" />
+                    <img src="/assets/branding/ovelis-logo.png" alt="OVELIS logo" width="24" height="24" loading="lazy" decoding="async" class="w-full h-full object-contain" />
+                  </picture>
                   <span class="text-sm font-semibold text-[#1d1d1f]">OVELIS</span>
                 </a>
                 <p class="text-xs text-[#6e6e73] max-w-xs leading-relaxed">Personal finance, attendance, and goal tracking in one focused workspace.</p>

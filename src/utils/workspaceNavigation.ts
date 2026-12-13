@@ -47,3 +47,19 @@ export function buildWorkspaceTabUrl(
   const basePath = pathname && pathname.startsWith('/') ? pathname : '/';
   return queryString ? `${basePath}?${queryString}` : basePath;
 }
+
+export const WORKSPACE_TAB_LABELS: Record<ActiveTab, string> = {
+  dashboard: 'Dashboard',
+  goals: 'Goals & Savings',
+  expenses: 'Expenses',
+  income: 'Income',
+  debt: 'Debt',
+  attendance: 'Work Attendance',
+  salary: 'Salary Management',
+  savings: 'Goals & Savings',
+  reports: 'Reports & Analytics',
+  notes: 'Notes',
+  calculator: 'Calculator',
+  'ai-agent': 'OVELIS AI',
+  settings: 'Settings'
+};

@@ -28,17 +28,20 @@ export const XOSLogo: React.FC<XOSLogoProps> = ({
     <div
       className={`bg-white border border-black/[0.08] flex items-center justify-center shrink-0 overflow-hidden shadow-xs ${box} ${className}`}
     >
-      <img
-        src="/assets/branding/ovelis-logo.png"
-        alt={alt}
-        width={px}
-        height={px}
-        loading={priority ? 'eager' : undefined}
-        fetchPriority={priority ? 'high' : undefined}
-        decoding="async"
-        draggable={false}
-        className="w-full h-full object-contain select-none"
-      />
+      <picture className="w-full h-full flex items-center justify-center">
+        <source srcSet="/assets/branding/ovelis-logo.webp" type="image/webp" />
+        <img
+          src="/assets/branding/ovelis-logo.png"
+          alt={alt}
+          width={px}
+          height={px}
+          loading={priority ? 'eager' : undefined}
+          fetchPriority={priority ? 'high' : undefined}
+          decoding="async"
+          draggable={false}
+          className="w-full h-full object-contain select-none"
+        />
+      </picture>
     </div>
   );
 };

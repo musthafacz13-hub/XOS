@@ -1,13 +1,19 @@
 # OVELIS
 
-> OVELIS is a personal finance, debt ledger, work attendance, daily salary, savings, goals, notes, and bilingual AI insights web application (PWA). Public marketing information lives at the root URL (`/`), while all workspace data is private and isolated per authenticated user.
+> OVELIS is a personal finance, debt ledger, work attendance, daily salary, savings, goals, notes, and bilingual AI insights web application (PWA). Public product documentation lives at the root URL, while all workspace data is private and isolated per authenticated user.
 
-## Canonical & Indexing Policy
+## Public Pages
 
-- Primary public page (indexable): `/`
-- Machine-readable summary: `/llms.txt`
-- XML Sitemap: `/sitemap.xml`
-- Robots policy: `/robots.txt`
+- [OVELIS Home](https://xos-chi.vercel.app/): Public product overview, feature highlights, and privacy architecture.
+- [Overview](https://xos-chi.vercel.app/#overview): Summary of personal finance, work attendance, and goal tracking in one workspace.
+- [Features](https://xos-chi.vercel.app/#features): Detailed breakdown of Money, Work, Goals, and OVELIS AI capabilities.
+- [OVELIS AI](https://xos-chi.vercel.app/#ovelis-ai): Bilingual English and Malayalam insights with confirmation-first draft previews.
+- [Privacy & Account Isolation](https://xos-chi.vercel.app/#privacy): Overview of row-level database isolation and portable local exports.
+- [XML Sitemap](https://xos-chi.vercel.app/sitemap.xml): Canonical indexable URLs for OVELIS.
+
+## Indexing Policy
+
+- Indexable public page: `/`
 - Non-indexable private/auth routes (`noindex, nofollow`): `/login`, `/signup`, `/magic-link`, `/forgot-password`, `/reset-password`, `/verify-email`, `/auth/callback`, and all authenticated workspace screens.
 
 ## Core Modules

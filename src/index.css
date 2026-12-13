@@ -121,6 +121,11 @@
   contain-intrinsic-size: auto 76px;
 }
 
+.cv-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+
 /* Minimal Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

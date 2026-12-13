@@ -8,6 +8,9 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, ExternalLink, Loader2, RotateCcw } from 'lucide-react';
+import { getTurnstileSiteKey, isTurnstileEnabled } from './turnstileConfig';
+
+export { getTurnstileSiteKey, isTurnstileEnabled };
 
 export type TurnstileAuthAction =
   | 'login'
@@ -59,19 +62,6 @@ const TURNSTILE_SCRIPT_SELECTOR = 'script[src^="https://challenges.cloudflare.co
 const TURNSTILE_LOAD_TIMEOUT_MS = 12000;
 
 let turnstileLoadPromise: Promise<TurnstileApi | null> | null = null;
-
-export function getTurnstileSiteKey(): string {
-  const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
-  const raw =
-    viteEnv?.VITE_TURNSTILE_SITE_KEY ??
-    (typeof process !== 'undefined' ? process.env?.VITE_TURNSTILE_SITE_KEY : undefined) ??
-    '';
-  return typeof raw === 'string' ? raw.trim() : '';
-}
-
-export function isTurnstileEnabled(): boolean {
-  return getTurnstileSiteKey().length > 0;
-}
 
 export function classifyTurnstileError(
   rawCode?: string | number | null,
@@ -455,6 +445,7 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
 
   return (
     <div
+      role="region"
       className={`pt-1 space-y-1.5 ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
       aria-label="Security verification"
       data-turnstile-status={status}
@@ -510,7 +501,7 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
               type="button"
               onClick={handleManualRetry}
               disabled={disabled}
-              className="inline-flex items-center gap-1 font-semibold text-[#0071e3] hover:text-[#0077ed] shrink-0 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 font-semibold text-[#0062c4] hover:text-[#0071e3] shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RotateCcw className="w-3 h-3" />
               <span>Retry</span>

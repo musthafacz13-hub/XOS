@@ -8,12 +8,62 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, Check, Menu, X } from 'lucide-react';
 import { XOSLogo } from '../common/XOSLogo';
 import { PWAInstallButton } from '../common/PWAInstallButton';
-import { BlurText } from '../ui/BlurText';
-import { XOSModuleIcon } from '../icons/XOSIcons';
 
 interface WelcomeViewProps {
   onNavigate: (view: 'login' | 'signup') => void;
 }
+
+const WelcomeModuleIcon: React.FC<{
+  name: 'expenses' | 'attendance' | 'goals' | 'ai-agent';
+  isHovered?: boolean;
+}> = ({ name, isHovered = false }) => {
+  const shared = {
+    width: 17,
+    height: 17,
+    viewBox: '0 0 20 20',
+    fill: 'none',
+    xmlns: 'http://www.w3.org/2000/svg',
+    'aria-hidden': true as const,
+    className: `shrink-0 transition-transform duration-200 ${isHovered ? 'scale-105' : ''}`
+  };
+
+  switch (name) {
+    case 'expenses':
+      return (
+        <svg {...shared}>
+          <rect x="2.5" y="4" width="15" height="12" rx="2.75" stroke="currentColor" strokeWidth="1.55" fill="currentColor" fillOpacity="0.16" />
+          <path d="M3 8.25H17" stroke="currentColor" strokeWidth="1.55" />
+          <path d="M12.5 11.25V14.25M12.5 14.25L10.75 12.6M12.5 14.25L14.25 12.6" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M6 12.75H8.5" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
+        </svg>
+      );
+    case 'attendance':
+      return (
+        <svg {...shared}>
+          <rect x="2.75" y="4" width="14.5" height="13.25" rx="2.75" stroke="currentColor" strokeWidth="1.55" fill="currentColor" fillOpacity="0.1" />
+          <path d="M6.5 2.5V5.25M13.5 2.5V5.25M3.25 7.75H16.75" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
+          <path d="M7.25 12.25L9.15 14L13 10.25" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'goals':
+      return (
+        <svg {...shared}>
+          <circle cx="10" cy="10" r="7.25" stroke="currentColor" strokeWidth="1.55" fill="currentColor" fillOpacity="0.08" />
+          <circle cx="10" cy="10" r="4.25" stroke="currentColor" strokeWidth="1.55" />
+          <circle cx="10" cy="10" r="1.5" fill="currentColor" />
+        </svg>
+      );
+    case 'ai-agent':
+      return (
+        <svg {...shared}>
+          <path d="M5.7 4.2C3.3 6.8 3.3 12.6 6.2 15.6" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
+          <path d="M14.3 5.2C16.7 7.8 16.7 13.4 13.8 16.1" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
+          <path d="M5.6 12.7C7.6 9.1 9.8 7.8 11.7 9.1C13 9.9 14 8.8 15 6.4" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="10" cy="4.4" r="1.35" fill="currentColor" />
+        </svg>
+      );
+  }
+};
 
 const SECTION_LINKS = [
   { href: '#overview', label: 'Overview' },
@@ -136,25 +186,17 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
           id="overview"
           className="scroll-mt-16 sm:scroll-mt-20 max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 pt-14 sm:pt-24 lg:pt-28 pb-16 sm:pb-24 text-center"
         >
-          <p className="text-[13px] font-semibold tracking-[-0.01em] text-[#0071e3] mb-3.5">
+          <p className="text-[13px] font-semibold tracking-[-0.01em] text-[#0062c4] dark:text-[#2997ff] mb-3.5">
             OVELIS
           </p>
 
           <h1 className="text-[clamp(2.25rem,5vw,4rem)] font-semibold tracking-[-0.032em] text-[#1d1d1f] leading-[1.06] [text-wrap:balance] max-w-3xl mx-auto">
-            <BlurText as="span" blurPx={8} distance={10} className="inline-block">
-              Your finances. Your work. One clear picture.
-            </BlurText>
+            Your finances. Your work. One clear picture.
           </h1>
 
-          <BlurText
-            as="p"
-            delay={0.08}
-            blurPx={6}
-            distance={8}
-            className="mt-5 text-base sm:text-[19px] text-[#6e6e73] font-normal leading-relaxed max-w-2xl mx-auto"
-          >
+          <p className="mt-5 text-base sm:text-[19px] text-[#6e6e73] font-normal leading-relaxed max-w-2xl mx-auto">
             Track expenses, income, debt, work attendance, daily salary, goals, savings, personal notes, and OVELIS AI in one personal workspace.
-          </BlurText>
+          </p>
 
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3.5">
             <a
@@ -196,8 +238,8 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                 className="md:col-span-7 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4] dark:hover:bg-[#1e2028]"
               >
                 <div className="space-y-3 max-w-lg">
-                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0071e3]">
-                    <XOSModuleIcon name="expenses" isActive isHovered={hoveredModule === 'money'} size={17} />
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0062c4] dark:text-[#2997ff]">
+                    <WelcomeModuleIcon name="expenses" isHovered={hoveredModule === 'money'} />
                     <span>Money</span>
                   </div>
                   <h3 className="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-[#1d1d1f] leading-snug">
@@ -230,8 +272,8 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                 className="md:col-span-5 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4] dark:hover:bg-[#1e2028]"
               >
                 <div className="space-y-3">
-                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0071e3]">
-                    <XOSModuleIcon name="attendance" isActive isHovered={hoveredModule === 'work'} size={17} />
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0062c4] dark:text-[#2997ff]">
+                    <WelcomeModuleIcon name="attendance" isHovered={hoveredModule === 'work'} />
                     <span>Work</span>
                   </div>
                   <h3 className="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-[#1d1d1f] leading-snug">
@@ -254,8 +296,8 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
                 className="md:col-span-5 rounded-3xl bg-[#f5f5f7] p-7 sm:p-9 flex flex-col justify-between gap-7 transition-colors hover:bg-[#efeff4] dark:hover:bg-[#1e2028]"
               >
                 <div className="space-y-3">
-                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0071e3]">
-                    <XOSModuleIcon name="goals" isActive isHovered={hoveredModule === 'goals'} size={17} />
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0062c4] dark:text-[#2997ff]">
+                    <WelcomeModuleIcon name="goals" isHovered={hoveredModule === 'goals'} />
                     <span>Goals</span>
                   </div>
                   <h3 className="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-[#1d1d1f] leading-snug">
@@ -280,7 +322,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
               >
                 <div className="space-y-3 max-w-lg">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#2997ff]">
-                    <XOSModuleIcon name="ai-agent" isActive isHovered={hoveredModule === 'ai-agent'} size={17} />
+                    <WelcomeModuleIcon name="ai-agent" isHovered={hoveredModule === 'ai-agent'} />
                     <span>OVELIS AI</span>
                   </div>
                   <h3 className="text-xl sm:text-[26px] font-semibold tracking-[-0.02em] text-white leading-snug">
@@ -310,7 +352,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
         </section>
 
         {/* Privacy & Data Controls */}
-        <section id="privacy" className="scroll-mt-16 sm:scroll-mt-20 max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 py-16 sm:py-24 border-t border-black/[0.06]">
+        <section id="privacy" className="cv-section scroll-mt-16 sm:scroll-mt-20 max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 py-16 sm:py-24 border-t border-black/[0.06]">
           <div className="max-w-xl mb-12">
             <h2 className="text-2xl sm:text-4xl font-semibold tracking-[-0.025em] text-[#1d1d1f] [text-wrap:balance]">
               Your data stays scoped to your account.
@@ -362,7 +404,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onNavigate }) => {
       </main>
 
       {/* Structured Apple-style Footer */}
-      <footer className="bg-[#fbfbfd] border-t border-black/[0.06] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]">
+      <footer className="cv-section bg-[#fbfbfd] border-t border-black/[0.06] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]">
         <div className="max-w-6xl mx-auto px-5 sm:px-6 lg:px-8 py-10 sm:py-12">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-8 lg:gap-10">
             <div className="md:col-span-5 space-y-3">

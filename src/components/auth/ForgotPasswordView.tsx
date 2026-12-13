@@ -271,7 +271,7 @@ export const ForgotPasswordView: React.FC<ForgotPasswordViewProps> = ({ onNaviga
               type="button"
               disabled={loading}
               onClick={() => onNavigate('login')}
-              className="font-semibold text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer disabled:opacity-50"
+              className="font-semibold text-[#0062c4] hover:text-[#0071e3] hover:underline cursor-pointer disabled:opacity-50"
             >
               Back to Login
             </button>

@@ -4,8 +4,7 @@
  */
 import React, { createContext, useContext, useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured, supabaseUrl, supabaseAnonKey } from '../services/supabase';
-import { repository } from '../services/repository';
+import { isSupabaseConfigured, supabaseUrl, supabaseAnonKey } from '../services/supabaseConfig';
 import { apiOptimization } from '../services/apiClient';
 import {
   clearAuthUrlParams,
@@ -15,7 +14,28 @@ import {
   sanitizeAuthErrorMessage
 } from '../utils/authValidation';
 import { createThrottledRefreshTrigger } from '../utils/refreshScheduler';
-import { isTurnstileEnabled } from '../components/auth/TurnstileWidget';
+import { isTurnstileEnabled } from '../components/auth/turnstileConfig';
+
+let supabaseModulePromise: Promise<typeof import('../services/supabase')> | null = null;
+function loadSupabaseModule(): Promise<typeof import('../services/supabase')> {
+  if (!supabaseModulePromise) {
+    supabaseModulePromise = import('../services/supabase');
+  }
+  return supabaseModulePromise;
+}
+
+let repositoryModulePromise: Promise<typeof import('../services/repository')> | null = null;
+function loadRepositoryModule(): Promise<typeof import('../services/repository')> {
+  if (!repositoryModulePromise) {
+    repositoryModulePromise = import('../services/repository');
+  }
+  return repositoryModulePromise;
+}
+
+const authRuntimeActivators = new Set<() => void>();
+export function preloadAuthRuntime(): void {
+  authRuntimeActivators.forEach((activate) => activate());
+}
 
 const MAX_CLIENT_GATEWAY_TIMEOUT_MS = 15000;
 const SUPABASE_PKCE_VERIFIER_STORAGE_KEY = 'xos_auth_session-code-verifier';
@@ -383,19 +403,48 @@ export interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function hasPendingAuthSessionOrCallback(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname || '/';
+  if (pathname === '/auth/callback' || pathname.startsWith('/auth/')) {
+    return true;
+  }
+  const search = window.location.search || '';
+  const hash = window.location.hash || '';
+  if (/[?&#](code|access_token|refresh_token|error|token_hash|type)=/i.test(`${search}${hash}`)) {
+    return true;
+  }
+  try {
+    return Boolean(window.localStorage?.getItem('xos_auth_session'));
+  } catch {
+    return false;
+  }
+}
+
+function isNonWelcomeEntryPath(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+  return pathname !== '/' && pathname !== '/index.html';
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(() =>
+    isSupabaseConfigured && hasPendingAuthSessionOrCallback()
+  );
   const [initError, setInitError] = useState<string | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
 
   const inFlightHydrationRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
   const completedUserIdRef = useRef<string | null>(null);
   const mountedRef = useRef<boolean>(true);
+  const runtimeActivatedRef = useRef<boolean>(false);
+  const authSubscriptionRef = useRef<{ unsubscribe: () => void } | null>(null);
 
   // Apply auth email & fallback display name/avatar AFTER DB hydration without overwriting persisted profile
-  const applyAuthProfileFallback = useCallback((u: User) => {
+  const applyAuthProfileFallback = useCallback(async (u: User) => {
+    const { repository } = await loadRepositoryModule();
     const currentSettings = repository.getSettings();
     const meta = u.user_metadata || {};
     const metaDisplayName =
@@ -435,7 +484,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const ensureUserHydrated = useCallback((u: User): Promise<void> => {
     if (!isSupabaseConfigured || !u?.id) return Promise.resolve();
 
-    if (completedUserIdRef.current === u.id && repository.getActiveUserId() === u.id) {
+    if (completedUserIdRef.current === u.id) {
       return Promise.resolve();
     }
 
@@ -443,22 +492,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return inFlightHydrationRef.current.promise;
     }
 
-    const previousUserId = repository.getActiveUserId();
-    if (previousUserId && previousUserId !== u.id) {
-      repository.clearUserData();
-    } else if (completedUserIdRef.current && completedUserIdRef.current !== u.id) {
-      repository.clearUserData();
-    }
-
-    completedUserIdRef.current = null;
-    repository.setActiveUserId(u.id);
-
     let promise!: Promise<void>;
     promise = (async () => {
       try {
+        const { repository } = await loadRepositoryModule();
+        if (completedUserIdRef.current === u.id && repository.getActiveUserId() === u.id) {
+          return;
+        }
+        const previousUserId = repository.getActiveUserId();
+        if (previousUserId && previousUserId !== u.id) {
+          repository.clearUserData();
+        } else if (completedUserIdRef.current && completedUserIdRef.current !== u.id) {
+          repository.clearUserData();
+        }
+
+        completedUserIdRef.current = null;
+        repository.setActiveUserId(u.id);
+
         const result = await repository.fetchAllUserData(u.id);
         if (!result.stale && repository.getActiveUserId() === u.id) {
-          applyAuthProfileFallback(u);
+          await applyAuthProfileFallback(u);
           completedUserIdRef.current = u.id;
         }
       } finally {
@@ -483,10 +536,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (mountedRef.current) {
       setInitError(null);
-      setLoading(true);
+      if (hasPendingAuthSessionOrCallback()) {
+        setLoading(true);
+      }
     }
 
     try {
+      const { supabase } = await loadSupabaseModule();
       const { data: { session: initialSession }, error } = await apiOptimization.coalesce(
         'auth:initial_session',
         async () => supabase.auth.getSession()
@@ -518,7 +574,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [ensureUserHydrated]);
 
-  // Initialize session and listen for auth changes (never await DB calls inside onAuthStateChange!)
+  const activateAuthRuntime = useCallback(async () => {
+    if (!isSupabaseConfigured || !mountedRef.current || runtimeActivatedRef.current) {
+      return;
+    }
+    runtimeActivatedRef.current = true;
+    try {
+      const { supabase } = await loadSupabaseModule();
+      if (!mountedRef.current) return;
+
+      // Listen to auth events synchronously; reactive effect below handles hydration outside callback tick
+      const { data: { subscription } } = supabase.auth.onAuthStateChange((event, currentSession) => {
+        if (!mountedRef.current) return;
+
+        if (event === 'PASSWORD_RECOVERY' && currentSession) {
+          setIsPasswordRecovery(true);
+        }
+
+        if (event === 'SIGNED_OUT' || !currentSession) {
+          completedUserIdRef.current = null;
+          inFlightHydrationRef.current = null;
+          setSession(null);
+          setUser(null);
+          setIsPasswordRecovery(false);
+          apiOptimization.invalidateCache();
+          void loadRepositoryModule().then(({ repository }) => repository.clearUserData());
+          setLoading(false);
+          return;
+        }
+
+        setSession(currentSession);
+        setUser(currentSession.user);
+        setInitError(null);
+      });
+      authSubscriptionRef.current = subscription;
+
+      await initializeSession();
+    } catch {
+      runtimeActivatedRef.current = false;
+      if (mountedRef.current && hasPendingAuthSessionOrCallback()) {
+        setInitError('Unable to connect to your workspace right now. Check your connection and try again.');
+        setLoading(false);
+      }
+    }
+  }, [initializeSession]);
+
+  // Initialize session on mount when a session/callback exists or non-welcome auth route is active;
+  // defer heavy Supabase/repository boot on anonymous public landing page until navigation or sign-in.
   useEffect(() => {
     mountedRef.current = true;
 
@@ -529,38 +631,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    // Listen to auth events synchronously; reactive effect below handles hydration outside callback tick
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, currentSession) => {
-      if (!mountedRef.current) return;
+    const triggerActivation = () => {
+      void activateAuthRuntime();
+    };
+    authRuntimeActivators.add(triggerActivation);
 
-      if (event === 'PASSWORD_RECOVERY' && currentSession) {
-        setIsPasswordRecovery(true);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === 'xos_auth_session' && event.newValue) {
+        triggerActivation();
       }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', handleStorage);
+    }
 
-      if (event === 'SIGNED_OUT' || !currentSession) {
-        completedUserIdRef.current = null;
-        inFlightHydrationRef.current = null;
-        setSession(null);
-        setUser(null);
-        setIsPasswordRecovery(false);
-        apiOptimization.invalidateCache();
-        repository.clearUserData();
-        setLoading(false);
-        return;
-      }
-
-      setSession(currentSession);
-      setUser(currentSession.user);
-      setInitError(null);
-    });
-
-    initializeSession();
+    if (hasPendingAuthSessionOrCallback() || isNonWelcomeEntryPath()) {
+      triggerActivation();
+    }
 
     return () => {
       mountedRef.current = false;
-      subscription.unsubscribe();
+      authRuntimeActivators.delete(triggerActivation);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', handleStorage);
+      }
+      authSubscriptionRef.current?.unsubscribe();
+      authSubscriptionRef.current = null;
     };
-  }, [ensureUserHydrated, initializeSession]);
+  }, [activateAuthRuntime]);
 
   // Hydrate whenever authenticated user ID transitions (coalesced; skips TOKEN_REFRESHED for same user.id)
   useEffect(() => {
@@ -582,6 +680,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const activeId = user.id;
     const refreshTrigger = createThrottledRefreshTrigger({
       onRefresh: async () => {
+        const { repository } = await loadRepositoryModule();
         if (!mountedRef.current || repository.getActiveUserId() !== activeId) {
           return;
         }
@@ -614,6 +713,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
     }
+    void activateAuthRuntime();
+    const { supabase } = await loadSupabaseModule();
     const cleanEmail = normalizeAuthEmail(email);
     let credentialDigest = 5381;
     const rawCredential = `${cleanEmail}\0${password}`;
@@ -635,7 +736,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       })
     );
-  }, [ensureUserHydrated]);
+  }, [activateAuthRuntime, ensureUserHydrated]);
 
   const loginWithGoogle = useCallback(async () => {
     if (!isSupabaseConfigured) {
@@ -646,6 +747,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return apiOptimization.coalesce('auth:oauth:google', async () => {
       try {
+        void activateAuthRuntime();
+        const { supabase } = await loadSupabaseModule();
         const redirectTo = getValidatedOAuthRedirectUrl();
         const { data, error } = await supabase.auth.signInWithOAuth({
           provider: 'google',
@@ -670,7 +773,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { error: sanitizeAuthErrorMessage(err) || 'Unable to connect to Google sign-in.' };
       }
     });
-  }, []);
+  }, [activateAuthRuntime]);
 
   const signUpWithEmail = useCallback(async (email: string, password: string, fullName: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
@@ -682,6 +785,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Coalesce duplicate in-flight registration attempts
     return apiOptimization.coalesce(`auth:signup:${cleanEmail}`, async () => {
       try {
+        void activateAuthRuntime();
+        const { supabase } = await loadSupabaseModule();
         const redirectUrl = getValidatedOAuthRedirectUrl();
         if (shouldUseAuthGateway()) {
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
@@ -765,7 +870,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { error: sanitizeAuthErrorMessage(err) || 'Registration failed.' };
       }
     });
-  }, [ensureUserHydrated]);
+  }, [activateAuthRuntime, ensureUserHydrated]);
 
   const loginWithMagicLink = useCallback(async (email: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
@@ -773,6 +878,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
     }
+
+    void activateAuthRuntime();
+    const { supabase } = await loadSupabaseModule();
 
     // Active-session guard: NEVER send OTP/Magic Link emails if the user already has a valid session
     try {
@@ -870,7 +978,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { error: sanitizeAuthErrorMessage(err) || 'Failed to send magic link.' };
       }
     });
-  }, []);
+  }, [activateAuthRuntime]);
 
   const resendVerificationEmail = useCallback(async (email: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
@@ -878,6 +986,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).'
       };
     }
+
+    void activateAuthRuntime();
+    const { supabase } = await loadSupabaseModule();
 
     // Active-session guard: NEVER resend verification OTP if a session is already authenticated
     try {
@@ -963,7 +1074,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { error: sanitizeAuthErrorMessage(err) || 'Failed to resend verification email.' };
       }
     });
-  }, []);
+  }, [activateAuthRuntime]);
 
   const requestPasswordReset = useCallback(async (email: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
@@ -982,6 +1093,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return apiOptimization.coalesce(`auth:reset:${cleanEmail}`, async () => {
       try {
+        void activateAuthRuntime();
+        const { supabase } = await loadSupabaseModule();
         const redirectUrl = `${getValidatedOAuthRedirectUrl()}?type=recovery`;
         if (shouldUseAuthGateway()) {
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
@@ -1029,7 +1142,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { error: sanitizeAuthErrorMessage(err) || 'Failed to send reset link.' };
       }
     });
-  }, []);
+  }, [activateAuthRuntime]);
 
   const updatePassword = useCallback(async (newPassword: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
@@ -1044,6 +1157,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     return apiOptimization.coalesce('auth:update_password', async () => {
       try {
+        const { supabase } = await loadSupabaseModule();
         if (shouldUseAuthGateway()) {
           if (isTurnstileEnabled() && !captchaToken?.trim()) {
             return { error: 'Please complete the security verification check before updating your password.' };
@@ -1086,6 +1200,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signOut = useCallback(async () => {
     try {
       if (isSupabaseConfigured) {
+        const { supabase } = await loadSupabaseModule();
         await supabase.auth.signOut();
       }
     } catch (err) {
@@ -1099,6 +1214,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(null);
       setIsPasswordRecovery(false);
       apiOptimization.invalidateCache();
+      const { repository } = await loadRepositoryModule();
       repository.clearUserData();
       clearAuthUrlParams();
     }
@@ -1107,6 +1223,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshSession = useCallback(async (): Promise<Session | null> => {
     if (!isSupabaseConfigured) return null;
     try {
+      const { supabase } = await loadSupabaseModule();
       const { data, error } = await supabase.auth.refreshSession();
       if (error || !data?.session || !data?.user) {
         return null;

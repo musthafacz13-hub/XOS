@@ -55,6 +55,17 @@
       "status": "draft",
       "preparedAt": "2026-12-12T11:50:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-13-mobile-speed-accessibility-optimization",
+      "versionNumber": null,
+      "title": "Mobile Speed, Accessibility & Discovery Improvements",
+      "description": "Dramatically sped up mobile page loads, fixed color contrast and accessibility attributes across public and sign-in pages, and updated discovery manifests for AI assistants and browsers.",
+      "updateType": "Feature Improved",
+      "changelogDetails": "- Removed render-blocking fonts and heavy upfront downloads so the OVELIS home page appears immediately on mobile connections.\n- Added a lightweight WebP logo asset and separated workspace scripts from the public landing page.\n- Fixed text color contrast and accessibility region labels across the welcome, sign-in, sign-up, magic link, password recovery, and 404 screens.\n- Updated public navigation links and resource discovery files for search and AI browsing.",
+      "status": "draft",
+      "preparedAt": "2026-12-13T11:00:00.000Z",
+      "publishedAt": null
     }
   ]
 }

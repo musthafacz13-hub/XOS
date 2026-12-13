@@ -1,16 +1,10 @@
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import { ActiveTab, NAV_ITEMS, Sidebar } from './components/layout/Sidebar';
-import { Header } from './components/layout/Header';
-import { MobileBottomNav } from './components/layout/MobileBottomNav';
+import type { ActiveTab } from './components/layout/Sidebar';
 import { WelcomeView } from './components/welcome/WelcomeView';
-import { SplashScreen } from './components/common/SplashScreen';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider, preloadAuthRuntime, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
-import { useAppUpdates } from './hooks/useAppUpdates';
-import { useXOSData } from './hooks/useXOSData';
 import { clearAuthUrlParams } from './utils/authValidation';
 import {
   applySeoConfig,
@@ -23,8 +17,18 @@ import {
 } from './utils/seo';
 import {
   buildWorkspaceTabUrl,
-  resolveWorkspaceTabFromSearch
+  resolveWorkspaceTabFromSearch,
+  WORKSPACE_TAB_LABELS
 } from './utils/workspaceNavigation';
+
+const SplashScreen = lazy(() =>
+  import('./components/common/SplashScreen').then(m => ({ default: m.SplashScreen }))
+);
+const AuthenticatedWorkspaceShell = lazy(() =>
+  import('./components/workspace/AuthenticatedWorkspaceShell').then(m => ({
+    default: m.AuthenticatedWorkspaceShell
+  }))
+);
 
 // Lazy-loaded Workspace Views
 const DashboardView = lazy(() =>
@@ -87,12 +91,6 @@ const AuthCallbackView = lazy(() =>
   import('./components/auth/AuthCallbackView').then(m => ({ default: m.AuthCallbackView }))
 );
 
-const QuickActionModal = lazy(() =>
-  import('./components/modals/QuickActionModal').then(m => ({ default: m.QuickActionModal }))
-);
-const AppUpdatesInboxModal = lazy(() =>
-  import('./components/updates/AppUpdatesInboxModal').then(m => ({ default: m.AppUpdatesInboxModal }))
-);
 const NotFoundView = lazy(() =>
   import('./components/common/NotFoundView').then(m => ({ default: m.NotFoundView }))
 );
@@ -119,10 +117,7 @@ const WorkspaceViewFallback: React.FC = () => (
   </div>
 );
 
-const TAB_TRANSITION = { duration: 0.18, ease: [0.22, 1, 0.36, 1] as const };
-
 function XOSApplication() {
-  const data = useXOSData();
   const { user, loading, initError, retryInitialization, dismissInitError, isPasswordRecovery, markPasswordRecovery } = useAuth();
 
   // Authentication & Public Navigation State
@@ -130,6 +125,12 @@ function XOSApplication() {
     if (typeof window === 'undefined') return 'welcome';
     return resolveAuthRouteFromLocation(window.location);
   });
+
+  useEffect(() => {
+    if (authRoute !== 'welcome') {
+      preloadAuthRuntime();
+    }
+  }, [authRoute]);
 
   // Normalize /index.html or trailing slash duplicate URLs and sync browser Back/Forward
   useEffect(() => {
@@ -176,21 +177,6 @@ function XOSApplication() {
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
   const [hasOpenedQuickAction, setHasOpenedQuickAction] = useState(false);
   const [quickActionDefault, setQuickActionDefault] = useState<'expense' | 'income' | 'attendance' | 'goal' | 'savings'>('expense');
-
-  // Centralized App Updates Inbox State
-  const appUpdates = useAppUpdates(user?.id);
-  const [isInboxOpen, setIsInboxOpen] = useState(false);
-  const [hasOpenedInbox, setHasOpenedInbox] = useState(false);
-
-  const handleOpenInbox = useCallback(() => {
-    setHasOpenedInbox(true);
-    setIsInboxOpen(true);
-    void appUpdates.refresh();
-  }, [appUpdates]);
-
-  const handleCloseInbox = useCallback(() => {
-    setIsInboxOpen(false);
-  }, []);
 
   const handleOpenQuickAction = useCallback((action: 'expense' | 'income' | 'attendance' | 'goal' | 'savings' = 'expense') => {
     setQuickActionDefault(action);
@@ -314,12 +300,7 @@ function XOSApplication() {
       applySeoConfig(getPublicOrAuthSeoConfig(authRoute));
       return;
     }
-    const navLabel =
-      activeTab === 'ai-agent'
-        ? 'OVELIS AI'
-        : activeTab === 'savings'
-          ? 'Goals & Savings'
-          : NAV_ITEMS.find(item => item.id === activeTab)?.label || 'Dashboard';
+    const navLabel = WORKSPACE_TAB_LABELS[activeTab] || 'Dashboard';
     applySeoConfig(getWorkspaceSeoConfig(navLabel));
   }, [loading, showingAuthScreen, authRoute, activeTab]);
 
@@ -328,11 +309,13 @@ function XOSApplication() {
     return (
       <>
         <OfflineIndicator />
-        <SplashScreen
-          error={initError}
-          onRetry={retryInitialization}
-          onContinue={dismissInitError}
-        />
+        <Suspense fallback={<AuthRouteFallback />}>
+          <SplashScreen
+            error={initError}
+            onRetry={retryInitialization}
+            onContinue={dismissInitError}
+          />
+        </Suspense>
       </>
     );
   }
@@ -343,7 +326,6 @@ function XOSApplication() {
       <>
         <OfflineIndicator />
         <Suspense fallback={<AuthRouteFallback />}>
-        <AnimatePresence mode="wait">
           {authRoute === 'welcome' && (
             <WelcomeView 
               key="welcome" 
@@ -416,7 +398,6 @@ function XOSApplication() {
               onNavigateLogin={navigateLogin}
             />
           )}
-        </AnimatePresence>
       </Suspense>
       </>
     );
@@ -426,35 +407,21 @@ function XOSApplication() {
   return (
     <div className="min-h-screen min-h-[100dvh] flex flex-col bg-white text-[#1d1d1f] antialiased">
       <OfflineIndicator />
-
-      {/* Global Top App Header (Unified across Desktop & Mobile) */}
-      <Header
-        hasUnreadUpdates={appUpdates.hasUnread}
-        onOpenInbox={handleOpenInbox}
-      />
-
-      <div className="flex-1 flex min-w-0">
-        {/* Desktop Sidebar */}
-        <Sidebar
+      <Suspense fallback={<AuthRouteFallback />}>
+        <AuthenticatedWorkspaceShell
+          userId={user?.id}
           activeTab={activeTab}
-          setActiveTab={handleSelectTab}
+          onSelectTab={handleSelectTab}
           collapsed={collapsed}
           setCollapsed={setCollapsed}
-          settings={data.settings}
-        />
-
-        {/* Main Workspace Frame */}
-        <div className="flex-1 flex flex-col min-w-0 pb-32 md:pb-8 print:pb-0">
-          {/* Workspace Body Content with Instant-Mount GPU-Composited Transitions */}
+          isQuickActionOpen={isQuickActionOpen}
+          hasOpenedQuickAction={hasOpenedQuickAction}
+          quickActionDefault={quickActionDefault}
+          onCloseQuickAction={handleCloseQuickAction}
+        >
           <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto relative overflow-x-clip print:p-0 print:max-w-none print:overflow-visible">
             <Suspense fallback={<WorkspaceViewFallback />}>
-              <motion.div
-                key={activeTab}
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={TAB_TRANSITION}
-                className="w-full"
-              >
+              <div key={activeTab} className="w-full">
                 {activeTab === 'dashboard' && (
                   <DashboardView
                     onOpenQuickAction={handleOpenQuickAction}
@@ -473,45 +440,11 @@ function XOSApplication() {
                 {activeTab === 'calculator' && <CalculatorView />}
                 {activeTab === 'ai-agent' && <AiAgentView onActivityChange={setIsAiActive} />}
                 {activeTab === 'settings' && <SettingsView />}
-              </motion.div>
+              </div>
             </Suspense>
           </main>
-
-          {/* Mobile Navigation Bar */}
-          <MobileBottomNav
-            activeTab={activeTab}
-            setActiveTab={handleSelectTab}
-            settings={data.settings}
-          />
-        </div>
-      </div>
-
-      {/* Dashboard Quick Action Modal (Lazy-loaded on first open) */}
-      {hasOpenedQuickAction && (
-        <Suspense fallback={null}>
-          <QuickActionModal
-            isOpen={isQuickActionOpen}
-            onClose={handleCloseQuickAction}
-            defaultAction={quickActionDefault}
-          />
-        </Suspense>
-      )}
-
-      {/* Centralized App Updates Inbox Modal (Lazy-loaded on first open) */}
-      {hasOpenedInbox && (
-        <Suspense fallback={null}>
-          <AppUpdatesInboxModal
-            isOpen={isInboxOpen}
-            onClose={handleCloseInbox}
-            updates={appUpdates.updates}
-            hasUnread={appUpdates.hasUnread}
-            isLoading={appUpdates.isLoading}
-            error={appUpdates.error}
-            onMarkAsRead={appUpdates.markAsRead}
-            onMarkAllAsRead={appUpdates.markAllAsRead}
-          />
-        </Suspense>
-      )}
+        </AuthenticatedWorkspaceShell>
+      </Suspense>
     </div>
   );
 }

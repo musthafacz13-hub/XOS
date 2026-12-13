@@ -189,7 +189,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
           <div className="absolute inset-0 flex items-center">
             <div className="w-full border-t border-black/[0.06]" />
           </div>
-          <span className="relative px-3 bg-white text-[11px] font-medium text-[#86868b]">
+          <span className="relative px-3 bg-white text-[11px] font-medium text-[#6e6e73]">
             or continue with email
           </span>
         </div>
@@ -229,7 +229,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
               type="button"
               disabled={isBusy}
               onClick={() => onNavigate('forgot-password')}
-              className="text-xs text-[#0071e3] hover:text-[#0077ed] transition-colors font-medium cursor-pointer disabled:opacity-50 py-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
+              className="text-xs text-[#0062c4] hover:text-[#0071e3] transition-colors font-medium cursor-pointer disabled:opacity-50 py-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]"
             >
               Forgot password?
             </button>
@@ -314,7 +314,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigate, onSuccess }) =
             type="button"
             disabled={isBusy}
             onClick={() => onNavigate('signup')}
-            className="font-semibold text-[#0071e3] hover:text-[#0077ed] hover:underline cursor-pointer disabled:opacity-50"
+            className="font-semibold text-[#0062c4] hover:text-[#0071e3] hover:underline cursor-pointer disabled:opacity-50"
           >
             Create an Account
           </button>
