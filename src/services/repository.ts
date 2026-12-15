@@ -3074,6 +3074,17 @@ export const repository = {
     notifyListeners();
   },
 
+  applyConfirmedExpenseRow(rawExpenseRow: Record<string, any>): Expense {
+    const confirmedExpense = mapExpenseRow(rawExpenseRow);
+    memoryState.expenses = deduplicateById([
+      confirmedExpense,
+      ...memoryState.expenses.filter(e => e.id !== confirmedExpense.id)
+    ]);
+    invalidateDashboardPeriodCache(true);
+    notifyListeners();
+    return confirmedExpense;
+  },
+
   async addExpense(expense: Omit<Expense, 'id' | 'createdAt'>): Promise<Expense> {
     const trimmedTitle = String(expense.title || '').trim();
     if (!trimmedTitle) {

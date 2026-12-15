@@ -13,6 +13,11 @@ import {
 } from '../types';
 import { DashboardDateFilterPreset } from '../utils/dateRangeFilter';
 import { Note } from '../types/notes';
+import {
+  MonthlyExpensePromptState,
+  MonthlyExpenseSuggestion,
+  MonthlyExpenseSuggestionLog
+} from '../types/monthlySuggestions';
 import { AiChatMessage, AiConversation } from './ai/chatHistoryTypes';
 
 export const OFFLINE_CACHE_DB_NAME = 'ovelis_offline_cache_v1';
@@ -64,6 +69,18 @@ export interface OfflineUserCacheRecord {
     conversations: AiConversation[];
     messagesByConversation: Record<string, AiChatMessage[]>;
   } | null;
+  monthlySuggestions?: {
+    syncedAt: string;
+    suggestions: MonthlyExpenseSuggestion[];
+    logs: MonthlyExpenseSuggestionLog[];
+    promptStates: MonthlyExpensePromptState[];
+  } | null;
+}
+
+export interface OfflineMonthlySuggestionsSnapshot {
+  suggestions: MonthlyExpenseSuggestion[];
+  logs: MonthlyExpenseSuggestionLog[];
+  promptStates: MonthlyExpensePromptState[];
 }
 
 export interface OfflineModuleAvailability {
@@ -76,6 +93,8 @@ export interface OfflineModuleAvailability {
   appUpdatesSyncedAt: string | null;
   hasAiChat: boolean;
   aiChatSyncedAt: string | null;
+  hasMonthlySuggestions: boolean;
+  monthlySuggestionsSyncedAt: string | null;
   dashboardPeriodKeys: string[];
 }
 
@@ -160,7 +179,8 @@ function createEmptyRecord(userId: string): OfflineUserCacheRecord {
     dashboardPeriods: {},
     notes: null,
     appUpdates: null,
-    aiChat: null
+    aiChat: null,
+    monthlySuggestions: null
   };
 }
 
@@ -264,6 +284,23 @@ function validateCacheRecord(raw: unknown, expectedUserId: string): OfflineUserC
     };
   }
 
+  let validatedMonthlySuggestions: OfflineUserCacheRecord['monthlySuggestions'] = null;
+  if (
+    rec.monthlySuggestions &&
+    typeof rec.monthlySuggestions === 'object' &&
+    typeof rec.monthlySuggestions.syncedAt === 'string' &&
+    Array.isArray(rec.monthlySuggestions.suggestions) &&
+    Array.isArray(rec.monthlySuggestions.logs) &&
+    Array.isArray(rec.monthlySuggestions.promptStates)
+  ) {
+    validatedMonthlySuggestions = {
+      syncedAt: rec.monthlySuggestions.syncedAt,
+      suggestions: rec.monthlySuggestions.suggestions,
+      logs: rec.monthlySuggestions.logs,
+      promptStates: rec.monthlySuggestions.promptStates
+    };
+  }
+
   return {
     userId: expectedUserId,
     cacheVersion: OFFLINE_CACHE_VERSION,
@@ -272,7 +309,8 @@ function validateCacheRecord(raw: unknown, expectedUserId: string): OfflineUserC
     dashboardPeriods: validatedDashboardPeriods,
     notes: validatedNotes,
     appUpdates: validatedUpdates,
-    aiChat: validatedAiChat
+    aiChat: validatedAiChat,
+    monthlySuggestions: validatedMonthlySuggestions
   };
 }
 
@@ -462,6 +500,8 @@ export function getModuleAvailability(record: OfflineUserCacheRecord | null): Of
       appUpdatesSyncedAt: null,
       hasAiChat: false,
       aiChatSyncedAt: null,
+      hasMonthlySuggestions: false,
+      monthlySuggestionsSyncedAt: null,
       dashboardPeriodKeys: []
     };
   }
@@ -475,6 +515,8 @@ export function getModuleAvailability(record: OfflineUserCacheRecord | null): Of
     appUpdatesSyncedAt: record.appUpdates?.syncedAt ?? null,
     hasAiChat: Boolean(record.aiChat),
     aiChatSyncedAt: record.aiChat?.syncedAt ?? null,
+    hasMonthlySuggestions: Boolean(record.monthlySuggestions),
+    monthlySuggestionsSyncedAt: record.monthlySuggestions?.syncedAt ?? null,
     dashboardPeriodKeys: Object.keys(record.dashboardPeriods || {})
   };
 }
@@ -733,6 +775,47 @@ export const offlineCache = {
     return {
       syncedAt: rec.aiChat.syncedAt,
       items: msgs.filter(m => !m.userId || m.userId === userId)
+    };
+  },
+
+  async saveMonthlySuggestions(
+    userId: string,
+    payload: OfflineMonthlySuggestionsSnapshot
+  ): Promise<string | null> {
+    if (!userId) return null;
+    const syncedAt = new Date().toISOString();
+    await enqueueUserMutation(userId, async () => {
+      const existing = (await readSafeRecord(userId)) || createEmptyRecord(userId);
+      const userSuggestions = payload.suggestions.filter(s => !s.userId || s.userId === userId);
+      const userLogs = payload.logs.filter(l => !l.userId || l.userId === userId);
+      const userPromptStates = payload.promptStates.filter(p => !p.userId || p.userId === userId);
+      const next: OfflineUserCacheRecord = {
+        ...existing,
+        userId,
+        cacheVersion: OFFLINE_CACHE_VERSION,
+        lastSyncedAt: pickLatestIso(existing.lastSyncedAt, syncedAt),
+        monthlySuggestions: {
+          syncedAt,
+          suggestions: stripForbiddenKeys(userSuggestions),
+          logs: stripForbiddenKeys(userLogs),
+          promptStates: stripForbiddenKeys(userPromptStates)
+        }
+      };
+      await activeAdapter.put(userId, next);
+    });
+    return syncedAt;
+  },
+
+  async loadMonthlySuggestions(
+    userId: string
+  ): Promise<(OfflineMonthlySuggestionsSnapshot & { syncedAt: string }) | null> {
+    const rec = await readSafeRecord(userId);
+    if (!rec?.monthlySuggestions) return null;
+    return {
+      syncedAt: rec.monthlySuggestions.syncedAt,
+      suggestions: rec.monthlySuggestions.suggestions.filter(s => !s.userId || s.userId === userId),
+      logs: rec.monthlySuggestions.logs.filter(l => !l.userId || l.userId === userId),
+      promptStates: rec.monthlySuggestions.promptStates.filter(p => !p.userId || p.userId === userId)
     };
   },
 

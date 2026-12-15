@@ -11,8 +11,10 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useConnectivity } from '../../hooks/useOnlineStatus';
+import { useMonthlySuggestions } from '../../hooks/useMonthlySuggestions';
 import { useXOSData } from '../../hooks/useXOSData';
 import { DateRangeFilter } from '../../types';
+import { shouldAutoOpenMonthlySuggestionsPopup } from '../../utils/monthlySuggestions';
 import {
   buildDashboardRecentActivity,
   calculateAttendanceStats,
@@ -30,6 +32,9 @@ import { EmptyState } from '../common/EmptyState';
 import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import { XOSModuleIcon } from '../icons/XOSIcons';
 import { DashboardDateFilterControl } from '../layout/DashboardDateFilterControl';
+import { MonthlySuggestionsDashboardCard } from '../monthly-suggestions/MonthlySuggestionsDashboardCard';
+import { MonthlySuggestionsManagerModal } from '../monthly-suggestions/MonthlySuggestionsManagerModal';
+import { MonthlySuggestionsPopupModal } from '../monthly-suggestions/MonthlySuggestionsPopupModal';
 import {
   MetricCard,
   PageHeader,
@@ -56,6 +61,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const { fetchDashboardPeriodData, dashboardPeriod } = data;
   const periodRevision = dashboardPeriod.revision;
   const isSupabaseBackend = data.backendStatus.persistenceMode === 'supabase';
+  const monthlySuggestions = useMonthlySuggestions();
+  const [isMonthlyPopupOpen, setIsMonthlyPopupOpen] = useState(false);
+  const [isMonthlyManagerOpen, setIsMonthlyManagerOpen] = useState(false);
+  const [monthlyNotice, setMonthlyNotice] = useState<string | null>(null);
+  const autoPromptAttemptedKeyRef = React.useRef<string | null>(null);
+
+  const addedSuggestionIdsForMonth = useMemo(
+    () =>
+      new Set(
+        monthlySuggestions.addedItems.map(item => item.suggestion.id)
+      ),
+    [monthlySuggestions.addedItems]
+  );
+
+  useEffect(() => {
+    setMonthlyNotice(null);
+  }, [user?.id, monthlySuggestions.targetMonth]);
+
+  useEffect(() => {
+    const attemptKey = `${user?.id || 'local'}:${monthlySuggestions.targetMonth}`;
+    if (autoPromptAttemptedKeyRef.current === attemptKey) {
+      return;
+    }
+
+    const canAutoOpen = shouldAutoOpenMonthlySuggestionsPopup({
+      isAuthenticated: isSupabaseBackend ? Boolean(user?.id) : true,
+      isOffline,
+      isReady: monthlySuggestions.isReady,
+      isDashboardTab: true,
+      targetMonth: monthlySuggestions.targetMonth,
+      suggestions: monthlySuggestions.suggestions,
+      logs: monthlySuggestions.logs,
+      promptState: monthlySuggestions.currentPromptState
+    });
+
+    if (monthlySuggestions.isReady) {
+      autoPromptAttemptedKeyRef.current = attemptKey;
+      if (canAutoOpen) {
+        setIsMonthlyPopupOpen(true);
+      }
+    }
+  }, [
+    isSupabaseBackend,
+    user?.id,
+    isOffline,
+    monthlySuggestions.isReady,
+    monthlySuggestions.targetMonth,
+    monthlySuggestions.suggestions,
+    monthlySuggestions.logs,
+    monthlySuggestions.currentPromptState
+  ]);
 
   useEffect(() => {
     if (isSupabaseBackend && !user?.id) {
@@ -605,6 +661,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </section>
 
+      {/* Monthly Suggested Expenses Plan */}
+      <MonthlySuggestionsDashboardCard
+        monthLabel={monthlySuggestions.calendar.monthLabel}
+        currency={data.settings.currency}
+        cycleItems={monthlySuggestions.cycleItems}
+        totalSavedCount={monthlySuggestions.suggestions.length}
+        loading={monthlySuggestions.loading}
+        notice={monthlyNotice}
+        onOpenPopup={() => {
+          setMonthlyNotice(null);
+          setIsMonthlyPopupOpen(true);
+        }}
+        onOpenManager={() => setIsMonthlyManagerOpen(true)}
+      />
+
       {/* Work & Monthly Salary Overview */}
       <SectionCard
         title="Work & Monthly Salary"
@@ -995,6 +1066,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </SectionCard>
       </div>
+
+      <MonthlySuggestionsPopupModal
+        isOpen={isMonthlyPopupOpen}
+        onClose={() => setIsMonthlyPopupOpen(false)}
+        onMaybeLater={async () => {
+          await monthlySuggestions.dismissPrompt(monthlySuggestions.targetMonth);
+          setIsMonthlyPopupOpen(false);
+        }}
+        onOpenManager={() => {
+          setIsMonthlyPopupOpen(false);
+          setIsMonthlyManagerOpen(true);
+        }}
+        monthLabel={monthlySuggestions.calendar.monthLabel}
+        targetMonth={monthlySuggestions.targetMonth}
+        currency={data.settings.currency}
+        cycleItems={monthlySuggestions.cycleItems}
+        loading={monthlySuggestions.loading}
+        error={monthlySuggestions.error}
+        isOffline={isOffline}
+        hasAnySuggestions={monthlySuggestions.suggestions.length > 0}
+        onRetry={() => void monthlySuggestions.reload(true)}
+        onInitializeDefaults={monthlySuggestions.initializeDefaults}
+        onConfirmSelected={monthlySuggestions.confirmSelected}
+        onCompletedNotice={(msg) => setMonthlyNotice(msg)}
+      />
+
+      <MonthlySuggestionsManagerModal
+        isOpen={isMonthlyManagerOpen}
+        onClose={() => setIsMonthlyManagerOpen(false)}
+        currency={data.settings.currency}
+        monthLabel={monthlySuggestions.calendar.monthLabel}
+        expenseCategories={data.settings.customExpenseCategories}
+        suggestions={monthlySuggestions.suggestions}
+        addedSuggestionIdsForMonth={addedSuggestionIdsForMonth}
+        isOffline={isOffline}
+        onInitializeDefaults={monthlySuggestions.initializeDefaults}
+        onCreateSuggestion={monthlySuggestions.createSuggestion}
+        onUpdateSuggestion={monthlySuggestions.updateSuggestion}
+        onToggleSuggestionActive={monthlySuggestions.toggleSuggestionActive}
+        onDeleteSuggestion={monthlySuggestions.deleteSuggestion}
+      />
     </div>
   );
 };

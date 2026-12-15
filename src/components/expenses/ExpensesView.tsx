@@ -1,7 +1,8 @@
 import React, { useDeferredValue, useEffect, useState, useMemo, useRef, useId } from 'react';
-import { CreditCard, History, Plus, Trash2, Edit3, WifiOff } from 'lucide-react';
+import { CalendarClock, CreditCard, History, Plus, Trash2, Edit3, WifiOff } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useConnectivity } from '../../hooks/useOnlineStatus';
+import { useMonthlySuggestions } from '../../hooks/useMonthlySuggestions';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Expense, ExpenseCategory, PaymentMethod, RecurrenceFrequency } from '../../types';
 import { filterRecordsByDateRange, resolveDebtType } from '../../utils/calculations';
@@ -15,6 +16,7 @@ import {
   formatSectionPeriodLabel
 } from '../common/SectionDateFilterBar';
 import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
+import { MonthlySuggestionsManagerModal } from '../monthly-suggestions/MonthlySuggestionsManagerModal';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   ActionIconButton,
@@ -36,6 +38,16 @@ const CHART_COLORS = ['#0071e3', '#1d1d1f', '#5ac8fa', '#6e6e73', '#aeaeb2', '#0
 export const ExpensesView: React.FC = () => {
   const { isOffline } = useConnectivity();
   const data = useXOSData();
+  const monthlySuggestions = useMonthlySuggestions();
+  const [isMonthlyManagerOpen, setIsMonthlyManagerOpen] = useState(false);
+
+  const addedSuggestionIdsForMonth = useMemo(
+    () =>
+      new Set(
+        monthlySuggestions.addedItems.map(item => item.suggestion.id)
+      ),
+    [monthlySuggestions.addedItems]
+  );
 
   const [datePreset, setDatePreset] = useState<SectionDatePreset>('all');
   const [customStart, setCustomStart] = useState('');
@@ -264,6 +276,14 @@ export const ExpensesView: React.FC = () => {
         description="Log, categorize, and analyze your personal expenditures."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setIsMonthlyManagerOpen(true)}
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              <CalendarClock className="w-4 h-4 text-[#0071e3]" />
+              <span>Monthly Suggestions</span>
+            </button>
             <button
               onClick={() => setIsActivityLogOpen(true)}
               type="button"
@@ -819,6 +839,22 @@ export const ExpensesView: React.FC = () => {
         isOpen={isActivityLogOpen}
         onClose={() => setIsActivityLogOpen(false)}
         section="expenses"
+      />
+
+      <MonthlySuggestionsManagerModal
+        isOpen={isMonthlyManagerOpen}
+        onClose={() => setIsMonthlyManagerOpen(false)}
+        currency={data.settings.currency}
+        monthLabel={monthlySuggestions.calendar.monthLabel}
+        expenseCategories={data.settings.customExpenseCategories}
+        suggestions={monthlySuggestions.suggestions}
+        addedSuggestionIdsForMonth={addedSuggestionIdsForMonth}
+        isOffline={isOffline}
+        onInitializeDefaults={monthlySuggestions.initializeDefaults}
+        onCreateSuggestion={monthlySuggestions.createSuggestion}
+        onUpdateSuggestion={monthlySuggestions.updateSuggestion}
+        onToggleSuggestionActive={monthlySuggestions.toggleSuggestionActive}
+        onDeleteSuggestion={monthlySuggestions.deleteSuggestion}
       />
     </div>
   );

@@ -39,6 +39,14 @@ function loadRepositoryModule(): Promise<typeof import('../services/repository')
   return repositoryModulePromise;
 }
 
+let monthlySuggestionsModulePromise: Promise<typeof import('../services/monthlySuggestionsService')> | null = null;
+function loadMonthlySuggestionsModule(): Promise<typeof import('../services/monthlySuggestionsService')> {
+  if (!monthlySuggestionsModulePromise) {
+    monthlySuggestionsModulePromise = import('../services/monthlySuggestionsService');
+  }
+  return monthlySuggestionsModulePromise;
+}
+
 const authRuntimeActivators = new Set<() => void>();
 export function preloadAuthRuntime(): void {
   authRuntimeActivators.forEach((activate) => activate());
@@ -515,8 +523,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const previousUserId = repository.getActiveUserId();
         if (previousUserId && previousUserId !== u.id) {
           repository.clearUserData();
+          void loadMonthlySuggestionsModule().then(({ monthlySuggestionsService }) =>
+            monthlySuggestionsService.clearState()
+          );
         } else if (completedUserIdRef.current && completedUserIdRef.current !== u.id) {
           repository.clearUserData();
+          void loadMonthlySuggestionsModule().then(({ monthlySuggestionsService }) =>
+            monthlySuggestionsService.clearState()
+          );
         }
 
         completedUserIdRef.current = null;
@@ -559,6 +573,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const { repository } = await loadRepositoryModule();
     repository.clearUserData();
+    const { monthlySuggestionsService } = await loadMonthlySuggestionsModule();
+    monthlySuggestionsService.clearState();
   }, []);
 
   const initializeSession = useCallback(async () => {
@@ -741,6 +757,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setIsPasswordRecovery(false);
           apiOptimization.invalidateCache();
           void loadRepositoryModule().then(({ repository }) => repository.clearUserData());
+          void loadMonthlySuggestionsModule().then(({ monthlySuggestionsService }) =>
+            monthlySuggestionsService.clearState()
+          );
           setLoading(false);
           return;
         }
@@ -1532,4 +1551,8 @@ export const useAuth = (): AuthContextType => {
     throw new Error('useAuth must be used within an AuthProvider');
   }
   return context;
+};
+
+export const useOptionalAuth = (): AuthContextType | null => {
+  return useContext(AuthContext) ?? null;
 };
