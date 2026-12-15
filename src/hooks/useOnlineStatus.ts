@@ -1,23 +1,22 @@
 import { useEffect, useState } from 'react';
+import { connectivityManager, ConnectivitySnapshot } from '../services/connectivityManager';
 
-export function useOnlineStatus() {
-  const [isOnline, setIsOnline] = useState(
-    typeof navigator !== 'undefined' ? navigator.onLine : true
+export function useConnectivity(): ConnectivitySnapshot {
+  const [snapshot, setSnapshot] = useState<ConnectivitySnapshot>(() =>
+    connectivityManager.getSnapshot()
   );
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
+    setSnapshot(connectivityManager.getSnapshot());
+    return connectivityManager.subscribe(next => {
+      setSnapshot(next);
+    });
   }, []);
 
+  return snapshot;
+}
+
+export function useOnlineStatus(): boolean {
+  const { isOnline } = useConnectivity();
   return isOnline;
 }

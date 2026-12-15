@@ -5,6 +5,7 @@ import {
   hasUnreadPublishedUpdates,
   sortAppUpdatesNewestFirst
 } from '../services/appUpdatesService';
+import { connectivityManager } from '../services/connectivityManager';
 
 export function useAppUpdates(userId: string | null | undefined) {
   const [updates, setUpdates] = useState<AppUpdate[]>([]);
@@ -47,6 +48,17 @@ export function useAppUpdates(userId: string | null | undefined) {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    if (!userId) return;
+    let wasOffline = connectivityManager.isOffline();
+    return connectivityManager.subscribe(snap => {
+      if (wasOffline && snap.isOnline) {
+        void refresh();
+      }
+      wasOffline = snap.isOffline;
+    });
+  }, [userId, refresh]);
+
   const hasUnread = useMemo(
     () => hasUnreadPublishedUpdates(updates),
     [updates]
@@ -54,7 +66,7 @@ export function useAppUpdates(userId: string | null | undefined) {
 
   const markAsRead = useCallback(async (updateId: string) => {
     const targetUserId = userId;
-    if (!targetUserId || !updateId) return;
+    if (!targetUserId || !updateId || connectivityManager.isOffline()) return;
 
     let didUpdate = false;
     setUpdates(prev =>
@@ -86,7 +98,7 @@ export function useAppUpdates(userId: string | null | undefined) {
 
   const markAllAsRead = useCallback(async () => {
     const targetUserId = userId;
-    if (!targetUserId) return;
+    if (!targetUserId || connectivityManager.isOffline()) return;
 
     const unreadIds = new Set<string>();
     setUpdates(prev =>

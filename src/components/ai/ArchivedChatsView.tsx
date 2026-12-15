@@ -6,6 +6,7 @@ import { formatConversationTimestamp } from '../../services/ai/chatHistoryUtils'
 interface ArchivedChatsViewProps {
   conversations: AiConversation[];
   busyConversationId: string | null;
+  isOffline?: boolean;
   onBack: () => void;
   onRestore: (conversation: AiConversation) => void;
   onRequestDelete: (conversation: AiConversation) => void;
@@ -14,6 +15,7 @@ interface ArchivedChatsViewProps {
 export const ArchivedChatsView: React.FC<ArchivedChatsViewProps> = ({
   conversations,
   busyConversationId,
+  isOffline = false,
   onBack,
   onRestore,
   onRequestDelete
@@ -72,18 +74,18 @@ export const ArchivedChatsView: React.FC<ArchivedChatsViewProps> = ({
                 <div className="flex items-center gap-2 pt-0.5">
                   <button
                     type="button"
-                    disabled={isBusy}
+                    disabled={isBusy || isOffline}
                     onClick={() => onRestore(conv)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#e8f2ff] text-[#0071e3] hover:bg-[#dcebff] text-xs font-semibold cursor-pointer disabled:opacity-50 min-h-[36px]"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#e8f2ff] text-[#0071e3] hover:bg-[#dcebff] text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[36px]"
                   >
                     <ArchiveRestore className="w-3.5 h-3.5" />
                     <span>Restore</span>
                   </button>
                   <button
                     type="button"
-                    disabled={isBusy}
+                    disabled={isBusy || isOffline}
                     onClick={() => onRequestDelete(conv)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[#c92a2a] hover:bg-[#fef2f2] text-xs font-medium cursor-pointer disabled:opacity-50 min-h-[36px]"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[#c92a2a] hover:bg-[#fef2f2] text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[36px]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Delete</span>

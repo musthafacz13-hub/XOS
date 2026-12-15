@@ -1,6 +1,7 @@
 import React, { useDeferredValue, useEffect, useState, useMemo, useRef, useId } from 'react';
-import { TrendingUp, History, Plus, Trash2, Edit3 } from 'lucide-react';
+import { TrendingUp, History, Plus, Trash2, Edit3, WifiOff } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Income, IncomeSource } from '../../types';
 import { filterRecordsByDateRange } from '../../utils/calculations';
@@ -33,6 +34,7 @@ import {
 const BAR_COLORS = ['#0071e3', '#1f7a4c', '#1d1d1f', '#5ac8fa', '#6e6e73', '#aeaeb2'];
 
 export const IncomeView: React.FC = () => {
+  const { isOffline } = useConnectivity();
   const data = useXOSData();
 
   const [datePreset, setDatePreset] = useState<SectionDatePreset>('all');
@@ -104,6 +106,10 @@ export const IncomeView: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingRef.current || isSubmitting) return;
+    if (isOffline) {
+      setFormError('You are currently offline. You can view only.');
+      return;
+    }
 
     if (!title.trim()) {
       setFormError('Income title is required.');
@@ -240,6 +246,8 @@ export const IncomeView: React.FC = () => {
             <button
               onClick={openCreateModal}
               type="button"
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
               className={PRIMARY_BUTTON_CLASS}
             >
               <Plus className="w-4 h-4" />
@@ -364,6 +372,8 @@ export const IncomeView: React.FC = () => {
               }
               actionLabel="Log Income"
               onAction={openCreateModal}
+              actionDisabled={isOffline}
+              actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
             />
           ) : (
         <>
@@ -408,12 +418,14 @@ export const IncomeView: React.FC = () => {
                           icon={Edit3}
                           label="Edit income"
                           variant="edit"
+                          disabled={isOffline}
                           onClick={() => openEditModal(inc)}
                         />
                         <ActionIconButton
                           icon={Trash2}
                           label="Delete income"
                           variant="delete"
+                          disabled={isOffline}
                           onClick={() => handleDelete(inc.id)}
                         />
                       </div>
@@ -479,12 +491,14 @@ export const IncomeView: React.FC = () => {
                               icon={Edit3}
                               label="Edit income"
                               variant="edit"
+                              disabled={isOffline}
                               onClick={() => openEditModal(inc)}
                             />
                             <ActionIconButton
                               icon={Trash2}
                               label="Delete income"
                               variant="delete"
+                              disabled={isOffline}
                               onClick={() => handleDelete(inc.id)}
                             />
                           </div>
@@ -547,7 +561,7 @@ export const IncomeView: React.FC = () => {
             <button
               type="submit"
               form={incomeFormId}
-              disabled={isSubmitting}
+              disabled={isSubmitting || isOffline}
               className={PRIMARY_BUTTON_CLASS}
             >
               {isSubmitting ? 'Saving…' : (editingIncome ? 'Update Income' : 'Save Income')}
@@ -556,6 +570,13 @@ export const IncomeView: React.FC = () => {
         }
       >
         <form id={incomeFormId} onSubmit={handleSubmit} className="space-y-4">
+          {isOffline && (
+            <div className="p-3 text-xs bg-[#f5f5f7] border border-black/[0.08] text-[#6e6e73] rounded-xl flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>You are currently offline. You can view only.</span>
+            </div>
+          )}
+
           {editingIncome?.debtRepaymentId && (
             <div className="p-3 text-xs bg-[#e8f2ff] border border-[#0071e3]/20 text-[#004c99] rounded-xl leading-relaxed">
               This income entry is linked to a Debt collection. Updating the amount or date automatically updates the Debt balance and status.

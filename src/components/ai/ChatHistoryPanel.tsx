@@ -113,6 +113,7 @@ export const ChatHistoryPanel: React.FC<ChatHistoryPanelProps> = ({
         <ArchivedChatsView
           conversations={archived}
           busyConversationId={busyConversationId}
+          isOffline={isOffline}
           onBack={() => onSetShowArchived(false)}
           onRestore={onToggleArchiveConversation}
           onRequestDelete={onRequestDeleteConversation}

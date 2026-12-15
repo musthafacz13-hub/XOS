@@ -77,6 +77,8 @@ export default defineConfig(() => {
         manifest: false,
         includeAssets: [
           'assets/branding/favicon.ico',
+          'assets/branding/favicon-16x16.png',
+          'assets/branding/favicon-32x32.png',
           'assets/branding/apple-touch-icon.png',
           'assets/branding/ovelis-logo.png',
           'assets/branding/ovelis-logo.webp',
@@ -86,8 +88,8 @@ export default defineConfig(() => {
           'assets/branding/og-cover.png',
         ],
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
-          globIgnores: ['assets/aistudio/**', '404.html'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,webmanifest}'],
+          globIgnores: ['assets/aistudio/**', 'assets/branding/**', '404.html'],
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/assets\//,
@@ -97,8 +99,17 @@ export default defineConfig(() => {
             /^\/sitemap\.xml$/,
             /^\/llms\.txt$/,
             /^\/404\.html$/,
+            /^\/google[a-f0-9]+\.html$/,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /^https:\/\/[^/]*supabase\.co\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/api\/.*/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

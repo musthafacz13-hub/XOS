@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { CreditCard, TrendingUp, CalendarCheck, Target, PiggyBank } from 'lucide-react';
+import { CreditCard, TrendingUp, CalendarCheck, Target, PiggyBank, WifiOff } from 'lucide-react';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
 import {
   AttendanceDayType,
@@ -33,6 +34,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   onClose,
   defaultAction = 'expense'
 }) => {
+  const { isOffline } = useConnectivity();
   const data = useXOSData();
   const [activeTab, setActiveTab] = useState<'expense' | 'income' | 'attendance' | 'goal' | 'savings'>(defaultAction);
 
@@ -181,6 +183,10 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingRef.current || isSubmitting) return;
+    if (isOffline) {
+      setActionError('You are currently offline. You can view only.');
+      return;
+    }
 
     if (!expenseTitle.trim()) {
       setActionError('Expense title is required.');
@@ -221,6 +227,10 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const handleAddIncome = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingRef.current || isSubmitting) return;
+    if (isOffline) {
+      setActionError('You are currently offline. You can view only.');
+      return;
+    }
 
     if (!incomeTitle.trim()) {
       setActionError('Income title is required.');
@@ -262,6 +272,10 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const handleSaveAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingRef.current || isSubmitting) return;
+    if (isOffline) {
+      setActionError('You are currently offline. You can view only.');
+      return;
+    }
     if (attDate > getIstTodayString()) {
       setActionError('Attendance cannot be logged for future dates.');
       return;
@@ -291,6 +305,10 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const handleAddGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingRef.current || isSubmitting) return;
+    if (isOffline) {
+      setActionError('You are currently offline. You can view only.');
+      return;
+    }
     if (!goalTitle.trim()) {
       setActionError('Goal title is required.');
       return;
@@ -324,6 +342,10 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const handleAddSavingsTx = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!savingsGoalId || isSubmittingRef.current || isSubmitting) return;
+    if (isOffline) {
+      setActionError('You are currently offline. You can view only.');
+      return;
+    }
     const parsedAmount = parseFloat(savingsAmount);
     if (!savingsAmount || isNaN(parsedAmount) || parsedAmount <= 0) {
       setActionError('Transaction amount must be greater than zero.');
@@ -391,6 +413,13 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
           fullWidth
           size="md"
         />
+
+        {isOffline && (
+          <div className="p-3 text-xs bg-[#f5f5f7] border border-black/[0.08] text-[#6e6e73] rounded-xl flex items-center gap-2">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>You are currently offline. You can view only.</span>
+          </div>
+        )}
 
         {actionError && (
           <div className="p-3 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
@@ -484,7 +513,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                 Cancel
               </button>
-              <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
+              <button type="submit" disabled={isSubmitting || isOffline} className={PRIMARY_BUTTON_CLASS}>
                 {isSubmitting ? 'Saving…' : 'Save Expense'}
               </button>
             </div>
@@ -561,7 +590,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                 Cancel
               </button>
-              <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
+              <button type="submit" disabled={isSubmitting || isOffline} className={PRIMARY_BUTTON_CLASS}>
                 {isSubmitting ? 'Saving…' : 'Save Income'}
               </button>
             </div>
@@ -656,7 +685,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                 Cancel
               </button>
-              <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
+              <button type="submit" disabled={isSubmitting || isOffline} className={PRIMARY_BUTTON_CLASS}>
                 {isSubmitting ? 'Saving…' : 'Log Attendance'}
               </button>
             </div>
@@ -737,7 +766,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                 Cancel
               </button>
-              <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
+              <button type="submit" disabled={isSubmitting || isOffline} className={PRIMARY_BUTTON_CLASS}>
                 {isSubmitting ? 'Saving…' : 'Create Goal'}
               </button>
             </div>
@@ -796,7 +825,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                   <button type="button" disabled={isSubmitting} onClick={handleSafeClose} className={SECONDARY_BUTTON_CLASS}>
                     Cancel
                   </button>
-                  <button type="submit" disabled={isSubmitting} className={PRIMARY_BUTTON_CLASS}>
+                  <button type="submit" disabled={isSubmitting || isOffline} className={PRIMARY_BUTTON_CLASS}>
                     {isSubmitting ? 'Saving…' : 'Save Transaction'}
                   </button>
                 </div>

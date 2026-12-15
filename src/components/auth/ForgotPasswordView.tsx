@@ -90,6 +90,7 @@ export const ForgotPasswordView: React.FC<ForgotPasswordViewProps> = ({ onNaviga
           lowerError.includes('already been used') ||
           lowerError.includes('unavailable') ||
           lowerError.includes('hostname') ||
+          lowerError.includes('offline') ||
           lowerError.includes('could not be completed') ||
           lowerError.includes('unexpected authentication error'))
       );

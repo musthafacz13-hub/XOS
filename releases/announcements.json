@@ -66,6 +66,17 @@
       "status": "draft",
       "preparedAt": "2026-12-13T11:00:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-14-offline-read-only-mode",
+      "versionNumber": null,
+      "title": "Offline Read-Only Mode",
+      "description": "Added full Offline Read-Only Mode so you can open OVELIS without an internet connection, browse your previously synced financial records, notes, goals, and saved conversations safely, and automatically resume normal editing when connectivity returns.",
+      "updateType": "Feature Added",
+      "changelogDetails": "- Added user-scoped offline view caching so synced dashboard summaries, expenses, income, attendance, savings, goals, debts, notes, updates, and cached AI chats stay readable when offline.\n- Displayed a clear offline read-only banner with your last synced timestamp and automatically verified reconnection before restoring normal online editing.\n- Disabled all add, edit, delete, sync, reset, and AI prompt actions while offline so no offline changes are queued or overwritten.",
+      "status": "draft",
+      "preparedAt": "2026-12-14T08:38:00.000Z",
+      "publishedAt": null
     }
   ]
 }

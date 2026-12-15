@@ -7,8 +7,10 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   History,
-  AlertCircle
+  AlertCircle,
+  WifiOff
 } from 'lucide-react';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Goal, GoalCategory, GoalPriority, SavingsGoal } from '../../types';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
@@ -45,6 +47,7 @@ import {
 } from '../ui';
 
 export const GoalsAndSavingsView: React.FC = () => {
+  const { isOffline } = useConnectivity();
   const data = useXOSData();
 
   const [datePreset, setDatePreset] = useState<SectionDatePreset>('all');
@@ -147,6 +150,10 @@ export const GoalsAndSavingsView: React.FC = () => {
   const handleSaveGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingGoalRef.current || isSubmittingGoal) return;
+    if (isOffline) {
+      setGoalFormError('You are currently offline. You can view only.');
+      return;
+    }
 
     if (!title.trim()) {
       setGoalFormError('Goal name is required.');
@@ -214,6 +221,10 @@ export const GoalsAndSavingsView: React.FC = () => {
   const handleSaveTx = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDetailGoal || isSubmittingTxRef.current || isSubmittingTx) return;
+    if (isOffline) {
+      setTxError('You are currently offline. You can view only.');
+      return;
+    }
 
     const parsedAmount = parseFloat(txAmount);
     if (isNaN(parsedAmount) || parsedAmount <= 0) {
@@ -257,6 +268,10 @@ export const GoalsAndSavingsView: React.FC = () => {
 
   const handleDeleteGoal = async () => {
     if (!deleteTargetId || isDeletingRef.current || isDeleting) return;
+    if (isOffline) {
+      setDeleteError('You are currently offline. You can view only.');
+      return;
+    }
     isDeletingRef.current = true;
     setDeleteError(null);
     setIsDeleting(true);
@@ -378,6 +393,8 @@ export const GoalsAndSavingsView: React.FC = () => {
             <button
               onClick={openCreateModal}
               type="button"
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
               className={PRIMARY_BUTTON_CLASS}
             >
               <Plus className="w-4 h-4" />
@@ -537,6 +554,8 @@ export const GoalsAndSavingsView: React.FC = () => {
           }
           actionLabel="Create Goal"
           onAction={openCreateModal}
+          actionDisabled={isOffline}
+          actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -639,7 +658,7 @@ export const GoalsAndSavingsView: React.FC = () => {
             <button
               type="submit"
               form={goalFormId}
-              disabled={isSubmittingGoal}
+              disabled={isSubmittingGoal || isOffline}
               className={PRIMARY_BUTTON_CLASS}
             >
               {isSubmittingGoal ? 'Saving…' : (editingGoal ? 'Update Goal' : 'Create Goal & Account')}
@@ -647,6 +666,13 @@ export const GoalsAndSavingsView: React.FC = () => {
           </>
         }
       >
+        {isOffline && (
+          <div className="mb-4 p-3 rounded-xl bg-[#f5f5f7] border border-black/[0.08] text-[#6e6e73] text-xs flex items-center gap-2">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>You are currently offline. You can view only.</span>
+          </div>
+        )}
+
         {goalFormError && (
           <div className="mb-4 p-3 rounded-xl bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-[#c92a2a]" />
@@ -816,11 +842,19 @@ export const GoalsAndSavingsView: React.FC = () => {
                   </div>
                 )}
 
+                {isOffline && (
+                  <div className="p-3 rounded-xl bg-[#f5f5f7] border border-black/[0.08] text-[#6e6e73] text-xs flex items-center gap-2">
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                    <span>You are currently offline. You can view only.</span>
+                  </div>
+                )}
+
                 {/* Action Buttons */}
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    disabled={!detail.hasValidSavingsLink}
+                    disabled={!detail.hasValidSavingsLink || isOffline}
+                    title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                     onClick={() => openTxModal('deposit')}
                     className={ACCENT_BUTTON_CLASS}
                   >
@@ -829,7 +863,8 @@ export const GoalsAndSavingsView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    disabled={!detail.hasValidSavingsLink}
+                    disabled={!detail.hasValidSavingsLink || isOffline}
+                    title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                     onClick={() => openTxModal('withdrawal')}
                     className={SECONDARY_BUTTON_CLASS}
                   >
@@ -841,6 +876,7 @@ export const GoalsAndSavingsView: React.FC = () => {
                       icon={Edit3}
                       label="Edit Goal"
                       variant="edit"
+                      disabled={isOffline}
                       onClick={() => {
                         setSelectedDetailGoalId(null);
                         openEditModal(selectedDetailGoal);
@@ -850,7 +886,7 @@ export const GoalsAndSavingsView: React.FC = () => {
                       icon={Trash2}
                       label="Archive Goal"
                       variant="delete"
-                      disabled={detail.isPaused || selectedDetailGoal.status === 'Archived' || isDeleting}
+                      disabled={isOffline || detail.isPaused || selectedDetailGoal.status === 'Archived' || isDeleting}
                       onClick={() => {
                         setDeleteError(null);
                         setDeleteTargetId(selectedDetailGoal.id);
@@ -927,7 +963,7 @@ export const GoalsAndSavingsView: React.FC = () => {
             <button
               type="submit"
               form={goalTxFormId}
-              disabled={isSubmittingTx}
+              disabled={isSubmittingTx || isOffline}
               className={PRIMARY_BUTTON_CLASS}
             >
               {isSubmittingTx ? 'Processing…' : (txType === 'deposit' ? 'Confirm Deposit' : 'Confirm Withdrawal')}
@@ -935,6 +971,13 @@ export const GoalsAndSavingsView: React.FC = () => {
           </>
         }
       >
+        {isOffline && (
+          <div className="mb-4 p-3 rounded-xl bg-[#f5f5f7] border border-black/[0.08] text-[#6e6e73] text-xs flex items-center gap-2">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>You are currently offline. You can view only.</span>
+          </div>
+        )}
+
         {txError && (
           <div className="mb-4 p-3 rounded-xl bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-[#c92a2a]" />

@@ -10,9 +10,11 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  WifiOff,
   X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { notesService } from '../../services/notesService';
 import { Note, NoteFormInput } from '../../types/notes';
 import {
@@ -53,6 +55,7 @@ const EMPTY_DRAFT: MemoDraftState = {
 
 export const NotesView: React.FC = () => {
   const { user } = useAuth();
+  const { isOffline } = useConnectivity();
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -152,6 +155,14 @@ export const NotesView: React.FC = () => {
     loadNotes();
   }, [user?.id, loadNotes]);
 
+  const wasOfflineRef = useRef<boolean>(isOffline);
+  useEffect(() => {
+    if (wasOfflineRef.current && !isOffline && user?.id) {
+      void loadNotes();
+    }
+    wasOfflineRef.current = isOffline;
+  }, [isOffline, user?.id, loadNotes]);
+
   const filteredNotes = useMemo(() => {
     const query = deferredSearchQuery.trim().toLowerCase();
     const list = notes.filter((note) => {
@@ -199,12 +210,16 @@ export const NotesView: React.FC = () => {
   }, [notes, editingNoteId]);
 
   const handleOpenNewNote = useCallback(() => {
+    if (isOffline) {
+      showFeedback('error', 'You are currently offline. You can view only.');
+      return;
+    }
     setSaveError(null);
     setEditingNoteId(null);
     setActiveDraft(EMPTY_DRAFT);
     setDraftSeq(seq => seq + 1);
     setIsEditorOpen(true);
-  }, []);
+  }, [isOffline, showFeedback]);
 
   const handleOpenExistingNote = useCallback((note: Note) => {
     setSaveError(null);
@@ -231,6 +246,10 @@ export const NotesView: React.FC = () => {
 
   const handleSaveNote = useCallback(async () => {
     if (isSavingRef.current || isSaving) return;
+    if (isOffline) {
+      setSaveError('You are currently offline. You can view only.');
+      return;
+    }
 
     const trimmedTitle = activeDraft.title.trim();
     if (!trimmedTitle) {
@@ -313,6 +332,10 @@ export const NotesView: React.FC = () => {
 
   const handleRestoreArchived = useCallback(async () => {
     if (!editingNote || editingNote.status !== 'archived' || isRestoring || isSavingRef.current) return;
+    if (isOffline) {
+      setSaveError('You are currently offline. You can view only.');
+      return;
+    }
     setIsRestoring(true);
     setSaveError(null);
     try {
@@ -344,6 +367,10 @@ export const NotesView: React.FC = () => {
 
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget || isDeletingRef.current) return;
+    if (isOffline) {
+      setDeleteError('You are currently offline. You can view only.');
+      return;
+    }
 
     isDeletingRef.current = true;
     setIsDeleting(true);
@@ -417,7 +444,8 @@ export const NotesView: React.FC = () => {
             {editingNote && editingNote.status === 'archived' && (
               <button
                 type="button"
-                disabled={isSaving || isRestoring}
+                disabled={isSaving || isRestoring || isOffline}
+                title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                 onClick={handleRestoreArchived}
                 className={SECONDARY_BUTTON_CLASS}
               >
@@ -429,13 +457,14 @@ export const NotesView: React.FC = () => {
             {editingNote && (
               <button
                 type="button"
-                disabled={isSaving}
+                disabled={isSaving || isOffline}
+                title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                 onClick={() => {
                   setDeleteError(null);
                   setDeleteTarget(editingNote);
                 }}
                 aria-label="Delete note"
-                className="min-h-[44px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-[#c92a2a] bg-[#fef2f2] hover:bg-[#fee2e2] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c92a2a] disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-[#c92a2a] bg-[#fef2f2] hover:bg-[#fee2e2] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c92a2a] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Trash2 className="w-4 h-4" />
                 <span className="hidden sm:inline">Delete</span>
@@ -444,7 +473,8 @@ export const NotesView: React.FC = () => {
 
             <button
               type="button"
-              disabled={isSaving}
+              disabled={isSaving || isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
               onClick={handleSaveNote}
               className={ACCENT_BUTTON_CLASS}
             >
@@ -462,6 +492,16 @@ export const NotesView: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {isOffline && (
+          <div
+            role="status"
+            className="print:hidden w-full max-w-3xl mx-auto p-3 rounded-xl border border-black/[0.08] bg-[#f5f5f7] text-[#6e6e73] text-xs flex items-center gap-2"
+          >
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>You are currently offline. You can view only.</span>
+          </div>
+        )}
 
         {/* Inline Validation / Save Error Banner */}
         {saveError && (
@@ -487,9 +527,10 @@ export const NotesView: React.FC = () => {
         <NoteEditor
           draftKey={currentDraftKey}
           draft={activeDraft}
-          autoFocusTitle={!editingNote}
+          autoFocusTitle={!editingNote && !isOffline}
           focusTitleSignal={focusTitleSignal}
           disabled={isSaving}
+          readOnly={isOffline}
           updatedAtLabel={
             editingNote ? `Updated ${formatNoteDetailedTimestamp(editingNote.updatedAt)}` : null
           }
@@ -524,6 +565,8 @@ export const NotesView: React.FC = () => {
             <button
               onClick={handleOpenNewNote}
               type="button"
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
               className={ACCENT_BUTTON_CLASS}
             >
               <Plus className="w-4 h-4" />
@@ -588,7 +631,7 @@ export const NotesView: React.FC = () => {
           </div>
         </SectionCard>
       ) : notes.length === 0 ? (
-        <NotesEmptyState onCreateNote={handleOpenNewNote} />
+        <NotesEmptyState onCreateNote={handleOpenNewNote} disabled={isOffline} />
       ) : (
         <div className="space-y-4">
           {/* Search & Minimal Sort / Archive Controls */}

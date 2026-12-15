@@ -8,10 +8,13 @@ import {
   Square,
   Volume2,
   VolumeX,
+  WifiOff,
   X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { JarvisVoiceState, useJarvisVoice } from '../../hooks/useJarvisVoice';
+import { OfflineReadOnlyError } from '../../services/connectivityManager';
 import {
   agentService,
   AiServiceError,
@@ -158,9 +161,8 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
   const [deleteTarget, setDeleteTarget] = useState<AiConversation | null>(null);
   const [isDeletingConversation, setIsDeletingConversation] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [isOffline, setIsOffline] = useState<boolean>(
-    typeof navigator !== 'undefined' ? navigator.onLine === false : false
-  );
+  const { isOffline, isOnline } = useConnectivity();
+  const prevIsOfflineRef = useRef<boolean>(isOffline);
 
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [inputText, setInputText] = useState('');
@@ -206,18 +208,6 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
     pendingProposalRef.current = pendingProposal;
   }, [pendingProposal]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const goOnline = () => setIsOffline(false);
-    const goOffline = () => setIsOffline(true);
-    window.addEventListener('online', goOnline);
-    window.addEventListener('offline', goOffline);
-    return () => {
-      window.removeEventListener('online', goOnline);
-      window.removeEventListener('offline', goOffline);
-    };
-  }, []);
-
   const upsertConversationInList = useCallback((updated: AiConversation) => {
     setConversations(prev => {
       const filtered = prev.filter(item => item.id !== updated.id);
@@ -257,6 +247,19 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
   useEffect(() => {
     void loadConversations();
   }, [loadConversations]);
+
+  useEffect(() => {
+    const wasOffline = prevIsOfflineRef.current;
+    prevIsOfflineRef.current = isOffline;
+    if (isOffline) {
+      abortControllerRef.current?.abort();
+      voiceRef.current?.cancelRecording();
+      return;
+    }
+    if (wasOffline && isOnline) {
+      void loadConversations();
+    }
+  }, [isOffline, isOnline, loadConversations]);
 
   useEffect(() => {
     if (lastUserIdRef.current !== user?.id) {
@@ -341,6 +344,14 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
     async (source: 'button' | 'voice') => {
       const activeProposal = pendingProposalRef.current;
       if (!activeProposal || isSavingTransactionRef.current) return;
+
+      if (isOffline) {
+        setErrorNotice({
+          message: new OfflineReadOnlyError().message,
+          retryable: false
+        });
+        return;
+      }
 
       voiceRef.current?.unlockAudioFromUserGesture();
       setErrorNotice(null);
@@ -444,7 +455,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
         }
       }
     },
-    [accessToken, upsertConversationInList, user?.id]
+    [accessToken, isOffline, upsertConversationInList, user?.id]
   );
 
   const persistSystemAssistantMessage = useCallback(
@@ -500,6 +511,10 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
 
   const handleApplyEditProposal = useCallback(
     (updatedTx: ValidatedTransactionProposal) => {
+      if (isOffline) {
+        setProposalEditError(new OfflineReadOnlyError().message);
+        return;
+      }
       const current = pendingProposalRef.current;
       if (!current) return;
       const nowMs = Date.now();
@@ -519,12 +534,19 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
       setIsEditingProposal(false);
       setProposalEditError(null);
     },
-    [entryCatalog?.currency]
+    [entryCatalog?.currency, isOffline]
   );
 
   const handleSelectDisambiguationOption = useCallback(
     (option: DisambiguationOption) => {
       if (isSavingTransactionRef.current || isSubmittingRef.current) return;
+      if (isOffline) {
+        setErrorNotice({
+          message: new OfflineReadOnlyError().message,
+          retryable: false
+        });
+        return;
+      }
       const catalog = entryCatalog || buildEntryCatalog(readCurrentSnapshot());
       const lang = clarificationOptions?.detectedLanguage || 'en';
       const nowMs = Date.now();
@@ -599,6 +621,13 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
     async (rawQuery: string, isRetry: boolean = false, retryClientMessageId?: string) => {
       const cleanQuery = rawQuery.trim();
       if (!cleanQuery || isSubmittingRef.current || isSavingTransactionRef.current) return;
+      if (isOffline) {
+        setErrorNotice({
+          message: new OfflineReadOnlyError().message,
+          retryable: false
+        });
+        return;
+      }
 
       // If an active non-expired proposal awaits confirmation, inspect typed/spoken confirmation or cancel first
       if (!isRetry && pendingProposalRef.current) {
@@ -1001,6 +1030,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
       accessToken,
       handleCancelPendingTransaction,
       handleConfirmPendingTransaction,
+      isOffline,
       upsertConversationInList,
       user?.id
     ]
@@ -1181,6 +1211,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
 
   const handleLanguageChange = useCallback(
     (nextLang: PreferredVoiceLanguage) => {
+      if (isOffline) return;
       voice.setVoiceLanguage(nextLang);
       const activeId = activeConversationIdRef.current;
       if (!activeId) return;
@@ -1191,11 +1222,16 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
         })
         .catch(() => {});
     },
-    [upsertConversationInList, voice]
+    [isOffline, upsertConversationInList, voice]
   );
 
   const handleRenameConversation = useCallback(
     async (conversationId: string, nextTitle: string) => {
+      if (isOffline) {
+        const err = new OfflineReadOnlyError();
+        setErrorNotice({ message: err.message, retryable: false });
+        throw err;
+      }
       setBusyConversationId(conversationId);
       try {
         const updated = await chatHistoryService.updateConversationTitle(conversationId, nextTitle);
@@ -1217,11 +1253,15 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
         }
       }
     },
-    [upsertConversationInList]
+    [isOffline, upsertConversationInList]
   );
 
   const handleTogglePinConversation = useCallback(
     async (conv: AiConversation) => {
+      if (isOffline) {
+        setErrorNotice({ message: new OfflineReadOnlyError().message, retryable: false });
+        return;
+      }
       setBusyConversationId(conv.id);
       try {
         const updated = await chatHistoryService.setConversationPinned(conv.id, !conv.pinned);
@@ -1242,11 +1282,15 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
         }
       }
     },
-    [upsertConversationInList]
+    [isOffline, upsertConversationInList]
   );
 
   const handleToggleArchiveConversation = useCallback(
     async (conv: AiConversation) => {
+      if (isOffline) {
+        setErrorNotice({ message: new OfflineReadOnlyError().message, retryable: false });
+        return;
+      }
       const nextArchived = !conv.archived;
       setBusyConversationId(conv.id);
       try {
@@ -1270,12 +1314,16 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
         }
       }
     },
-    [handleResetSession, upsertConversationInList]
+    [handleResetSession, isOffline, upsertConversationInList]
   );
 
   const handleConfirmDeleteConversation = useCallback(async () => {
     const target = deleteTarget;
     if (!target || isDeletingConversation) return;
+    if (isOffline) {
+      setDeleteError(new OfflineReadOnlyError().message);
+      return;
+    }
     setIsDeletingConversation(true);
     setDeleteError(null);
     try {
@@ -1298,7 +1346,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
         setIsDeletingConversation(false);
       }
     }
-  }, [deleteTarget, handleResetSession, isDeletingConversation]);
+  }, [deleteTarget, handleResetSession, isDeletingConversation, isOffline]);
 
   const organizedConversations = useMemo(
     () => organizeConversations(conversations),
@@ -1360,6 +1408,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
   }, [onActivityChange]);
 
   const statusText = useMemo(() => {
+    if (isOffline) return 'Offline read-only mode';
     if (voice.inputPhase === 'listening') return 'Starting mic…';
     if (voice.inputPhase === 'recording') {
       return voice.liveTranscript
@@ -1377,6 +1426,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
     return 'Tap to speak';
   }, [
     errorNotice,
+    isOffline,
     isSubmitting,
     voice.inputPhase,
     voice.isMuted,
@@ -1418,7 +1468,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
           isLoading={isLoadingConversations}
           error={historyError}
           isOffline={isOffline}
-          isNewChatDisabled={isSubmitting || isRecordingOrListening || isTranscribing}
+          isNewChatDisabled={isOffline || isSubmitting || isRecordingOrListening || isTranscribing}
           deleteTarget={deleteTarget}
           isDeleting={isDeletingConversation}
           deleteError={deleteError}
@@ -1474,7 +1524,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
               <NewChatButton
                 compact
                 onClick={handleResetSession}
-                disabled={isSubmitting || isRecordingOrListening || isTranscribing}
+                disabled={isOffline || isSubmitting || isRecordingOrListening || isTranscribing}
               />
             </div>
 
@@ -1495,7 +1545,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
                   key={opt.id}
                   type="button"
                   onClick={() => handleLanguageChange(opt.id)}
-                  disabled={isRecordingOrListening || isTranscribing || isSubmitting}
+                  disabled={isOffline || isRecordingOrListening || isTranscribing || isSubmitting}
                   aria-pressed={active}
                   className={`min-h-[44px] sm:min-h-[32px] px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] disabled:opacity-60 ${
                     active
@@ -1563,7 +1613,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
               state={effectiveVoiceState}
               audioLevel={voice.audioLevel}
               onPress={voice.toggleMicrophone}
-              disabled={(isSubmitting || isTranscribing) && voice.voiceState === 'thinking'}
+              disabled={isOffline || ((isSubmitting || isTranscribing) && voice.voiceState === 'thinking')}
               size="md"
             />
 
@@ -1629,9 +1679,9 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
               <button
                 key={item.label}
                 type="button"
-                disabled={isSubmitting || isRecordingOrListening || isTranscribing}
+                disabled={isOffline || isSubmitting || isRecordingOrListening || isTranscribing}
                 onClick={() => void handleSubmitQuery(item.query, false)}
-                className="px-3.5 py-2 rounded-xl border border-black/[0.08] bg-[#fbfbfd] hover:border-[#0071e3]/45 hover:bg-[#e8f2ff]/60 hover:text-[#0071e3] text-xs font-medium text-[#1d1d1f] transition-colors cursor-pointer disabled:opacity-50 min-h-[44px] sm:min-h-[40px]"
+                className="px-3.5 py-2 rounded-xl border border-black/[0.08] bg-[#fbfbfd] hover:border-[#0071e3]/45 hover:bg-[#e8f2ff]/60 hover:text-[#0071e3] text-xs font-medium text-[#1d1d1f] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] sm:min-h-[40px]"
               >
                 {item.label}
               </button>
@@ -1647,7 +1697,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
                 state={effectiveVoiceState}
                 audioLevel={voice.audioLevel}
                 onPress={voice.toggleMicrophone}
-                disabled={(isSubmitting || isTranscribing) && voice.voiceState === 'thinking'}
+                disabled={isOffline || ((isSubmitting || isTranscribing) && voice.voiceState === 'thinking')}
                 size="sm"
               />
               <OvelisAiLogo size="xs" active={isAiActive} />
@@ -1779,9 +1829,9 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
                             <button
                               key={`${opt.kind}:${opt.id}`}
                               type="button"
-                              disabled={isSavingTransaction || isSubmitting}
+                              disabled={isOffline || isSavingTransaction || isSubmitting}
                               onClick={() => handleSelectDisambiguationOption(opt)}
-                              className="text-left px-3 py-2 rounded-xl border border-[#0071e3]/30 bg-[#e8f2ff]/60 hover:bg-[#e8f2ff] text-xs font-medium text-[#1d1d1f] transition-colors cursor-pointer disabled:opacity-50 min-h-[44px] sm:min-h-[38px]"
+                              className="text-left px-3 py-2 rounded-xl border border-[#0071e3]/30 bg-[#e8f2ff]/60 hover:bg-[#e8f2ff] text-xs font-medium text-[#1d1d1f] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] sm:min-h-[38px]"
                             >
                               {opt.label}
                             </button>
@@ -1901,6 +1951,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
             catalog={entryCatalog || buildEntryCatalog(readCurrentSnapshot())}
             isEditing={isEditingProposal}
             isSaving={isSavingTransaction}
+            isOffline={isOffline}
             editError={proposalEditError}
             onStartEdit={() => {
               setProposalEditError(null);
@@ -2040,8 +2091,17 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
       {/* Minimal Expanding Chat Input (Docked cleanly above MobileBottomNav) */}
       <form
         onSubmit={handleTextSubmit}
-        className="sticky bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] md:bottom-0 z-10 liquid-glass pt-2 pb-1"
+        className="sticky bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] md:bottom-0 z-10 liquid-glass pt-2 pb-1 space-y-1.5"
       >
+        {isOffline && (
+          <div
+            role="status"
+            className="px-3 py-2 rounded-xl border border-black/[0.08] bg-[#f5f5f7] text-xs text-[#6e6e73] flex items-center gap-2"
+          >
+            <WifiOff className="w-3.5 h-3.5 shrink-0 text-[#6e6e73]" />
+            <span>You are currently offline. You can view only — sending new prompts requires an internet connection.</span>
+          </div>
+        )}
         <div className="flex items-end gap-1.5 border border-black/[0.12] focus-within:border-[#0071e3] focus-within:ring-2 focus-within:ring-[#0071e3]/15 rounded-2xl bg-white pl-3.5 pr-1.5 py-1.5 transition-all">
           <textarea
             ref={textareaRef}
@@ -2054,18 +2114,18 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
                 textareaRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
               });
             }}
-            placeholder="Message OVELIS AI…"
-            disabled={isSubmitting}
+            placeholder={isOffline ? 'You are currently offline. You can view only.' : 'Message OVELIS AI…'}
+            disabled={isOffline || isSubmitting}
             aria-label="Message OVELIS AI"
-            className="flex-1 resize-none bg-transparent py-2.5 sm:py-2 text-base sm:text-sm text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none max-h-[120px] leading-snug disabled:opacity-60"
+            className="flex-1 resize-none bg-transparent py-2.5 sm:py-2 text-base sm:text-sm text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none max-h-[120px] leading-snug disabled:opacity-60 disabled:cursor-not-allowed"
           />
 
           <button
             type="button"
             onClick={voice.toggleMicrophone}
-            disabled={(isSubmitting || isTranscribing) && voice.voiceState === 'thinking'}
+            disabled={isOffline || ((isSubmitting || isTranscribing) && voice.voiceState === 'thinking')}
             aria-label={isRecordingOrListening ? 'Stop microphone' : 'Speak a message'}
-            className={`min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-40 ${
+            className={`min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
               isRecordingOrListening
                 ? 'bg-[#0071e3] text-white'
                 : 'text-[#6e6e73] hover:text-[#0071e3] hover:bg-[#f5f5f7]'
@@ -2080,7 +2140,7 @@ export const AiAgentView: React.FC<AiAgentViewProps> = ({ onActivityChange }) =>
 
           <button
             type="submit"
-            disabled={!inputText.trim() || isSubmitting}
+            disabled={isOffline || !inputText.trim() || isSubmitting}
             aria-label="Send message"
             className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-[#0071e3] hover:bg-[#0077ed] text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:bg-[#f5f5f7] disabled:text-[#86868b] disabled:cursor-not-allowed"
           >

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useId } from 'react';
-import { Calculator, History, Plus, Trash2, Check, AlertCircle, Edit3 } from 'lucide-react';
+import { Calculator, History, Plus, Trash2, Check, AlertCircle, Edit3, WifiOff } from 'lucide-react';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
 import {
   AttendanceDayType,
@@ -50,6 +51,7 @@ const DAY_TYPE_OPTIONS: { id: AttendanceDayType; label: string }[] = [
 ];
 
 export const SalaryView: React.FC = () => {
+  const { isOffline } = useConnectivity();
   const data = useXOSData();
   const istTodayStr = getIstTodayString();
   const salaryConfig = data.settings.salaryConfig;
@@ -156,6 +158,10 @@ export const SalaryView: React.FC = () => {
   const handleSaveDailyEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingDailyRef.current || isSavingDaily) return;
+    if (isOffline) {
+      setDailyFormError('You are currently offline. You can view only.');
+      return;
+    }
 
     if (!dailyDate) {
       setDailyFormError('Please select a date.');
@@ -289,6 +295,8 @@ export const SalaryView: React.FC = () => {
           </span>
           <button
             type="button"
+            disabled={isOffline}
+            title={isOffline ? 'You are currently offline. You can view only.' : undefined}
             onClick={() => openDailyModal()}
             className={PRIMARY_BUTTON_CLASS}
           >
@@ -426,6 +434,8 @@ export const SalaryView: React.FC = () => {
               description="Add a day's attendance to record Full Day, Half Day, Absent, or Holiday salary earnings."
               actionLabel="Add Day"
               onAction={() => openDailyModal()}
+              actionDisabled={isOffline}
+              actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
             />
           ) : (
             <>
@@ -472,12 +482,14 @@ export const SalaryView: React.FC = () => {
                           icon={Edit3}
                           label={`Edit record for ${rec.date}`}
                           variant="edit"
+                          disabled={isOffline}
                           onClick={() => openDailyModal(rec.date)}
                         />
                         <ActionIconButton
                           icon={Trash2}
                           label={`Delete record for ${rec.date}`}
                           variant="delete"
+                          disabled={isOffline}
                           onClick={() => {
                             setDeleteDailyError(null);
                             setDeleteDailyTargetId(rec.id);
@@ -540,12 +552,14 @@ export const SalaryView: React.FC = () => {
                                 icon={Edit3}
                                 label={`Edit record for ${rec.date}`}
                                 variant="edit"
+                                disabled={isOffline}
                                 onClick={() => openDailyModal(rec.date)}
                               />
                               <ActionIconButton
                                 icon={Trash2}
                                 label={`Delete record for ${rec.date}`}
                                 variant="delete"
+                                disabled={isOffline}
                                 onClick={() => {
                                   setDeleteDailyError(null);
                                   setDeleteDailyTargetId(rec.id);
@@ -587,7 +601,7 @@ export const SalaryView: React.FC = () => {
             <button
               type="submit"
               form={dailySalaryFormId}
-              disabled={isSavingDaily}
+              disabled={isSavingDaily || isOffline}
               className={PRIMARY_BUTTON_CLASS}
             >
               {isSavingDaily ? 'Saving…' : 'Save Day'}
@@ -596,6 +610,13 @@ export const SalaryView: React.FC = () => {
         }
       >
         <form id={dailySalaryFormId} onSubmit={handleSaveDailyEntry} className="space-y-4">
+          {isOffline && (
+            <div className="p-3 text-xs bg-[#f5f5f7] border border-black/[0.08] text-[#6e6e73] rounded-xl flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>You are currently offline. You can view only.</span>
+            </div>
+          )}
+
           {dailyFormError && (
             <div className="p-3 bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] text-xs rounded-xl flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-[#c92a2a]" />

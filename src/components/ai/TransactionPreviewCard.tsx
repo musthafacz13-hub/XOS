@@ -17,6 +17,7 @@ interface TransactionPreviewCardProps {
   catalog: EntryCatalog;
   isEditing: boolean;
   isSaving: boolean;
+  isOffline?: boolean;
   editError: string | null;
   onStartEdit: () => void;
   onCancelEdit: () => void;
@@ -94,6 +95,7 @@ export const TransactionPreviewCard: React.FC<TransactionPreviewCardProps> = ({
   catalog,
   isEditing,
   isSaving,
+  isOffline = false,
   editError,
   onStartEdit,
   onCancelEdit,
@@ -251,8 +253,8 @@ export const TransactionPreviewCard: React.FC<TransactionPreviewCardProps> = ({
           <button
             type="button"
             onClick={onStartEdit}
-            disabled={isSaving}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[#6e6e73] hover:text-[#1d1d1f] hover:bg-white cursor-pointer disabled:opacity-50 min-h-[36px]"
+            disabled={isSaving || isOffline}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[#6e6e73] hover:text-[#1d1d1f] hover:bg-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[36px]"
           >
             <Pencil className="w-3.5 h-3.5" />
             <span>Edit</span>
@@ -429,7 +431,8 @@ export const TransactionPreviewCard: React.FC<TransactionPreviewCardProps> = ({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-[#0071e3] hover:bg-[#0077ed] text-white text-xs font-semibold cursor-pointer min-h-[44px] sm:min-h-[38px]"
+              disabled={isOffline}
+              className="px-4 py-2 rounded-xl bg-[#0071e3] hover:bg-[#0077ed] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] sm:min-h-[38px]"
             >
               Apply Changes
             </button>
@@ -526,8 +529,9 @@ export const TransactionPreviewCard: React.FC<TransactionPreviewCardProps> = ({
             <button
               type="button"
               onClick={onConfirm}
-              disabled={isSaving}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1f7a4c] hover:bg-[#19663e] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 min-h-[44px] sm:min-h-[40px]"
+              disabled={isSaving || isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1f7a4c] hover:bg-[#19663e] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed min-h-[44px] sm:min-h-[40px]"
             >
               <Check className="w-3.5 h-3.5" />
               <span>{isSaving ? 'Saving…' : 'Confirm & Save'}</span>

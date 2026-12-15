@@ -11,6 +11,8 @@ import {
   Trash2
 } from 'lucide-react';
 import { useXOSData } from '../../hooks/useXOSData';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
+import { OfflineReadOnlyError } from '../../services/connectivityManager';
 import {
   DebtDirection,
   DebtRecord,
@@ -75,6 +77,7 @@ function getDebtTypeLabel(debt: DebtRecord): string {
 
 export const DebtView: React.FC = () => {
   const data = useXOSData();
+  const { isOffline } = useConnectivity();
   const baseFormId = useId();
 
   // Section & Filter state
@@ -282,6 +285,10 @@ export const DebtView: React.FC = () => {
   const handleSaveDebt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isDebtSubmittingRef.current || isDebtSubmitting) return;
+    if (isOffline) {
+      setDebtFormError(new OfflineReadOnlyError().message);
+      return;
+    }
 
     const trimmedName = personName.trim();
     if (!trimmedName) {
@@ -393,6 +400,10 @@ export const DebtView: React.FC = () => {
     e.preventDefault();
     if (!selectedDebtItem) return;
     if (isTxSubmittingRef.current || isTxSubmitting) return;
+    if (isOffline) {
+      setTxError(new OfflineReadOnlyError().message);
+      return;
+    }
 
     const numAmount = parseFloat(txAmount);
     if (!txAmount || isNaN(numAmount) || numAmount <= 0) {
@@ -444,6 +455,10 @@ export const DebtView: React.FC = () => {
 
   const handleToggleArchive = async (debt: DebtRecord) => {
     setActionFeedbackError(null);
+    if (isOffline) {
+      setActionFeedbackError(new OfflineReadOnlyError().message);
+      return;
+    }
     try {
       if (debt.isArchived) {
         await data.unarchiveDebt(debt.id);
@@ -474,6 +489,8 @@ export const DebtView: React.FC = () => {
             </button>
             <button
               onClick={() => openCreateModal(activeDirection)}
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
               type="button"
               className={PRIMARY_BUTTON_CLASS}
             >
@@ -667,6 +684,8 @@ export const DebtView: React.FC = () => {
                 : 'Track cash borrowed (adds Income & Available Money) or item purchases separately from spending.'
           }
           actionLabel={archiveMode === 'archived' ? undefined : isReceiveSection ? 'Add Receivable' : 'Add Payable'}
+          actionDisabled={isOffline}
+          actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
           onAction={archiveMode === 'archived' ? undefined : () => openCreateModal(activeDirection)}
         />
       ) : (
@@ -735,7 +754,7 @@ export const DebtView: React.FC = () => {
                   )}
 
                   <div className="flex items-center justify-between gap-2 pt-1">
-                    {!debt.isArchived && remainingBalance > 0 ? (
+                    {!debt.isArchived && remainingBalance > 0 && !isOffline ? (
                       <button
                         type="button"
                         onClick={() => openDetailsModal(item)}
@@ -758,18 +777,21 @@ export const DebtView: React.FC = () => {
                         icon={Edit3}
                         label="Edit debt"
                         variant="edit"
+                        disabled={isOffline}
                         onClick={() => openEditModal(item)}
                       />
                       <ActionIconButton
                         icon={debt.isArchived ? ArchiveRestore : Archive}
                         label={debt.isArchived ? 'Restore debt' : 'Archive debt'}
                         variant="neutral"
+                        disabled={isOffline}
                         onClick={() => handleToggleArchive(debt)}
                       />
                       <ActionIconButton
                         icon={Trash2}
                         label="Delete debt"
                         variant="delete"
+                        disabled={isOffline}
                         onClick={() => {
                           setDeleteDebtError(null);
                           setDeleteDebtTarget(item);
@@ -868,8 +890,10 @@ export const DebtView: React.FC = () => {
                           {!debt.isArchived && remainingBalance > 0 && (
                             <button
                               type="button"
+                              disabled={isOffline}
+                              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                               onClick={() => openDetailsModal(item)}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#e8f2ff] hover:bg-[#dcebff] text-[#0071e3] text-xs font-semibold transition-colors cursor-pointer mr-1"
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#e8f2ff] hover:bg-[#dcebff] text-[#0071e3] text-xs font-semibold transition-colors cursor-pointer mr-1 disabled:opacity-45 disabled:cursor-not-allowed"
                             >
                               {debt.direction === 'receive' ? 'Collect' : 'Pay'}
                             </button>
@@ -884,18 +908,21 @@ export const DebtView: React.FC = () => {
                             icon={Edit3}
                             label="Edit debt"
                             variant="edit"
+                            disabled={isOffline}
                             onClick={() => openEditModal(item)}
                           />
                           <ActionIconButton
                             icon={debt.isArchived ? ArchiveRestore : Archive}
                             label={debt.isArchived ? 'Restore debt' : 'Archive debt'}
                             variant="neutral"
+                            disabled={isOffline}
                             onClick={() => handleToggleArchive(debt)}
                           />
                           <ActionIconButton
                             icon={Trash2}
                             label="Delete debt"
                             variant="delete"
+                            disabled={isOffline}
                             onClick={() => {
                               setDeleteDebtError(null);
                               setDeleteDebtTarget(item);
@@ -962,7 +989,7 @@ export const DebtView: React.FC = () => {
             <button
               type="submit"
               form={debtFormId}
-              disabled={isDebtSubmitting}
+              disabled={isOffline || isDebtSubmitting}
               className={PRIMARY_BUTTON_CLASS}
             >
               {isDebtSubmitting ? 'Saving…' : editingDebt ? 'Update Debt' : 'Save Debt'}
@@ -1281,108 +1308,114 @@ export const DebtView: React.FC = () => {
 
             {/* Record Partial or Full Repayment / Collection */}
             {!selectedDebtItem.debt.isArchived && selectedDebtItem.remainingBalance > 0 && (
-              <form
-                id={txFormId}
-                onSubmit={handleRecordTransaction}
-                className="rounded-2xl border border-black/[0.08] bg-white p-4 space-y-3.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-[#1d1d1f]">
-                    {selectedDebtItem.debt.direction === 'receive'
-                      ? 'Record Collection'
-                      : 'Record Repayment'}
-                  </h4>
-                  <button
-                    type="button"
-                    onClick={() => setTxAmount(String(selectedDebtItem.remainingBalance))}
-                    className="text-xs font-medium text-[#0071e3] hover:underline cursor-pointer"
-                  >
-                    Fill remaining ({formatCurrency(selectedDebtItem.remainingBalance, data.settings.currency)})
-                  </button>
+              isOffline ? (
+                <div className="rounded-2xl border border-black/[0.08] bg-[#f5f5f7] p-3.5 text-xs text-[#6e6e73]">
+                  You are currently offline. You can view transaction history only — recording settlements requires an internet connection.
                 </div>
-
-                <div className="p-2.5 text-xs bg-[#e8f2ff]/70 border border-[#0071e3]/15 text-[#004c99] rounded-xl">
-                  {resolveDebtType(selectedDebtItem.debt) === 'item_debt'
-                    ? 'Item debt settlement stays strictly inside the Debt module without creating an Expense or Income.'
-                    : selectedDebtItem.debt.direction === 'receive'
-                      ? 'Creates 1 linked Income entry (Debt Collection) and increases Available Money for this exact collected amount.'
-                      : resolveDebtType(selectedDebtItem.debt) === 'credit_purchase'
-                        ? 'Reduces your remaining Debt balance and Available Money without duplicating the original Expense.'
-                        : 'Creates 1 linked Expense entry in the Debt category and reduces your Debt balance & Available Money.'}
-                </div>
-
-                {txError && (
-                  <div className="p-2.5 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
-                    {txError}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className={LABEL_CLASS}>Amount ({data.settings.currency}) *</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.01"
-                      max={selectedDebtItem.remainingBalance}
-                      required
-                      placeholder="0.00"
-                      value={txAmount}
-                      onChange={(e) => setTxAmount(e.target.value)}
-                      className={MONO_INPUT_CLASS}
-                    />
-                  </div>
-                  <div>
-                    <label className={LABEL_CLASS}>Date *</label>
-                    <input
-                      type="date"
-                      required
-                      value={txDate}
-                      onChange={(e) => setTxDate(e.target.value)}
-                      className={INPUT_CLASS}
-                    />
-                  </div>
-                  <div>
-                    <label className={LABEL_CLASS}>Method</label>
-                    <select
-                      value={txMethod}
-                      onChange={(e) => setTxMethod(e.target.value as PaymentMethod)}
-                      className={SELECT_CLASS}
+              ) : (
+                <form
+                  id={txFormId}
+                  onSubmit={handleRecordTransaction}
+                  className="rounded-2xl border border-black/[0.08] bg-white p-4 space-y-3.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-semibold text-[#1d1d1f]">
+                      {selectedDebtItem.debt.direction === 'receive'
+                        ? 'Record Collection'
+                        : 'Record Repayment'}
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setTxAmount(String(selectedDebtItem.remainingBalance))}
+                      className="text-xs font-medium text-[#0071e3] hover:underline cursor-pointer"
                     >
-                      <option value="Cash">Cash</option>
-                      <option value="Bank Transfer">Bank Transfer</option>
-                      <option value="Digital Wallet">Digital Wallet</option>
-                      <option value="Debit Card">Debit Card</option>
-                      <option value="Credit Card">Credit Card</option>
-                    </select>
+                      Fill remaining ({formatCurrency(selectedDebtItem.remainingBalance, data.settings.currency)})
+                    </button>
                   </div>
-                </div>
 
-                <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-                  <div className="flex-1">
-                    <label className={LABEL_CLASS}>Notes (Optional)</label>
-                    <input
-                      type="text"
-                      maxLength={500}
-                      placeholder="Installment note or reference"
-                      value={txNotes}
-                      onChange={(e) => setTxNotes(e.target.value)}
-                      className={INPUT_CLASS}
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={isTxSubmitting}
-                    className={PRIMARY_BUTTON_CLASS}
-                  >
-                    {isTxSubmitting
-                      ? 'Saving…'
+                  <div className="p-2.5 text-xs bg-[#e8f2ff]/70 border border-[#0071e3]/15 text-[#004c99] rounded-xl">
+                    {resolveDebtType(selectedDebtItem.debt) === 'item_debt'
+                      ? 'Item debt settlement stays strictly inside the Debt module without creating an Expense or Income.'
                       : selectedDebtItem.debt.direction === 'receive'
-                        ? 'Save Collection'
-                        : 'Save Repayment'}
-                  </button>
-                </div>
-              </form>
+                        ? 'Creates 1 linked Income entry (Debt Collection) and increases Available Money for this exact collected amount.'
+                        : resolveDebtType(selectedDebtItem.debt) === 'credit_purchase'
+                          ? 'Reduces your remaining Debt balance and Available Money without duplicating the original Expense.'
+                          : 'Creates 1 linked Expense entry in the Debt category and reduces your Debt balance & Available Money.'}
+                  </div>
+
+                  {txError && (
+                    <div className="p-2.5 text-xs bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] rounded-xl font-medium">
+                      {txError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className={LABEL_CLASS}>Amount ({data.settings.currency}) *</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        max={selectedDebtItem.remainingBalance}
+                        required
+                        placeholder="0.00"
+                        value={txAmount}
+                        onChange={(e) => setTxAmount(e.target.value)}
+                        className={MONO_INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLASS}>Date *</label>
+                      <input
+                        type="date"
+                        required
+                        value={txDate}
+                        onChange={(e) => setTxDate(e.target.value)}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLASS}>Method</label>
+                      <select
+                        value={txMethod}
+                        onChange={(e) => setTxMethod(e.target.value as PaymentMethod)}
+                        className={SELECT_CLASS}
+                      >
+                        <option value="Cash">Cash</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                        <option value="Digital Wallet">Digital Wallet</option>
+                        <option value="Debit Card">Debit Card</option>
+                        <option value="Credit Card">Credit Card</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
+                    <div className="flex-1">
+                      <label className={LABEL_CLASS}>Notes (Optional)</label>
+                      <input
+                        type="text"
+                        maxLength={500}
+                        placeholder="Installment note or reference"
+                        value={txNotes}
+                        onChange={(e) => setTxNotes(e.target.value)}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isOffline || isTxSubmitting}
+                      className={PRIMARY_BUTTON_CLASS}
+                    >
+                      {isTxSubmitting
+                        ? 'Saving…'
+                        : selectedDebtItem.debt.direction === 'receive'
+                          ? 'Save Collection'
+                          : 'Save Repayment'}
+                    </button>
+                  </div>
+                </form>
+              )
             )}
 
             {/* Transaction History */}
@@ -1417,6 +1450,7 @@ export const DebtView: React.FC = () => {
                         icon={Trash2}
                         label="Delete transaction"
                         variant="delete"
+                        disabled={isOffline}
                         onClick={() => {
                           setDeleteRepaymentError(null);
                           setDeleteRepaymentId(rep.id);
@@ -1460,6 +1494,10 @@ export const DebtView: React.FC = () => {
         error={deleteDebtError}
         onConfirm={async () => {
           if (!deleteDebtTarget || isDeletingDebt) return;
+          if (isOffline) {
+            setDeleteDebtError(new OfflineReadOnlyError().message);
+            return;
+          }
           setIsDeletingDebt(true);
           setDeleteDebtError(null);
           try {
@@ -1497,6 +1535,10 @@ export const DebtView: React.FC = () => {
         error={deleteRepaymentError}
         onConfirm={async () => {
           if (!deleteRepaymentId || isDeletingRepayment) return;
+          if (isOffline) {
+            setDeleteRepaymentError(new OfflineReadOnlyError().message);
+            return;
+          }
           setIsDeletingRepayment(true);
           setDeleteRepaymentError(null);
           try {

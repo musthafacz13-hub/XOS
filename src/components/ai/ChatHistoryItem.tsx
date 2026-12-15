@@ -9,6 +9,7 @@ interface ChatHistoryItemProps {
   conversation: AiConversation;
   isActive: boolean;
   isBusy?: boolean;
+  isOffline?: boolean;
   onSelect: (conversation: AiConversation) => void;
   onRename: (conversationId: string, nextTitle: string) => Promise<void>;
   onTogglePin: (conversation: AiConversation) => void;
@@ -20,6 +21,7 @@ export const ChatHistoryItem: React.FC<ChatHistoryItemProps> = ({
   conversation,
   isActive,
   isBusy = false,
+  isOffline = false,
   onSelect,
   onRename,
   onTogglePin,
@@ -60,8 +62,15 @@ export const ChatHistoryItem: React.FC<ChatHistoryItemProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (isOffline) {
+      setMenuOpen(false);
+      setIsRenaming(false);
+    }
+  }, [isOffline]);
+
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isRenaming || menuOpen || e.touches.length !== 1) return;
+    if (isOffline || isRenaming || menuOpen || e.touches.length !== 1) return;
     const touch = e.touches[0];
     longPressRef.current?.start(touch.clientX, touch.clientY);
   };
@@ -210,15 +219,16 @@ export const ChatHistoryItem: React.FC<ChatHistoryItemProps> = ({
 
           <button
             type="button"
-            disabled={isBusy}
+            disabled={isBusy || isOffline}
             onClick={(e) => {
               e.stopPropagation();
+              if (isOffline) return;
               setMenuOpen(prev => !prev);
             }}
             aria-label={`More actions for ${conversation.title}`}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#86868b] hover:text-[#1d1d1f] hover:bg-[#f5f5f7] transition-opacity cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] ${
+            className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#86868b] hover:text-[#1d1d1f] hover:bg-[#f5f5f7] transition-opacity cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3] disabled:opacity-35 disabled:cursor-not-allowed ${
               menuOpen ? 'opacity-100 bg-[#f5f5f7] text-[#1d1d1f]' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100'
             }`}
           >

@@ -19,6 +19,8 @@ import { PWAInstallButton } from '../common/PWAInstallButton';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
+import { connectivityManager, OfflineReadOnlyError } from '../../services/connectivityManager';
 import { repository, SettingsBundleSaveError, SettingsBundleSection } from '../../services/repository';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
@@ -49,6 +51,7 @@ export const SettingsView: React.FC = () => {
   const data = useXOSData();
   const { user, signOut } = useAuth();
   const { theme, setTheme } = useTheme();
+  const { isOffline } = useConnectivity();
 
   const resolvedProfileName =
     data.settings.profile.name || user?.user_metadata?.display_name || user?.user_metadata?.full_name || '';
@@ -251,6 +254,12 @@ export const SettingsView: React.FC = () => {
     if (e) e.preventDefault();
     if (isSavingRef.current || isSaving || isResetting) return;
 
+    if (isOffline) {
+      setSaveSuccessMessage(null);
+      setSaveErrorMessage(new OfflineReadOnlyError().message);
+      return;
+    }
+
     setSaveSuccessMessage(null);
     setSaveErrorMessage(null);
 
@@ -333,6 +342,7 @@ export const SettingsView: React.FC = () => {
 
   // Category helpers
   const handleAddCategory = () => {
+    if (isOffline) return;
     const trimmed = newCatName.trim();
     if (!trimmed) return;
     if (trimmed.length > 60) {
@@ -353,6 +363,7 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleRemoveCategory = (cat: string) => {
+    if (isOffline) return;
     if (expenseCategories.length <= 1) {
       setCatFeedback('At least one expense category is required.');
       return;
@@ -362,6 +373,7 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleAddIncomeSource = () => {
+    if (isOffline) return;
     const trimmed = newIncName.trim();
     if (!trimmed) return;
     if (trimmed.length > 60) {
@@ -382,6 +394,7 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleRemoveIncomeSource = (src: string) => {
+    if (isOffline) return;
     if (incomeSources.length <= 1) {
       setIncFeedback('At least one income source is required.');
       return;
@@ -393,6 +406,10 @@ export const SettingsView: React.FC = () => {
   // Reset all app data via Supabase xos_reset_user_data() RPC
   const executeResetAccountData = async () => {
     if (isResettingRef.current || isResetting) return;
+    if (isOffline) {
+      setResetError(new OfflineReadOnlyError().message);
+      return;
+    }
 
     isResettingRef.current = true;
     setIsResetting(true);
@@ -464,7 +481,8 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={() => handleSaveSettings()}
-              disabled={isSaving || isResetting}
+              disabled={isOffline || isSaving || isResetting}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
               className={PRIMARY_BUTTON_CLASS}
             >
               {isSaving ? (
@@ -479,6 +497,15 @@ export const SettingsView: React.FC = () => {
           </div>
         }
       />
+
+      {isOffline && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-[#f5f5f7] border border-black/[0.08] text-[#6e6e73] text-xs sm:text-sm"
+        >
+          You are currently offline. You can view only — appearance, PDF export, and sign out remain available, while saving settings or resetting data requires an internet connection.
+        </div>
+      )}
 
       {/* Inline Feedback Banners */}
       {saveErrorMessage && (
@@ -532,7 +559,12 @@ export const SettingsView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              void data.retryFetchData();
+              void (async () => {
+                const online = await connectivityManager.checkConnectivityNow();
+                if (online) {
+                  void data.retryFetchData();
+                }
+              })();
             }}
             className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg bg-white border border-[#a16207]/25 hover:bg-[#fef9c3] text-[#854d0e] text-xs font-semibold transition-colors cursor-pointer shrink-0"
           >
@@ -579,6 +611,7 @@ export const SettingsView: React.FC = () => {
                     maxLength={80}
                     placeholder="Enter your name"
                     value={profileName}
+                    disabled={isOffline}
                     onChange={(e) => setProfileName(e.target.value)}
                     className={INPUT_CLASS}
                   />
@@ -707,6 +740,7 @@ export const SettingsView: React.FC = () => {
                 <select
                   id="currency-select"
                   value={currency}
+                  disabled={isOffline}
                   onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
                   className={SETTINGS_SELECT_CLASS}
                 >
@@ -732,6 +766,7 @@ export const SettingsView: React.FC = () => {
                 <select
                   id="date-format-select"
                   value={dateFormat}
+                  disabled={isOffline}
                   onChange={(e) => setDateFormat(e.target.value as DateFormat)}
                   className={SETTINGS_SELECT_CLASS}
                 >
@@ -755,6 +790,7 @@ export const SettingsView: React.FC = () => {
                 <select
                   id="week-start-select"
                   value={weekStartDay}
+                  disabled={isOffline}
                   onChange={(e) => setWeekStartDay(e.target.value as WeekStartDay)}
                   className={SETTINGS_SELECT_CLASS}
                 >
@@ -803,6 +839,7 @@ export const SettingsView: React.FC = () => {
                   inputMode="decimal"
                   placeholder="e.g. 600"
                   value={dailyBaseSalaryInput}
+                  disabled={isOffline}
                   onChange={(e) => setDailyBaseSalaryInput(e.target.value)}
                   className={`${MONO_INPUT_CLASS} pl-8 placeholder:font-sans`}
                 />
@@ -877,6 +914,7 @@ export const SettingsView: React.FC = () => {
                   maxLength={60}
                   placeholder="New expense category..."
                   value={newCatName}
+                  disabled={isOffline}
                   onChange={(e) => {
                     setNewCatName(e.target.value);
                     if (catFeedback) setCatFeedback(null);
@@ -892,7 +930,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleAddCategory}
-                  disabled={!newCatName.trim()}
+                  disabled={isOffline || !newCatName.trim()}
                   className={SUBTLE_BUTTON_CLASS}
                 >
                   Add
@@ -913,7 +951,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleRemoveCategory(cat)}
-                      disabled={expenseCategories.length <= 1}
+                      disabled={isOffline || expenseCategories.length <= 1}
                       className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#86868b] hover:text-[#c92a2a] hover:bg-[#fef2f2] disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed transition-colors shrink-0"
                       aria-label={`Remove expense category ${cat}`}
                     >
@@ -942,6 +980,7 @@ export const SettingsView: React.FC = () => {
                   maxLength={60}
                   placeholder="New income source..."
                   value={newIncName}
+                  disabled={isOffline}
                   onChange={(e) => {
                     setNewIncName(e.target.value);
                     if (incFeedback) setIncFeedback(null);
@@ -957,7 +996,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleAddIncomeSource}
-                  disabled={!newIncName.trim()}
+                  disabled={isOffline || !newIncName.trim()}
                   className={SUBTLE_BUTTON_CLASS}
                 >
                   Add
@@ -978,7 +1017,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleRemoveIncomeSource(src)}
-                      disabled={incomeSources.length <= 1}
+                      disabled={isOffline || incomeSources.length <= 1}
                       className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#86868b] hover:text-[#c92a2a] hover:bg-[#fef2f2] disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed transition-colors shrink-0"
                       aria-label={`Remove income source ${src}`}
                     >
@@ -1002,7 +1041,8 @@ export const SettingsView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving || isResetting}
+                  disabled={isOffline || isSaving || isResetting}
+                  title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                   className={PRIMARY_BUTTON_CLASS}
                 >
                   {isSaving ? (
@@ -1087,9 +1127,10 @@ export const SettingsView: React.FC = () => {
                   setResetError(null);
                   setIsResetModalOpen(true);
                 }}
-                disabled={isResetting || isSaving}
+                disabled={isOffline || isResetting || isSaving}
+                title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                 type="button"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 text-[13px] font-medium text-[#c92a2a] bg-white hover:bg-[#fef2f2] border border-[#c92a2a]/25 hover:border-[#c92a2a]/40 rounded-xl transition-colors whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c92a2a]/30"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 text-[13px] font-medium text-[#c92a2a] bg-white hover:bg-[#fef2f2] border border-[#c92a2a]/25 hover:border-[#c92a2a]/40 rounded-xl transition-colors whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c92a2a]/30"
               >
                 {isResetting ? (
                   <>

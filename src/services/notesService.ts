@@ -14,6 +14,12 @@ import {
   normalizeNoteType,
   validateNoteInput
 } from '../utils/noteValidation';
+import {
+  connectivityManager,
+  isLikelyNetworkFailureError,
+  OfflineUncachedError
+} from './connectivityManager';
+import { offlineCache } from './offlineCache';
 
 interface DbNoteRow {
   id: string;
@@ -108,6 +114,14 @@ export const notesService = {
   async listNotes(signal?: AbortSignal): Promise<Note[]> {
     const userId = await requireAuthenticatedUserId();
 
+    if (connectivityManager.isOffline()) {
+      const cached = await offlineCache.loadUserNotes(userId);
+      if (cached) {
+        return cached.items;
+      }
+      throw new OfflineUncachedError('Notes have not been synced for offline viewing yet.');
+    }
+
     let query = activeSupabaseClient
       .from('notes')
       .select(NOTE_SELECT_COLUMNS)
@@ -123,13 +137,25 @@ export const notesService = {
 
     const { data, error } = await query;
     if (error) {
+      if (isLikelyNetworkFailureError(error)) {
+        connectivityManager.reportNetworkFailure();
+        const cached = await offlineCache.loadUserNotes(userId);
+        if (cached) {
+          return cached.items;
+        }
+      }
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not load notes. Please try again.'));
     }
 
-    return ((data as DbNoteRow[] | null) || []).map(mapDbRowToNote);
+    connectivityManager.reportNetworkSuccess();
+    const mapped = ((data as DbNoteRow[] | null) || []).map(mapDbRowToNote);
+    void offlineCache.saveUserNotes(userId, mapped);
+    return mapped;
   },
 
   async createNote(input: NoteFormInput): Promise<Note> {
+    connectivityManager.assertOnlineForMutation();
+
     const validation = validateNoteInput(input);
     if (!validation.ok) {
       throw new Error(validation.error);
@@ -160,10 +186,17 @@ export const notesService = {
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not save note. Please try again.'));
     }
 
-    return mapDbRowToNote(data as DbNoteRow);
+    const created = mapDbRowToNote(data as DbNoteRow);
+    void offlineCache.loadUserNotes(userId).then(cached => {
+      const existing = cached?.items || [];
+      return offlineCache.saveUserNotes(userId, [created, ...existing.filter(n => n.id !== created.id)]);
+    });
+    return created;
   },
 
   async updateNote(noteId: string, input: NoteFormInput, expectedUpdatedAt?: string): Promise<Note> {
+    connectivityManager.assertOnlineForMutation();
+
     if (!noteId || typeof noteId !== 'string') {
       throw new Error('Note ID is required.');
     }
@@ -206,7 +239,15 @@ export const notesService = {
       throw new Error('This note was updated or removed elsewhere. Please refresh and try again.');
     }
 
-    return mapDbRowToNote(data as DbNoteRow);
+    const updated = mapDbRowToNote(data as DbNoteRow);
+    void offlineCache.loadUserNotes(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveUserNotes(
+        userId,
+        cached.items.map(n => (n.id === updated.id ? updated : n))
+      );
+    });
+    return updated;
   },
 
   async updateNoteStatus(
@@ -214,6 +255,8 @@ export const notesService = {
     status: NoteStatus,
     expectedUpdatedAt?: string
   ): Promise<Note> {
+    connectivityManager.assertOnlineForMutation();
+
     if (!noteId || typeof noteId !== 'string') {
       throw new Error('Note ID is required.');
     }
@@ -255,6 +298,8 @@ export const notesService = {
     },
     finalStatus: 'completed' | 'archived' = 'completed'
   ): Promise<{ expense: Record<string, any>; note: Note }> {
+    connectivityManager.assertOnlineForMutation();
+
     if (!noteId || typeof noteId !== 'string' || !noteId.trim()) {
       throw new Error('Note ID is required.');
     }
@@ -307,6 +352,8 @@ export const notesService = {
     finalStatus: 'completed' | 'archived' = 'completed',
     expectedUpdatedAt?: string
   ): Promise<Note> {
+    connectivityManager.assertOnlineForMutation();
+
     if (!noteId || typeof noteId !== 'string') {
       throw new Error('Note ID is required.');
     }
@@ -347,6 +394,8 @@ export const notesService = {
   },
 
   async deleteNote(noteId: string): Promise<void> {
+    connectivityManager.assertOnlineForMutation();
+
     if (!noteId || typeof noteId !== 'string') {
       throw new Error('Note ID is required.');
     }
@@ -366,5 +415,13 @@ export const notesService = {
     if (!data || data.length === 0) {
       throw new Error('Note could not be deleted or was not found.');
     }
+
+    void offlineCache.loadUserNotes(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveUserNotes(
+        userId,
+        cached.items.filter(n => n.id !== noteId)
+      );
+    });
   }
 };

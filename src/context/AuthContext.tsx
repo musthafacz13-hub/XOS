@@ -15,6 +15,8 @@ import {
 } from '../utils/authValidation';
 import { createThrottledRefreshTrigger } from '../utils/refreshScheduler';
 import { isTurnstileEnabled } from '../components/auth/turnstileConfig';
+import { connectivityManager, isLikelyNetworkFailureError } from '../services/connectivityManager';
+import { offlineCache } from '../services/offlineCache';
 
 let supabaseModulePromise: Promise<typeof import('../services/supabase')> | null = null;
 function loadSupabaseModule(): Promise<typeof import('../services/supabase')> {
@@ -421,6 +423,30 @@ function hasPendingAuthSessionOrCallback(): boolean {
   }
 }
 
+function readOfflineCachedAuthSession(): Session | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage?.getItem('xos_auth_session');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    const candidate =
+      parsed && typeof parsed === 'object' && 'currentSession' in parsed
+        ? (parsed as { currentSession?: unknown }).currentSession
+        : parsed;
+    if (
+      candidate &&
+      typeof candidate === 'object' &&
+      'user' in candidate &&
+      (candidate as Session).user?.id
+    ) {
+      return candidate as Session;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function isNonWelcomeEntryPath(): boolean {
   if (typeof window === 'undefined') return false;
   const pathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
@@ -551,6 +577,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!mountedRef.current) return;
 
       if (error) {
+        if (connectivityManager.isOffline() || isLikelyNetworkFailureError(error)) {
+          const fallbackSession = readOfflineCachedAuthSession();
+          if (fallbackSession?.user?.id) {
+            connectivityManager.reportNetworkFailure();
+            setSession(fallbackSession);
+            setUser(fallbackSession.user);
+            await ensureUserHydrated(fallbackSession.user);
+            if (mountedRef.current) {
+              setInitError(null);
+              setLoading(false);
+            }
+            return;
+          }
+        }
         setInitError('Unable to verify your workspace session. Check your connection and try again.');
         setLoading(false);
         return;
@@ -566,7 +606,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setInitError(null);
         setLoading(false);
       }
-    } catch {
+    } catch (err) {
+      if (mountedRef.current && (connectivityManager.isOffline() || isLikelyNetworkFailureError(err))) {
+        const fallbackSession = readOfflineCachedAuthSession();
+        if (fallbackSession?.user?.id) {
+          connectivityManager.reportNetworkFailure();
+          setSession(fallbackSession);
+          setUser(fallbackSession.user);
+          await ensureUserHydrated(fallbackSession.user);
+          if (mountedRef.current) {
+            setInitError(null);
+            setLoading(false);
+          }
+          return;
+        }
+      }
       if (mountedRef.current) {
         setInitError('Unable to connect to your workspace right now. Check your connection and try again.');
         setLoading(false);
@@ -666,7 +720,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ensureUserHydrated(user);
   }, [user?.id, ensureUserHydrated]);
 
-  // Throttled background refetch on reconnect or returning to visible tab without clearing loaded UI
+  // Throttled background refetch on verified reconnect or returning to visible tab without clearing loaded UI
   useEffect(() => {
     if (
       !isSupabaseConfigured ||
@@ -680,6 +734,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const activeId = user.id;
     const refreshTrigger = createThrottledRefreshTrigger({
       onRefresh: async () => {
+        if (connectivityManager.isOffline()) {
+          return;
+        }
         const { repository } = await loadRepositoryModule();
         if (!mountedRef.current || repository.getActiveUserId() !== activeId) {
           return;
@@ -689,19 +746,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     const handleOnline = () => {
-      void refreshTrigger.trigger('online');
+      void connectivityManager.checkConnectivityNow().then(reachable => {
+        if (reachable) {
+          void refreshTrigger.trigger('online');
+        }
+      });
     };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !connectivityManager.isOffline()) {
         void refreshTrigger.trigger('visibility');
       }
     };
+
+    let wasOffline = connectivityManager.isOffline();
+    const unsubscribeConnectivity = connectivityManager.subscribe(snap => {
+      if (wasOffline && snap.isOnline) {
+        void refreshTrigger.trigger('online');
+      }
+      wasOffline = snap.isOffline;
+    });
 
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      unsubscribeConnectivity();
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
@@ -712,6 +782,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { 
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
+    }
+    if (connectivityManager.isOffline()) {
+      return { error: 'You are currently offline. Connect to the internet to sign in.' };
     }
     void activateAuthRuntime();
     const { supabase } = await loadSupabaseModule();
@@ -743,6 +816,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).'
       };
+    }
+    if (connectivityManager.isOffline()) {
+      return { error: 'You are currently offline. Connect to the internet to sign in with Google.' };
     }
 
     return apiOptimization.coalesce('auth:oauth:google', async () => {
@@ -780,6 +856,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { 
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
+    }
+    if (connectivityManager.isOffline()) {
+      return { error: 'You are currently offline. Connect to the internet to create an account.' };
     }
     const cleanEmail = normalizeAuthEmail(email);
     // Coalesce duplicate in-flight registration attempts
@@ -877,6 +956,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { 
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
+    }
+    if (connectivityManager.isOffline()) {
+      return { error: 'You are currently offline. Connect to the internet to send a sign-in link.' };
     }
 
     void activateAuthRuntime();
@@ -986,6 +1068,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).'
       };
     }
+    if (connectivityManager.isOffline()) {
+      return { error: 'You are currently offline. Connect to the internet to resend the verification email.' };
+    }
 
     void activateAuthRuntime();
     const { supabase } = await loadSupabaseModule();
@@ -1082,6 +1167,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
     }
+    if (connectivityManager.isOffline()) {
+      return { error: 'You are currently offline. Connect to the internet to request a password reset.' };
+    }
     const cleanEmail = normalizeAuthEmail(email);
 
     // Client-side rate-limit protection: prevent firing requests within 60s cooldown
@@ -1150,6 +1238,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: 'Supabase credentials are not yet configured in environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).' 
       };
     }
+    if (connectivityManager.isOffline()) {
+      return { error: 'You are currently offline. Connect to the internet to update your password.' };
+    }
     if (!user || !isPasswordRecovery) {
       return {
         error: 'A verified password recovery link is required to reset your password.'
@@ -1198,10 +1289,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user, session, isPasswordRecovery]);
 
   const signOut = useCallback(async () => {
+    const signingOutUserId = user?.id || null;
     try {
       if (isSupabaseConfigured) {
         const { supabase } = await loadSupabaseModule();
-        await supabase.auth.signOut();
+        if (connectivityManager.isOffline()) {
+          await supabase.auth.signOut({ scope: 'local' });
+        } else {
+          await supabase.auth.signOut();
+        }
       }
     } catch (err) {
       if (import.meta.env?.DEV) {
@@ -1214,11 +1310,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(null);
       setIsPasswordRecovery(false);
       apiOptimization.invalidateCache();
+      if (signingOutUserId) {
+        await offlineCache.clearUserCache(signingOutUserId);
+      }
       const { repository } = await loadRepositoryModule();
       repository.clearUserData();
       clearAuthUrlParams();
     }
-  }, []);
+  }, [user?.id]);
 
   const refreshSession = useCallback(async (): Promise<Session | null> => {
     if (!isSupabaseConfigured) return null;

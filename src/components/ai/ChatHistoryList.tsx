@@ -93,6 +93,7 @@ export const ChatHistoryList: React.FC<ChatHistoryListProps> = ({
             conversations={pinned}
             activeConversationId={activeConversationId}
             busyConversationId={busyConversationId}
+            isOffline={isOffline}
             onSelect={onSelect}
             onRename={onRename}
             onTogglePin={onTogglePin}
@@ -113,6 +114,7 @@ export const ChatHistoryList: React.FC<ChatHistoryListProps> = ({
                       conversation={conv}
                       isActive={conv.id === activeConversationId}
                       isBusy={busyConversationId === conv.id}
+                      isOffline={isOffline}
                       onSelect={onSelect}
                       onRename={onRename}
                       onTogglePin={onTogglePin}

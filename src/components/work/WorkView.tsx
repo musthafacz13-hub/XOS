@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useId } from 'react';
-import { CalendarCheck, History, Plus, ChevronLeft, ChevronRight, Trash2, Edit3, AlertCircle } from 'lucide-react';
+import { CalendarCheck, History, Plus, ChevronLeft, ChevronRight, Trash2, Edit3, AlertCircle, WifiOff } from 'lucide-react';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
 import {
   AttendanceDayType,
@@ -63,6 +64,7 @@ function formatAttendanceStatusLabel(rec: AttendanceRecord): string {
 }
 
 export const WorkView: React.FC = () => {
+  const { isOffline } = useConnectivity();
   const data = useXOSData();
   const salaryConfig = data.settings.salaryConfig;
   const currency = data.settings.currency;
@@ -211,6 +213,10 @@ export const WorkView: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingRef.current || isSubmitting) return;
+    if (isOffline) {
+      setFormError('You are currently offline. You can view only.');
+      return;
+    }
     const currentIstToday = getIstTodayString();
     if (date > currentIstToday) {
       setFormError('Attendance cannot be logged for future dates.');
@@ -294,6 +300,8 @@ export const WorkView: React.FC = () => {
             <button
               onClick={() => openLogModalForDate(todayStr)}
               type="button"
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
               className={PRIMARY_BUTTON_CLASS}
             >
               <Plus className="w-4 h-4" />
@@ -388,7 +396,9 @@ export const WorkView: React.FC = () => {
             <button
               onClick={() => openLogModalForDate(todayStr)}
               type="button"
-              className="w-full min-h-[40px] py-2 px-3.5 bg-[#1d1d1f] hover:bg-black text-white text-xs font-medium rounded-full transition-colors cursor-pointer"
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+              className="w-full min-h-[40px] py-2 px-3.5 bg-[#1d1d1f] hover:bg-black text-white text-xs font-medium rounded-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {todayRecord ? 'Edit Today' : 'Mark Today'}
             </button>
@@ -488,14 +498,17 @@ export const WorkView: React.FC = () => {
               <button
                 key={dStr}
                 onClick={() => openLogModalForDate(dStr)}
-                disabled={isFuture}
+                disabled={isFuture || isOffline}
+                title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                 type="button"
                 className={`h-12 sm:h-16 p-1.5 sm:p-2 rounded-xl border text-left flex flex-col justify-between transition-colors ${
                   isFuture
                     ? 'border-black/[0.04] bg-[#fbfbfd] text-[#d2d2d7] cursor-not-allowed'
-                    : isToday
-                      ? 'ring-2 ring-[#0071e3] border-[#0071e3] bg-[#e8f2ff]/60 cursor-pointer'
-                      : 'border-black/[0.07] hover:border-black/20 hover:bg-[#f5f5f7]/60 bg-white cursor-pointer'
+                    : isOffline
+                      ? 'border-black/[0.07] bg-white cursor-not-allowed opacity-85'
+                      : isToday
+                        ? 'ring-2 ring-[#0071e3] border-[#0071e3] bg-[#e8f2ff]/60 cursor-pointer'
+                        : 'border-black/[0.07] hover:border-black/20 hover:bg-[#f5f5f7]/60 bg-white cursor-pointer'
                 }`}
               >
                 <div className="flex items-center justify-between w-full">
@@ -532,6 +545,8 @@ export const WorkView: React.FC = () => {
           }
           actionLabel="Mark Today's Attendance"
           onAction={() => openLogModalForDate(todayStr)}
+          actionDisabled={isOffline}
+          actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
         />
       ) : (
         <>
@@ -572,12 +587,14 @@ export const WorkView: React.FC = () => {
                       icon={Edit3}
                       label="Edit attendance"
                       variant="edit"
+                      disabled={isOffline}
                       onClick={() => openLogModalForDate(rec.date)}
                     />
                     <ActionIconButton
                       icon={Trash2}
                       label="Delete attendance"
                       variant="delete"
+                      disabled={isOffline}
                       onClick={() => handleDelete(rec.id)}
                     />
                   </div>
@@ -629,12 +646,14 @@ export const WorkView: React.FC = () => {
                             icon={Edit3}
                             label="Edit attendance"
                             variant="edit"
+                            disabled={isOffline}
                             onClick={() => openLogModalForDate(rec.date)}
                           />
                           <ActionIconButton
                             icon={Trash2}
                             label="Delete attendance"
                             variant="delete"
+                            disabled={isOffline}
                             onClick={() => handleDelete(rec.id)}
                           />
                         </div>
@@ -695,7 +714,7 @@ export const WorkView: React.FC = () => {
             <button
               type="submit"
               form={attendanceFormId}
-              disabled={isSubmitting}
+              disabled={isSubmitting || isOffline}
               className={PRIMARY_BUTTON_CLASS}
             >
               {isSubmitting ? 'Saving…' : 'Save Record'}
@@ -704,6 +723,13 @@ export const WorkView: React.FC = () => {
         }
       >
         <form id={attendanceFormId} onSubmit={handleSubmit} className="space-y-4">
+          {isOffline && (
+            <div className="p-3 text-xs bg-[#f5f5f7] border border-black/[0.08] text-[#6e6e73] rounded-xl flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>You are currently offline. You can view only.</span>
+            </div>
+          )}
+
           {formError && (
             <div className="p-3 bg-[#fef2f2] border border-[#c92a2a]/20 text-[#991b1b] text-xs rounded-xl flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-[#c92a2a]" />

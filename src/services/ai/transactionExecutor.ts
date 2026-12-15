@@ -10,6 +10,7 @@ import {
 } from '../../types';
 import { formatCurrency } from '../../utils/formatters';
 import { repository } from '../repository';
+import { connectivityManager } from '../connectivityManager';
 import {
   formatRupeesSimple,
   PendingTransactionProposal,
@@ -105,6 +106,8 @@ export async function executeConfirmedTransaction(params: {
   if (confirmedByUser !== true) {
     throw new Error('Explicit user confirmation is required before saving any transaction.');
   }
+
+  connectivityManager.assertOnlineForMutation();
 
   if (!proposal || !proposal.proposalId || !proposal.idempotencyKey) {
     throw new Error('Invalid transaction confirmation payload.');

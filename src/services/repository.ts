@@ -49,6 +49,15 @@ import { isSafeExternalUrl, sanitizeDatabaseErrorMessage } from '../utils/authVa
 import { DashboardDateFilterPreset, resolveDashboardQueryBounds } from '../utils/dateRangeFilter';
 import { supabase, isSupabaseConfigured } from './supabase';
 import { apiOptimization } from './apiClient';
+import {
+  connectivityManager,
+  isLikelyNetworkFailureError,
+  OfflineReadOnlyError,
+  OfflineUncachedError
+} from './connectivityManager';
+import { offlineCache, OfflineCoreSnapshot } from './offlineCache';
+
+export { OfflineReadOnlyError, OfflineUncachedError };
 
 export interface FetchTableError {
   table: string;
@@ -58,6 +67,7 @@ export interface FetchTableError {
 export interface FetchAllResult {
   partialErrors: FetchTableError[];
   stale: boolean;
+  servedFromCache?: boolean;
 }
 
 export interface DashboardPeriodData {
@@ -213,7 +223,49 @@ const LOCAL_BACKEND_STATUS = {
   backendNotice: 'Operating in local workspace mode.'
 };
 
+let lastSyncedCoreRefs: Omit<InMemoryState, 'fetchErrors'> | null = null;
+
+function markCoreRefsSynced() {
+  lastSyncedCoreRefs = {
+    settings: memoryState.settings,
+    goals: memoryState.goals,
+    expenses: memoryState.expenses,
+    incomes: memoryState.incomes,
+    attendance: memoryState.attendance,
+    savingsGoals: memoryState.savingsGoals,
+    savingsTransactions: memoryState.savingsTransactions,
+    salaryPayouts: memoryState.salaryPayouts,
+    debts: memoryState.debts,
+    debtRepayments: memoryState.debtRepayments
+  };
+}
+
+function haveCoreRefsChanged(): boolean {
+  if (!lastSyncedCoreRefs) return true;
+  return (
+    lastSyncedCoreRefs.settings !== memoryState.settings ||
+    lastSyncedCoreRefs.goals !== memoryState.goals ||
+    lastSyncedCoreRefs.expenses !== memoryState.expenses ||
+    lastSyncedCoreRefs.incomes !== memoryState.incomes ||
+    lastSyncedCoreRefs.attendance !== memoryState.attendance ||
+    lastSyncedCoreRefs.savingsGoals !== memoryState.savingsGoals ||
+    lastSyncedCoreRefs.savingsTransactions !== memoryState.savingsTransactions ||
+    lastSyncedCoreRefs.salaryPayouts !== memoryState.salaryPayouts ||
+    lastSyncedCoreRefs.debts !== memoryState.debts ||
+    lastSyncedCoreRefs.debtRepayments !== memoryState.debtRepayments
+  );
+}
+
 function notifyListeners() {
+  if (
+    !isHydrating &&
+    !isServingOfflineCache &&
+    activeUserId &&
+    hydratedUserId === activeUserId &&
+    haveCoreRefsChanged()
+  ) {
+    syncOnlineCoreCacheIfReady();
+  }
   listeners.forEach(cb => cb());
 }
 
@@ -222,6 +274,9 @@ let configuredOverride: boolean | null = null;
 let activeUserId: string | null = null;
 let hydratedUserId: string | null = null;
 let isHydrating = false;
+let lastSyncedAt: string | null = null;
+let isServingOfflineCache = false;
+let offlineCacheAvailable = false;
 let inFlightFetchAll: { userId: string; seq: number; promise: Promise<FetchAllResult> } | null = null;
 let fetchSequence = 0;
 let resetInFlightPromise: Promise<void> | null = null;
@@ -365,6 +420,9 @@ function invalidateDashboardPeriodCache(bumpRevision: boolean = true): void {
   }
   dashboardPeriodCache.clear();
   apiOptimization.invalidateCache('dashboard:period:');
+  if (isBackendActive() && activeUserId && !connectivityManager.isOffline()) {
+    void offlineCache.invalidateDashboardPeriods(activeUserId);
+  }
   inFlightDashboardFetch = null;
   if (bumpRevision) {
     dashboardPeriodState = {
@@ -601,6 +659,9 @@ async function getAuthUser() {
 }
 
 async function requirePersistenceContext() {
+  if (connectivityManager.isOffline()) {
+    throw new OfflineReadOnlyError();
+  }
   if (!isBackendActive()) {
     return { mode: 'local' as const };
   }
@@ -612,6 +673,79 @@ async function requirePersistenceContext() {
     throw new Error('Active user session changed. Please reload before saving.');
   }
   return { mode: 'supabase' as const, user, client: getClient() };
+}
+
+function applyOfflineCoreSnapshot(userId: string, snapshot: OfflineCoreSnapshot, syncedAt: string) {
+  memoryState.settings = {
+    ...createDefaultSettings(),
+    ...snapshot.settings,
+    profile: {
+      ...DEFAULT_USER_SETTINGS.profile,
+      ...(snapshot.settings.profile || {})
+    },
+    salaryConfig: {
+      ...DEFAULT_USER_SETTINGS.salaryConfig,
+      ...(snapshot.settings.salaryConfig || {})
+    },
+    widgets: Array.isArray(snapshot.settings.widgets)
+      ? snapshot.settings.widgets.map(w => ({ ...w }))
+      : createDefaultSettings().widgets,
+    customExpenseCategories: Array.isArray(snapshot.settings.customExpenseCategories)
+      ? [...snapshot.settings.customExpenseCategories]
+      : createDefaultSettings().customExpenseCategories,
+    customIncomeSources: Array.isArray(snapshot.settings.customIncomeSources)
+      ? [...snapshot.settings.customIncomeSources]
+      : createDefaultSettings().customIncomeSources
+  };
+  memoryState.goals = [...snapshot.goals];
+  memoryState.expenses = [...snapshot.expenses];
+  memoryState.incomes = [...snapshot.incomes];
+  memoryState.attendance = [...snapshot.attendance];
+  memoryState.savingsGoals = [...snapshot.savingsGoals];
+  memoryState.savingsTransactions = [...snapshot.savingsTransactions];
+  memoryState.salaryPayouts = [...snapshot.salaryPayouts];
+  memoryState.debts = [...snapshot.debts];
+  memoryState.debtRepayments = [...snapshot.debtRepayments];
+  memoryState.fetchErrors = [];
+  hydratedUserId = userId;
+  lastSyncedAt = syncedAt;
+  isServingOfflineCache = true;
+  offlineCacheAvailable = true;
+}
+
+function buildCurrentCoreSnapshot(): OfflineCoreSnapshot {
+  return {
+    settings: memoryState.settings,
+    goals: memoryState.goals,
+    expenses: memoryState.expenses,
+    incomes: memoryState.incomes,
+    attendance: memoryState.attendance,
+    savingsGoals: memoryState.savingsGoals,
+    savingsTransactions: memoryState.savingsTransactions,
+    salaryPayouts: memoryState.salaryPayouts,
+    debts: memoryState.debts,
+    debtRepayments: memoryState.debtRepayments
+  };
+}
+
+function syncOnlineCoreCacheIfReady() {
+  if (
+    !isBackendActive() ||
+    !activeUserId ||
+    hydratedUserId !== activeUserId ||
+    isServingOfflineCache ||
+    connectivityManager.isOffline()
+  ) {
+    return;
+  }
+  const targetUserId = activeUserId;
+  markCoreRefsSynced();
+  void offlineCache.saveCoreData(targetUserId, buildCurrentCoreSnapshot()).then(savedAt => {
+    if (savedAt && activeUserId === targetUserId && hydratedUserId === targetUserId) {
+      lastSyncedAt = savedAt;
+      offlineCacheAvailable = true;
+    }
+  });
 }
 
 export function toDbWeekStartDay(day: WeekStartDay): 0 | 1 {
@@ -1191,6 +1325,9 @@ export const repository = {
       activeUserId = userId;
       hydratedUserId = null;
       isHydrating = false;
+      lastSyncedAt = null;
+      isServingOfflineCache = false;
+      offlineCacheAvailable = false;
       inFlightFetchAll = null;
       resetDashboardPeriodState();
     }
@@ -1206,6 +1343,18 @@ export const repository = {
       isHydrating,
       hasHydrated: !backendActive || (hydratedUserId !== null && hydratedUserId === activeUserId),
       hydratedUserId
+    };
+  },
+
+  getOfflineCacheState(): {
+    lastSyncedAt: string | null;
+    isServingOfflineCache: boolean;
+    hasCachedCore: boolean;
+  } {
+    return {
+      lastSyncedAt,
+      isServingOfflineCache,
+      hasCachedCore: offlineCacheAvailable
     };
   },
 
@@ -1229,7 +1378,8 @@ export const repository = {
 
   /**
    * Cross-browser data synchronization:
-   * Restores all user records from Supabase tables for the authenticated user.
+   * Restores all user records from Supabase tables for the authenticated user,
+   * or serves user-scoped offline cache strictly read-only when offline.
    */
   async fetchAllUserData(userId: string): Promise<FetchAllResult> {
     if (!isBackendActive() || !userId) {
@@ -1248,6 +1398,49 @@ export const repository = {
     activeUserId = userId;
     const mySeq = ++fetchSequence;
     isHydrating = true;
+
+    if (connectivityManager.isOffline()) {
+      const offlineFetch = (async (): Promise<FetchAllResult> => {
+        try {
+          const cached = await offlineCache.loadCoreData(userId);
+          if (mySeq !== fetchSequence || activeUserId !== userId) {
+            return { partialErrors: [], stale: true };
+          }
+          if (cached) {
+            applyOfflineCoreSnapshot(userId, cached.data, cached.syncedAt);
+            isHydrating = false;
+            notifyListeners();
+            return { partialErrors: [], stale: false, servedFromCache: true };
+          }
+          isServingOfflineCache = true;
+          offlineCacheAvailable = hydratedUserId === userId;
+          if (hydratedUserId !== userId) {
+            memoryState.fetchErrors = [
+              {
+                table: 'offline_cache',
+                message: 'You are currently offline and this workspace has not been synced yet.'
+              }
+            ];
+          }
+          isHydrating = false;
+          notifyListeners();
+          return {
+            partialErrors: [...memoryState.fetchErrors],
+            stale: false,
+            servedFromCache: false
+          };
+        } finally {
+          if (inFlightFetchAll?.seq === mySeq) {
+            inFlightFetchAll = null;
+          }
+          if (mySeq === fetchSequence) {
+            isHydrating = false;
+          }
+        }
+      })();
+      inFlightFetchAll = { userId, seq: mySeq, promise: offlineFetch };
+      return offlineFetch;
+    }
 
     const queryDefs = [
       {
@@ -1373,11 +1566,16 @@ export const repository = {
     }
 
     const partialErrors: FetchTableError[] = [];
+    let networkFailureCount = 0;
+    let succeededCount = 0;
 
     const readResult = (index: number): { ok: boolean; data: any } => {
       const table = queryDefs[index].table;
       const res = settled[index];
       if (res.status === 'rejected') {
+        if (isLikelyNetworkFailureError(res.reason)) {
+          networkFailureCount += 1;
+        }
         partialErrors.push({
           table,
           message: sanitizeDatabaseErrorMessage(res.reason, 'Request failed')
@@ -1385,12 +1583,16 @@ export const repository = {
         return { ok: false, data: null };
       }
       if (res.value.error) {
+        if (isLikelyNetworkFailureError(res.value.error)) {
+          networkFailureCount += 1;
+        }
         partialErrors.push({
           table,
           message: sanitizeDatabaseErrorMessage(res.value.error, 'Database query error')
         });
         return { ok: false, data: null };
       }
+      succeededCount += 1;
       return { ok: true, data: res.value.data };
     };
 
@@ -1615,12 +1817,46 @@ export const repository = {
       };
     }
 
+    const allNetworkFailed =
+      succeededCount === 0 && networkFailureCount > 0 && networkFailureCount === partialErrors.length;
+
+    if (allNetworkFailed) {
+      connectivityManager.reportNetworkFailure();
+      const cached = await offlineCache.loadCoreData(userId);
+      if (mySeq !== fetchSequence || activeUserId !== userId) {
+        return { partialErrors: [], stale: true };
+      }
+      if (cached) {
+        applyOfflineCoreSnapshot(userId, cached.data, cached.syncedAt);
+        isHydrating = false;
+        notifyListeners();
+        return { partialErrors: [], stale: false, servedFromCache: true };
+      }
+      memoryState.fetchErrors = partialErrors;
+      isHydrating = false;
+      notifyListeners();
+      return { partialErrors, stale: false };
+    }
+
+    if (succeededCount > 0 && networkFailureCount === 0) {
+      connectivityManager.reportNetworkSuccess();
+    }
+
     memoryState.settings = nextSettings;
     memoryState.fetchErrors = partialErrors;
     hydratedUserId = userId;
     isHydrating = false;
+    isServingOfflineCache = false;
     if (partialErrors.length > 0 && import.meta.env?.DEV) {
       console.warn('Partial errors during fetchAllUserData:', partialErrors.map(e => e.table));
+    }
+
+    if (succeededCount > 0) {
+      const savedAt = await offlineCache.saveCoreData(userId, buildCurrentCoreSnapshot());
+      if (savedAt && mySeq === fetchSequence && activeUserId === userId) {
+        lastSyncedAt = savedAt;
+        offlineCacheAvailable = true;
+      }
     }
 
     if (
@@ -1716,21 +1952,39 @@ export const repository = {
     }
 
     const client = getClient();
-    const { data: sessionData, error: sessionError } = await client.auth.getSession();
+    const offlineNow = connectivityManager.isOffline();
+    let sessionUser: { id: string; created_at?: string | null } | null = null;
 
-    if (sessionError) {
-      const msg = sanitizeDatabaseErrorMessage(sessionError, 'Could not verify authentication session.');
-      dashboardPeriodState = {
-        ...dashboardPeriodState,
-        loading: false,
-        error: msg,
-        data: null
-      };
-      notifyListeners();
-      throw new Error(msg);
+    if (offlineNow && activeUserId) {
+      try {
+        const { data: sessionData } = await client.auth.getSession();
+        sessionUser = sessionData?.session?.user ?? { id: activeUserId, created_at: null };
+      } catch {
+        sessionUser = { id: activeUserId, created_at: null };
+      }
+    } else {
+      const { data: sessionData, error: sessionError } = await client.auth.getSession();
+
+      if (sessionError) {
+        if (isLikelyNetworkFailureError(sessionError) && activeUserId) {
+          connectivityManager.reportNetworkFailure();
+          sessionUser = { id: activeUserId, created_at: null };
+        } else {
+          const msg = sanitizeDatabaseErrorMessage(sessionError, 'Could not verify authentication session.');
+          dashboardPeriodState = {
+            ...dashboardPeriodState,
+            loading: false,
+            error: msg,
+            data: null
+          };
+          notifyListeners();
+          throw new Error(msg);
+        }
+      } else {
+        sessionUser = sessionData?.session?.user || null;
+      }
     }
 
-    const sessionUser = sessionData?.session?.user || null;
     if (!sessionUser || !sessionUser.id) {
       const msg = 'Your session has expired. Please sign in again.';
       dashboardPeriodState = {
@@ -1758,7 +2012,7 @@ export const repository = {
     const expectedUserId = sessionUser.id;
     const trustedCreatedAt = sessionUser.created_at ?? null;
     const bounds = resolveDashboardQueryBounds(filter, trustedCreatedAt, now, utcOffsetMinutes, {
-      requireAccountCreationDateForCustom: true
+      requireAccountCreationDateForCustom: !offlineNow
     });
 
     if (!bounds.valid) {
@@ -1774,9 +2028,9 @@ export const repository = {
     const currentRevision = dashboardPeriodState.revision;
     const cacheKey = `dashboard:period:${expectedUserId}:${bounds.preset}:${bounds.startDate}:${bounds.endDate}:r${currentRevision}`;
 
-    if (!forceRefresh) {
+    if (!forceRefresh || offlineNow) {
       const cached = dashboardPeriodCache.get(cacheKey);
-      if (cached && Date.now() - cached.timestamp < cached.ttl) {
+      if (cached && (offlineNow || Date.now() - cached.timestamp < cached.ttl)) {
         dashboardPeriodState = {
           ...dashboardPeriodState,
           loading: false,
@@ -1789,12 +2043,57 @@ export const repository = {
       }
 
       if (
+        !offlineNow &&
         inFlightDashboardFetch &&
         inFlightDashboardFetch.userId === expectedUserId &&
         inFlightDashboardFetch.queryKey === cacheKey
       ) {
         return inFlightDashboardFetch.promise;
       }
+    }
+
+    if (offlineNow) {
+      const cachedEntry = await offlineCache.loadDashboardPeriod(
+        expectedUserId,
+        bounds.preset,
+        bounds.startDate,
+        bounds.endDate
+      );
+      if (cachedEntry) {
+        const periodData: DashboardPeriodData = {
+          preset: cachedEntry.preset,
+          startDate: cachedEntry.startDate,
+          endDate: cachedEntry.endDate,
+          expenses: cachedEntry.expenses,
+          incomes: cachedEntry.incomes,
+          userId: expectedUserId,
+          fetchedAt: cachedEntry.fetchedAt
+        };
+        dashboardPeriodCache.set(cacheKey, {
+          data: periodData,
+          timestamp: cachedEntry.fetchedAt,
+          ttl: DASHBOARD_PERIOD_CACHE_TTL_MS
+        });
+        dashboardPeriodState = {
+          ...dashboardPeriodState,
+          loading: false,
+          error: null,
+          data: periodData,
+          lastQueryKey: cacheKey
+        };
+        notifyListeners();
+        return { data: periodData, stale: false };
+      }
+
+      const offlineMsg = 'This date range is not available offline yet. Reconnect to load it.';
+      dashboardPeriodState = {
+        ...dashboardPeriodState,
+        loading: false,
+        error: offlineMsg,
+        data: null
+      };
+      notifyListeners();
+      throw new OfflineUncachedError(offlineMsg);
     }
 
     if (dashboardAbortController) {
@@ -1881,15 +2180,23 @@ export const repository = {
         }
 
         if (expensesRes?.error) {
+          if (isLikelyNetworkFailureError(expensesRes.error)) {
+            connectivityManager.reportNetworkFailure();
+          }
           throw new Error(
             sanitizeDatabaseErrorMessage(expensesRes.error, 'Database error: Could not load dashboard expenses.')
           );
         }
         if (incomesRes?.error) {
+          if (isLikelyNetworkFailureError(incomesRes.error)) {
+            connectivityManager.reportNetworkFailure();
+          }
           throw new Error(
             sanitizeDatabaseErrorMessage(incomesRes.error, 'Database error: Could not load dashboard income.')
           );
         }
+
+        connectivityManager.reportNetworkSuccess();
 
         const rawExpenses: any[] = Array.isArray(expensesRes?.data) ? expensesRes.data : [];
         const rawIncomes: any[] = Array.isArray(incomesRes?.data) ? incomesRes.data : [];
@@ -1917,6 +2224,15 @@ export const repository = {
           ttl: DASHBOARD_PERIOD_CACHE_TTL_MS
         });
 
+        void offlineCache.saveDashboardPeriod(expectedUserId, {
+          preset: bounds.preset,
+          startDate: bounds.startDate,
+          endDate: bounds.endDate,
+          expenses: mappedExpenses,
+          incomes: mappedIncomes,
+          fetchedAt: periodData.fetchedAt
+        });
+
         dashboardPeriodState = {
           ...dashboardPeriodState,
           loading: false,
@@ -1933,6 +2249,35 @@ export const repository = {
           (activeUserId !== null && activeUserId !== expectedUserId);
         if (superseded) {
           return { data: null, stale: true };
+        }
+        if (isLikelyNetworkFailureError(err)) {
+          connectivityManager.reportNetworkFailure();
+          const cachedEntry = await offlineCache.loadDashboardPeriod(
+            expectedUserId,
+            bounds.preset,
+            bounds.startDate,
+            bounds.endDate
+          );
+          if (cachedEntry && !isStale()) {
+            const periodData: DashboardPeriodData = {
+              preset: cachedEntry.preset,
+              startDate: cachedEntry.startDate,
+              endDate: cachedEntry.endDate,
+              expenses: cachedEntry.expenses,
+              incomes: cachedEntry.incomes,
+              userId: expectedUserId,
+              fetchedAt: cachedEntry.fetchedAt
+            };
+            dashboardPeriodState = {
+              ...dashboardPeriodState,
+              loading: false,
+              error: null,
+              data: periodData,
+              lastQueryKey: cacheKey
+            };
+            notifyListeners();
+            return { data: periodData, stale: false };
+          }
         }
         if (controller.signal.aborted || classifyFetchError(err) === 'abort') {
           dashboardPeriodState = {
@@ -1978,6 +2323,9 @@ export const repository = {
     activeUserId = null;
     hydratedUserId = null;
     isHydrating = false;
+    lastSyncedAt = null;
+    isServingOfflineCache = false;
+    offlineCacheAvailable = false;
     inFlightFetchAll = null;
     resetDashboardPeriodState();
     memoryState.expenses = [];
@@ -2028,6 +2376,7 @@ export const repository = {
         ...(settings.salaryConfig || {})
       }
     };
+    syncOnlineCoreCacheIfReady();
     notifyListeners();
   },
 

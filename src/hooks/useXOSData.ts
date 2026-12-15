@@ -75,6 +75,7 @@ export function useXOSData() {
   const backendStatus = repository.getBackendStatus();
   const fetchErrors = repository.getFetchErrors();
   const hydrationState = repository.getHydrationState();
+  const offlineCacheState = repository.getOfflineCacheState();
   const dashboardPeriod = repository.getDashboardPeriodState();
 
   return useMemo(
@@ -93,6 +94,7 @@ export function useXOSData() {
       fetchErrors,
       hasHydrated: hydrationState.hasHydrated,
       isHydrating: hydrationState.isHydrating,
+      offlineCacheState,
       dashboardPeriod,
       ...REPOSITORY_ACTIONS
     }),
@@ -111,6 +113,9 @@ export function useXOSData() {
       fetchErrors,
       hydrationState.hasHydrated,
       hydrationState.isHydrating,
+      offlineCacheState.lastSyncedAt,
+      offlineCacheState.isServingOfflineCache,
+      offlineCacheState.hasCachedCore,
       dashboardPeriod
     ]
   );

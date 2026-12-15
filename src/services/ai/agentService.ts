@@ -4,6 +4,7 @@
  * Never embeds API keys or invokes any XOS repository write operations.
  */
 import { supabase, isSupabaseConfigured } from '../supabase';
+import { connectivityManager } from '../connectivityManager';
 import { SessionTurnMemory } from './contextBuilder';
 import {
   AssistantActionType,
@@ -251,6 +252,11 @@ export async function postAiEndpoint<T>(
   accessToken?: string | null,
   options: PostAiOptions = {}
 ): Promise<T> {
+  if (connectivityManager.isOffline()) {
+    throw new AiServiceError('You are currently offline. You can view only.', 'network_error', {
+      stage: 'network'
+    });
+  }
   const timeoutMs = options.timeoutMs ?? FRONTEND_ASSISTANT_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl ?? fetch;
 
@@ -456,6 +462,11 @@ async function postOrStreamAiAssistant(
   options: PostAiOptions = {},
   onDelta?: (partialReply: string, delta: string) => void
 ): Promise<AssistantReplyResult> {
+  if (connectivityManager.isOffline()) {
+    throw new AiServiceError('You are currently offline. You can view only.', 'network_error', {
+      stage: 'network'
+    });
+  }
   const timeoutMs = options.timeoutMs ?? FRONTEND_ASSISTANT_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl ?? fetch;
 

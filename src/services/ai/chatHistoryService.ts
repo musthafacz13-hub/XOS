@@ -2,6 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import { isSupabaseConfigured, supabase } from '../supabase';
 import {
+  connectivityManager,
+  isLikelyNetworkFailureError,
+  OfflineUncachedError
+} from '../connectivityManager';
+import { offlineCache } from '../offlineCache';
+import {
   AiChatMessage,
   AiChatMessageMetadata,
   AiConversation,
@@ -157,6 +163,15 @@ export const chatHistoryService = {
     }
 
     const userId = await requireAuthenticatedUserId();
+
+    if (connectivityManager.isOffline()) {
+      const cached = await offlineCache.loadAiConversations(userId);
+      if (cached) {
+        return sortConversationsNewestFirst(cached.items);
+      }
+      throw new OfflineUncachedError('AI conversations have not been synced for offline viewing yet.');
+    }
+
     const { data, error } = await activeSupabaseClient
       .from('ai_conversations')
       .select(CONVERSATION_SELECT_COLUMNS)
@@ -164,13 +179,27 @@ export const chatHistoryService = {
       .order('last_message_at', { ascending: false });
 
     if (error) {
+      if (isLikelyNetworkFailureError(error)) {
+        connectivityManager.reportNetworkFailure();
+        const cached = await offlineCache.loadAiConversations(userId);
+        if (cached) {
+          return sortConversationsNewestFirst(cached.items);
+        }
+      }
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not load conversations. Please try again.'));
     }
 
-    return sortConversationsNewestFirst(((data as DbConversationRow[] | null) || []).map(mapConversationRow));
+    connectivityManager.reportNetworkSuccess();
+    const sorted = sortConversationsNewestFirst(
+      ((data as DbConversationRow[] | null) || []).map(mapConversationRow)
+    );
+    void offlineCache.saveAiConversations(userId, sorted);
+    return sorted;
   },
 
   async createConversation(input: CreateConversationInput = {}): Promise<AiConversation> {
+    connectivityManager.assertOnlineForMutation();
+
     const cleanTitle = normalizeConversationTitle(input.title || '') || DEFAULT_CONVERSATION_TITLE;
     const languagePreference = normalizeConversationLanguage(input.languagePreference);
 
@@ -231,6 +260,15 @@ export const chatHistoryService = {
     }
 
     const userId = await requireAuthenticatedUserId();
+
+    if (connectivityManager.isOffline()) {
+      const cached = await offlineCache.loadAiMessages(userId, conversationId);
+      if (cached) {
+        return cached.items;
+      }
+      throw new OfflineUncachedError('Messages for this chat have not been synced for offline viewing yet.');
+    }
+
     const { data: convData, error: convError } = await activeSupabaseClient
       .from('ai_conversations')
       .select('id, user_id')
@@ -239,6 +277,13 @@ export const chatHistoryService = {
       .maybeSingle();
 
     if (convError) {
+      if (isLikelyNetworkFailureError(convError)) {
+        connectivityManager.reportNetworkFailure();
+        const cached = await offlineCache.loadAiMessages(userId, conversationId);
+        if (cached) {
+          return cached.items;
+        }
+      }
       throw new Error(sanitizeDatabaseErrorMessage(convError, 'Could not load conversation messages.'));
     }
     if (!convData) {
@@ -253,13 +298,24 @@ export const chatHistoryService = {
       .order('created_at', { ascending: true });
 
     if (error) {
+      if (isLikelyNetworkFailureError(error)) {
+        connectivityManager.reportNetworkFailure();
+        const cached = await offlineCache.loadAiMessages(userId, conversationId);
+        if (cached) {
+          return cached.items;
+        }
+      }
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not load messages for this conversation.'));
     }
 
-    return ((data as DbMessageRow[] | null) || []).map(mapMessageRow);
+    connectivityManager.reportNetworkSuccess();
+    const mapped = ((data as DbMessageRow[] | null) || []).map(mapMessageRow);
+    void offlineCache.saveAiMessages(userId, conversationId, mapped);
+    return mapped;
   },
 
   async saveMessage(input: SaveMessageInput): Promise<SaveMessageResult> {
+    connectivityManager.assertOnlineForMutation();
     const trimmedContent = input.content.trim();
     if (!trimmedContent) {
       throw new Error('Cannot save an empty message.');
@@ -424,6 +480,8 @@ export const chatHistoryService = {
   },
 
   async updateConversationTitle(conversationId: string, rawTitle: string): Promise<AiConversation> {
+    connectivityManager.assertOnlineForMutation();
+
     const cleanTitle = normalizeConversationTitle(rawTitle);
     if (!cleanTitle) {
       throw new Error('Conversation title cannot be empty.');
@@ -463,6 +521,7 @@ export const chatHistoryService = {
     conversationId: string,
     languagePreference: ConversationLanguagePreference
   ): Promise<AiConversation> {
+    connectivityManager.assertOnlineForMutation();
     const normalizedLang = normalizeConversationLanguage(languagePreference);
 
     if (!isBackendActive()) {
@@ -496,6 +555,7 @@ export const chatHistoryService = {
   },
 
   async setConversationPinned(conversationId: string, pinned: boolean): Promise<AiConversation> {
+    connectivityManager.assertOnlineForMutation();
     if (!isBackendActive()) {
       const existing = memoryConversations.get(conversationId);
       if (!existing) throw new Error('Conversation not found.');
@@ -527,6 +587,7 @@ export const chatHistoryService = {
   },
 
   async setConversationArchived(conversationId: string, archived: boolean): Promise<AiConversation> {
+    connectivityManager.assertOnlineForMutation();
     if (!isBackendActive()) {
       const existing = memoryConversations.get(conversationId);
       if (!existing) throw new Error('Conversation not found.');
@@ -558,6 +619,7 @@ export const chatHistoryService = {
   },
 
   async deleteConversation(conversationId: string): Promise<void> {
+    connectivityManager.assertOnlineForMutation();
     if (!conversationId) {
       throw new Error('Conversation ID is required.');
     }

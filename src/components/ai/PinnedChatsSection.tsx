@@ -6,6 +6,7 @@ interface PinnedChatsSectionProps {
   conversations: AiConversation[];
   activeConversationId: string | null;
   busyConversationId: string | null;
+  isOffline?: boolean;
   onSelect: (conversation: AiConversation) => void;
   onRename: (conversationId: string, nextTitle: string) => Promise<void>;
   onTogglePin: (conversation: AiConversation) => void;
@@ -17,6 +18,7 @@ export const PinnedChatsSection: React.FC<PinnedChatsSectionProps> = ({
   conversations,
   activeConversationId,
   busyConversationId,
+  isOffline = false,
   onSelect,
   onRename,
   onTogglePin,
@@ -37,6 +39,7 @@ export const PinnedChatsSection: React.FC<PinnedChatsSectionProps> = ({
             conversation={conv}
             isActive={conv.id === activeConversationId}
             isBusy={busyConversationId === conv.id}
+            isOffline={isOffline}
             onSelect={onSelect}
             onRename={onRename}
             onTogglePin={onTogglePin}

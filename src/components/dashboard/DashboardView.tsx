@@ -10,6 +10,7 @@ import {
   ArrowDownLeft
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
 import { DateRangeFilter } from '../../types';
 import {
@@ -46,6 +47,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab
 }) => {
   const { user } = useAuth();
+  const { isOffline } = useConnectivity();
   const data = useXOSData();
   const [dateFilter, setDateFilter] = useState<DateRangeFilter>({ preset: 'this_month' });
   const [isDateCustomizeOpen, setIsDateCustomizeOpen] = useState(false);
@@ -326,7 +328,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               onClick={() => onOpenQuickAction('expense')}
               type="button"
-              className={SUBTLE_BUTTON_CLASS}
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+              className={`${SUBTLE_BUTTON_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               <Plus className="w-3.5 h-3.5 text-[#6e6e73]" />
               <span>Expense</span>
@@ -334,7 +338,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               onClick={() => onOpenQuickAction('income')}
               type="button"
-              className={SUBTLE_BUTTON_CLASS}
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+              className={`${SUBTLE_BUTTON_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               <Plus className="w-3.5 h-3.5 text-[#1f7a4c]" />
               <span>Income</span>
@@ -342,7 +348,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               onClick={() => onOpenQuickAction('attendance')}
               type="button"
-              className={SUBTLE_BUTTON_CLASS}
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+              className={`${SUBTLE_BUTTON_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               <CalendarCheck className="w-3.5 h-3.5 text-[#0071e3]" />
               <span>Attendance</span>
@@ -599,7 +607,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   onClick={() => onOpenQuickAction('attendance')}
                   type="button"
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-full bg-[#1d1d1f] text-white text-xs font-medium hover:bg-black transition-colors cursor-pointer"
+                  disabled={isOffline}
+                  title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-full bg-[#1d1d1f] text-white text-xs font-medium hover:bg-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Log Today&apos;s Work</span>
@@ -802,6 +812,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   description="Define a personal ambition or financial target to start tracking your progress."
                   actionLabel="Create First Goal"
                   onAction={() => onOpenQuickAction('goal')}
+                  actionDisabled={isOffline}
+                  actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
                 />
               ) : (
                 <div className="divide-y divide-black/[0.06] -my-2">

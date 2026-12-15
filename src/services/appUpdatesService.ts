@@ -6,6 +6,12 @@ import {
   AppUpdateType
 } from '../types';
 import { sanitizeDatabaseErrorMessage } from '../utils/authValidation';
+import {
+  connectivityManager,
+  isLikelyNetworkFailureError,
+  OfflineUncachedError
+} from './connectivityManager';
+import { offlineCache } from './offlineCache';
 
 interface DbAppUpdateRow {
   id: string;
@@ -169,6 +175,14 @@ class AppUpdatesService {
       return { updates };
     }
 
+    if (connectivityManager.isOffline()) {
+      const cached = await offlineCache.loadAppUpdates(userId);
+      if (cached) {
+        return { updates: sortAppUpdatesNewestFirst(cached.items) };
+      }
+      throw new OfflineUncachedError('Announcements have not been synced for offline viewing yet.');
+    }
+
     const [updatesRes, readsRes] = await Promise.all([
       supabase
         .from('app_updates')
@@ -186,12 +200,28 @@ class AppUpdatesService {
       if (isSchemaMissingError(updatesRes.error)) {
         return { updates: [], schemaUnavailable: true };
       }
+      if (isLikelyNetworkFailureError(updatesRes.error)) {
+        connectivityManager.reportNetworkFailure();
+        const cached = await offlineCache.loadAppUpdates(userId);
+        if (cached) {
+          return { updates: sortAppUpdatesNewestFirst(cached.items) };
+        }
+      }
       throw new Error(sanitizeDatabaseErrorMessage(updatesRes.error, 'Could not load app updates.'));
     }
 
     if (readsRes.error && !isSchemaMissingError(readsRes.error)) {
+      if (isLikelyNetworkFailureError(readsRes.error)) {
+        connectivityManager.reportNetworkFailure();
+        const cached = await offlineCache.loadAppUpdates(userId);
+        if (cached) {
+          return { updates: sortAppUpdatesNewestFirst(cached.items) };
+        }
+      }
       throw new Error(sanitizeDatabaseErrorMessage(readsRes.error, 'Could not load read status.'));
     }
+
+    connectivityManager.reportNetworkSuccess();
 
     const readIds = new Set<string>(
       (readsRes.data || []).map((row: { update_id: string }) => row.update_id)
@@ -203,10 +233,12 @@ class AppUpdatesService {
         .filter(item => item.status === 'published')
     );
 
+    void offlineCache.saveAppUpdates(userId, mapped);
     return { updates: mapped };
   }
 
   async markAsRead(userId: string, updateId: string): Promise<void> {
+    connectivityManager.assertOnlineForMutation();
     if (!userId || !updateId) return;
 
     if (!isSupabaseConfigured) {
@@ -225,6 +257,7 @@ class AppUpdatesService {
   }
 
   async markAllAsRead(userId: string): Promise<void> {
+    connectivityManager.assertOnlineForMutation();
     if (!userId) return;
 
     if (!isSupabaseConfigured) {

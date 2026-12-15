@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import type { FetchTableError } from '../../services/repository';
+import { connectivityManager } from '../../services/connectivityManager';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { ACCENT_BUTTON_CLASS } from '../ui';
 
 export function getSectionFetchError(
@@ -37,11 +39,18 @@ export const SectionErrorState: React.FC<SectionErrorStateProps> = ({
   className = ''
 }) => {
   const [isRetrying, setIsRetrying] = useState(false);
+  const { isOffline } = useConnectivity();
 
   const handleRetry = async () => {
     if (!onRetry || isRetrying) return;
     setIsRetrying(true);
     try {
+      if (isOffline) {
+        const reachable = await connectivityManager.checkConnectivityNow();
+        if (!reachable) {
+          return;
+        }
+      }
       await onRetry();
     } finally {
       setIsRetrying(false);

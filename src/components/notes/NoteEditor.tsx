@@ -16,6 +16,7 @@ interface NoteEditorProps {
   autoFocusTitle?: boolean;
   focusTitleSignal?: number;
   disabled?: boolean;
+  readOnly?: boolean;
   updatedAtLabel?: string | null;
   onChange: (next: MemoDraftState) => void;
 }
@@ -53,6 +54,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   autoFocusTitle = false,
   focusTitleSignal = 0,
   disabled = false,
+  readOnly = false,
   updatedAtLabel = null,
   onChange
 }) => {
@@ -79,7 +81,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   }, [draftKey, autoFocusTitle, focusTitleSignal]);
 
+  const isLocked = disabled || readOnly;
+
   const handleTitleChange = (nextTitle: string) => {
+    if (isLocked) return;
     onChange({
       ...draft,
       title: nextTitle
@@ -87,6 +92,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const handleContentChange = (nextContent: string) => {
+    if (isLocked) return;
     onChange({
       ...draft,
       content: nextContent
@@ -94,6 +100,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const handleDateChange = (nextDate: string) => {
+    if (isLocked) return;
     const normalized = /^\d{4}-\d{2}-\d{2}$/.test(nextDate) ? nextDate : null;
     onChange({
       ...draft,
@@ -118,20 +125,20 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               <input
                 type="date"
                 aria-label="Note date"
-                disabled={disabled}
+                disabled={isLocked}
                 value={draft.targetDate || ''}
                 onChange={(e) => handleDateChange(e.target.value)}
-                className="min-h-[36px] text-base md:text-xs text-[#6e6e73] bg-transparent border-0 focus:outline-none focus:text-[#1d1d1f] tabular-nums cursor-pointer"
+                className="min-h-[36px] text-base md:text-xs text-[#6e6e73] bg-transparent border-0 focus:outline-none focus:text-[#1d1d1f] tabular-nums cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
               />
               <button
                 type="button"
-                disabled={disabled}
+                disabled={isLocked}
                 onClick={() => {
                   handleDateChange('');
                   setShowDatePicker(false);
                 }}
                 aria-label="Remove note date"
-                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.04] cursor-pointer"
+                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.04] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -139,9 +146,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           ) : (
             <button
               type="button"
-              disabled={disabled}
+              disabled={isLocked}
               onClick={() => setShowDatePicker(true)}
-              className="inline-flex items-center gap-1.5 min-h-[32px] px-2 -ml-2 rounded-lg text-xs text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.04] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[32px] px-2 -ml-2 rounded-lg text-xs text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.04] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Calendar className="w-3.5 h-3.5" />
               <span>Add date</span>
@@ -161,6 +168,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           rows={1}
           maxLength={MAX_NOTE_TITLE_LENGTH}
           disabled={disabled}
+          readOnly={readOnly}
           aria-label="Note title"
           placeholder="Note title"
           value={draft.title}
@@ -180,6 +188,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         <textarea
           ref={bodyRef}
           disabled={disabled}
+          readOnly={readOnly}
           maxLength={MAX_NOTE_CONTENT_LENGTH}
           aria-label="Note content"
           placeholder="Start writing..."

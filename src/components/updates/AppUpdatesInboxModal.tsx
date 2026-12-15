@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Inbox } from 'lucide-react';
 import { AppUpdate, AppUpdateType } from '../../types';
 import { formatAppUpdateTimestamp } from '../../services/appUpdatesService';
+import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { Modal, PRIMARY_BUTTON_CLASS } from '../ui';
 
 interface AppUpdatesInboxModalProps {
@@ -33,6 +34,7 @@ export const AppUpdatesInboxModal: React.FC<AppUpdatesInboxModalProps> = ({
   onMarkAsRead,
   onMarkAllAsRead
 }) => {
+  const { isOffline } = useConnectivity();
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
@@ -56,7 +58,7 @@ export const AppUpdatesInboxModal: React.FC<AppUpdatesInboxModalProps> = ({
       }
       return next;
     });
-    if (!item.isRead) {
+    if (!item.isRead && !isOffline) {
       void onMarkAsRead(item.id);
     }
   };
@@ -73,8 +75,10 @@ export const AppUpdatesInboxModal: React.FC<AppUpdatesInboxModalProps> = ({
           {hasUnread ? (
             <button
               type="button"
+              disabled={isOffline}
+              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
               onClick={() => void onMarkAllAsRead()}
-              className="min-h-[40px] px-1 text-xs font-medium text-[#0071e3] dark:text-[#2997ff] hover:underline cursor-pointer"
+              className="min-h-[40px] px-1 text-xs font-medium text-[#0071e3] dark:text-[#2997ff] hover:underline cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
             >
               Mark all as read
             </button>
@@ -211,8 +215,10 @@ export const AppUpdatesInboxModal: React.FC<AppUpdatesInboxModalProps> = ({
                       {!item.isRead && (
                         <button
                           type="button"
+                          disabled={isOffline}
+                          title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                           onClick={() => void onMarkAsRead(item.id)}
-                          className="min-h-[36px] text-xs font-medium text-[#6e6e73] hover:text-[#1d1d1f] cursor-pointer"
+                          className="min-h-[36px] text-xs font-medium text-[#6e6e73] hover:text-[#1d1d1f] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           Mark as read
                         </button>
