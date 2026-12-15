@@ -346,6 +346,47 @@ test('Monthly Suggested Expenses PostgreSQL Migration, RLS & Atomic RPC Suite', 
     );
     assert.equal(promptReadByB.rows.length, 0);
   });
+
+  await t.test('5. Non-partial template_key unique index permits multiple custom suggestions with NULL template_key and blocks direct log updates/deletes', async () => {
+    // Multiple custom suggestions with template_key IS NULL must coexist cleanly
+    const custom1 = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ id: string }>(
+        `INSERT INTO public.monthly_expense_suggestions (user_id, title, category, suggested_amount, due_day, template_key)
+         VALUES ($1, 'Custom A', 'Other', 100, 1, NULL) RETURNING id`,
+        [USER_A]
+      )
+    );
+    const custom2 = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ id: string }>(
+        `INSERT INTO public.monthly_expense_suggestions (user_id, title, category, suggested_amount, due_day, template_key)
+         VALUES ($1, 'Custom B', 'Other', 200, 2, NULL) RETURNING id`,
+        [USER_A]
+      )
+    );
+    assert.ok(custom1.rows[0]?.id);
+    assert.ok(custom2.rows[0]?.id);
+
+    // Direct client update or delete on monthly_expense_suggestion_logs must be blocked
+    const logRes = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ id: string }>(
+        `SELECT id FROM public.monthly_expense_suggestion_logs WHERE user_id = $1 LIMIT 1`,
+        [USER_A]
+      )
+    );
+    if (logRes.rows.length > 0) {
+      const logId = logRes.rows[0]!.id;
+      await assert.rejects(() =>
+        asRoleUser(db, 'authenticated', USER_A, () =>
+          db.query(`UPDATE public.monthly_expense_suggestion_logs SET expense_title = 'Hacked' WHERE id = $1`, [logId])
+        )
+      );
+      await assert.rejects(() =>
+        asRoleUser(db, 'authenticated', USER_A, () =>
+          db.query(`DELETE FROM public.monthly_expense_suggestion_logs WHERE id = $1`, [logId])
+        )
+      );
+    }
+  });
 });
 
 test('Monthly Suggested Expenses RPC supports legacy public.expenses (date/time) column layout cleanly', async () => {

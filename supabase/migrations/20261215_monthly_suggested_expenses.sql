@@ -6,7 +6,8 @@
 --      monthly expense templates (never counted as actual expenses until added).
 --   2. public.monthly_expense_suggestion_logs — per-user, per-suggestion,
 --      per-calendar-month processing log with atomic duplicate prevention and
---      linked expense reference.
+--      linked expense reference. Client updates/deletes strictly blocked;
+--      SELECT and INSERT (via RPC/trigger validation) allowed.
 --   3. public.monthly_expense_prompt_states — per-user, per-calendar-month
 --      Home popup dismissal state for cross-device consistency.
 --   4. public.xos_add_monthly_suggested_expense() — SECURITY INVOKER atomic
@@ -50,9 +51,10 @@ CREATE TABLE IF NOT EXISTS public.monthly_expense_suggestions (
 CREATE INDEX IF NOT EXISTS idx_monthly_suggestions_user_order
   ON public.monthly_expense_suggestions (user_id, is_active DESC, sort_order ASC, due_day ASC, created_at ASC);
 
+-- Non-partial unique index matching frontend upsert onConflict: 'user_id,template_key'
+-- PostgreSQL NULLS DISTINCT allows multiple custom suggestions where template_key IS NULL.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_monthly_suggestions_user_template_key
-  ON public.monthly_expense_suggestions (user_id, template_key)
-  WHERE template_key IS NOT NULL;
+  ON public.monthly_expense_suggestions (user_id, template_key);
 
 CREATE OR REPLACE FUNCTION public.xos_guard_monthly_suggestion_row()
 RETURNS TRIGGER
@@ -61,7 +63,13 @@ SET search_path = ''
 AS $$
 DECLARE
   v_amount_text TEXT;
+  v_uid UUID;
 BEGIN
+  v_uid := auth.uid();
+  IF v_uid IS NOT NULL AND NEW.user_id IS DISTINCT FROM v_uid THEN
+    RAISE EXCEPTION 'User ID must match authenticated user.';
+  END IF;
+
   v_amount_text := COALESCE(NEW.suggested_amount::text, '');
   IF NEW.suggested_amount IS NULL OR v_amount_text IN ('NaN', 'Infinity', '-Infinity') THEN
     RAISE EXCEPTION 'Suggested amount must be a valid finite number.';
@@ -187,8 +195,24 @@ LANGUAGE plpgsql
 SET search_path = ''
 AS $$
 DECLARE
+  v_uid UUID;
+  v_sug RECORD;
+  v_exp RECORD;
   v_amount_text TEXT;
 BEGIN
+  v_uid := auth.uid();
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP = 'UPDATE' OR TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'Direct client modification or deletion of monthly suggestion logs is prohibited.';
+  END IF;
+
+  IF NEW.user_id IS DISTINCT FROM v_uid THEN
+    RAISE EXCEPTION 'User ID must match authenticated user.';
+  END IF;
+
   v_amount_text := COALESCE(NEW.expense_amount::text, '');
   IF NEW.expense_amount IS NULL OR v_amount_text IN ('NaN', 'Infinity', '-Infinity') THEN
     RAISE EXCEPTION 'Expense amount must be a valid finite number.';
@@ -199,9 +223,50 @@ BEGIN
     RAISE EXCEPTION 'Expense amount must be greater than zero.';
   END IF;
 
-  IF TG_OP = 'UPDATE' AND NEW.user_id IS DISTINCT FROM OLD.user_id THEN
-    RAISE EXCEPTION 'Monthly log ownership (user_id) cannot be reassigned.';
+  NEW.expense_title := btrim(COALESCE(NEW.expense_title, ''));
+  IF char_length(NEW.expense_title) < 1 OR char_length(NEW.expense_title) > 120 THEN
+    RAISE EXCEPTION 'Expense title must be between 1 and 120 characters.';
   END IF;
+
+  NEW.expense_category := btrim(COALESCE(NEW.expense_category, ''));
+  IF char_length(NEW.expense_category) < 1 OR char_length(NEW.expense_category) > 80 THEN
+    RAISE EXCEPTION 'Expense category is required.';
+  END IF;
+
+  IF NEW.target_month !~ '^\d{4}-(0[1-9]|1[0-2])$' THEN
+    RAISE EXCEPTION 'Target month must be formatted as YYYY-MM.';
+  END IF;
+
+  IF NEW.suggestion_id IS NOT NULL THEN
+    SELECT id, user_id, title, category, suggested_amount
+    INTO v_sug
+    FROM public.monthly_expense_suggestions
+    WHERE id = NEW.suggestion_id;
+
+    IF NOT FOUND OR v_sug.user_id <> v_uid THEN
+      RAISE EXCEPTION 'Referenced monthly suggestion not found or access denied.';
+    END IF;
+  END IF;
+
+  IF NEW.linked_expense_id IS NOT NULL THEN
+    SELECT id, user_id, title, amount, category
+    INTO v_exp
+    FROM public.expenses
+    WHERE id = NEW.linked_expense_id;
+
+    IF NOT FOUND OR v_exp.user_id <> v_uid THEN
+      RAISE EXCEPTION 'Referenced linked expense not found or access denied.';
+    END IF;
+
+    IF v_exp.title IS DISTINCT FROM NEW.expense_title
+       OR abs(v_exp.amount - NEW.expense_amount) > 0.005
+       OR v_exp.category IS DISTINCT FROM NEW.expense_category THEN
+      RAISE EXCEPTION 'Log details must match the linked expense title, amount, and category.';
+    END IF;
+  END IF;
+
+  NEW.created_at := COALESCE(NEW.created_at, NOW());
+  NEW.processed_at := COALESCE(NEW.processed_at, NOW());
 
   RETURN NEW;
 END;
@@ -211,14 +276,15 @@ REVOKE ALL ON FUNCTION public.xos_guard_monthly_suggestion_log_row() FROM PUBLIC
 
 DROP TRIGGER IF EXISTS trg_guard_monthly_suggestion_log_row ON public.monthly_expense_suggestion_logs;
 CREATE TRIGGER trg_guard_monthly_suggestion_log_row
-  BEFORE INSERT OR UPDATE ON public.monthly_expense_suggestion_logs
+  BEFORE INSERT ON public.monthly_expense_suggestion_logs
   FOR EACH ROW
   EXECUTE FUNCTION public.xos_guard_monthly_suggestion_log_row();
 
 ALTER TABLE public.monthly_expense_suggestion_logs ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.monthly_expense_suggestion_logs FROM PUBLIC, anon;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.monthly_expense_suggestion_logs TO authenticated;
+REVOKE UPDATE, DELETE ON TABLE public.monthly_expense_suggestion_logs FROM authenticated;
+GRANT SELECT, INSERT ON TABLE public.monthly_expense_suggestion_logs TO authenticated;
 
 DROP POLICY IF EXISTS "monthly_suggestion_logs_select_own" ON public.monthly_expense_suggestion_logs;
 CREATE POLICY "monthly_suggestion_logs_select_own"
@@ -234,20 +300,9 @@ CREATE POLICY "monthly_suggestion_logs_insert_own"
   TO authenticated
   WITH CHECK (user_id = (SELECT auth.uid()));
 
+-- Drop unnecessary update and delete policies
 DROP POLICY IF EXISTS "monthly_suggestion_logs_update_own" ON public.monthly_expense_suggestion_logs;
-CREATE POLICY "monthly_suggestion_logs_update_own"
-  ON public.monthly_expense_suggestion_logs
-  FOR UPDATE
-  TO authenticated
-  USING (user_id = (SELECT auth.uid()))
-  WITH CHECK (user_id = (SELECT auth.uid()));
-
 DROP POLICY IF EXISTS "monthly_suggestion_logs_delete_own" ON public.monthly_expense_suggestion_logs;
-CREATE POLICY "monthly_suggestion_logs_delete_own"
-  ON public.monthly_expense_suggestion_logs
-  FOR DELETE
-  TO authenticated
-  USING (user_id = (SELECT auth.uid()));
 
 -- ============================================================================
 -- 3. MONTHLY POPUP PROMPT STATE TABLE (DISMISSAL PERSISTENCE PER MONTH)
@@ -273,7 +328,14 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 SET search_path = ''
 AS $$
+DECLARE
+  v_uid UUID;
 BEGIN
+  v_uid := auth.uid();
+  IF v_uid IS NOT NULL AND NEW.user_id IS DISTINCT FROM v_uid THEN
+    RAISE EXCEPTION 'User ID must match authenticated user.';
+  END IF;
+
   IF TG_OP = 'UPDATE' THEN
     IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
       RAISE EXCEPTION 'Prompt state ownership (user_id) cannot be reassigned.';
