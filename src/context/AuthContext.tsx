@@ -17,6 +17,11 @@ import { createThrottledRefreshTrigger } from '../utils/refreshScheduler';
 import { isTurnstileEnabled } from '../components/auth/turnstileConfig';
 import { connectivityManager, isLikelyNetworkFailureError } from '../services/connectivityManager';
 import { offlineCache } from '../services/offlineCache';
+import {
+  clearStoredAuthSession,
+  isNonRetryableAuthServerError,
+  readValidatedOfflineAuthSession
+} from '../services/offlineAuth';
 
 let supabaseModulePromise: Promise<typeof import('../services/supabase')> | null = null;
 function loadSupabaseModule(): Promise<typeof import('../services/supabase')> {
@@ -424,27 +429,7 @@ function hasPendingAuthSessionOrCallback(): boolean {
 }
 
 function readOfflineCachedAuthSession(): Session | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage?.getItem('xos_auth_session');
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    const candidate =
-      parsed && typeof parsed === 'object' && 'currentSession' in parsed
-        ? (parsed as { currentSession?: unknown }).currentSession
-        : parsed;
-    if (
-      candidate &&
-      typeof candidate === 'object' &&
-      'user' in candidate &&
-      (candidate as Session).user?.id
-    ) {
-      return candidate as Session;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return readValidatedOfflineAuthSession();
 }
 
 function isNonWelcomeEntryPath(): boolean {
@@ -464,6 +449,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const inFlightHydrationRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
   const completedUserIdRef = useRef<string | null>(null);
+  const activeSessionUserIdRef = useRef<string | null>(null);
+  const explicitSignOutRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
   const runtimeActivatedRef = useRef<boolean>(false);
   const authSubscriptionRef = useRef<{ unsubscribe: () => void } | null>(null);
@@ -551,6 +538,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return promise;
   }, [applyAuthProfileFallback]);
 
+  const clearSessionAndOfflineCache = useCallback(async (targetUserId?: string | null) => {
+    const cacheUserId =
+      targetUserId ||
+      activeSessionUserIdRef.current ||
+      completedUserIdRef.current ||
+      readOfflineCachedAuthSession()?.user?.id ||
+      null;
+    completedUserIdRef.current = null;
+    inFlightHydrationRef.current = null;
+    activeSessionUserIdRef.current = null;
+    if (mountedRef.current) {
+      setSession(null);
+      setUser(null);
+      setIsPasswordRecovery(false);
+    }
+    apiOptimization.invalidateCache();
+    if (cacheUserId) {
+      await offlineCache.clearUserCache(cacheUserId);
+    }
+    const { repository } = await loadRepositoryModule();
+    repository.clearUserData();
+  }, []);
+
   const initializeSession = useCallback(async () => {
     if (!isSupabaseConfigured) {
       if (mountedRef.current) {
@@ -567,7 +577,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
+    const restoreValidatedOfflineSession = async (): Promise<boolean> => {
+      const fallbackSession = readOfflineCachedAuthSession();
+      if (!fallbackSession?.user?.id) {
+        return false;
+      }
+      explicitSignOutRef.current = false;
+      activeSessionUserIdRef.current = fallbackSession.user.id;
+      if (mountedRef.current) {
+        setSession(fallbackSession);
+        setUser(fallbackSession.user);
+      }
+      await ensureUserHydrated(fallbackSession.user);
+      if (mountedRef.current) {
+        setInitError(null);
+        setLoading(false);
+      }
+      return true;
+    };
+
     try {
+      if (connectivityManager.isOffline()) {
+        const restored = await restoreValidatedOfflineSession();
+        if (!restored && mountedRef.current) {
+          // Expired beyond offline validity window, missing, or corrupted session -> fail closed
+          clearStoredAuthSession();
+          await clearSessionAndOfflineCache();
+          setInitError(null);
+          setLoading(false);
+        }
+        return;
+      }
+
       const { supabase } = await loadSupabaseModule();
       const { data: { session: initialSession }, error } = await apiOptimization.coalesce(
         'auth:initial_session',
@@ -577,13 +618,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!mountedRef.current) return;
 
       if (error) {
+        if (isNonRetryableAuthServerError(error)) {
+          clearStoredAuthSession();
+          await clearSessionAndOfflineCache();
+          if (mountedRef.current) {
+            setInitError(null);
+            setLoading(false);
+          }
+          return;
+        }
         if (connectivityManager.isOffline() || isLikelyNetworkFailureError(error)) {
-          const fallbackSession = readOfflineCachedAuthSession();
-          if (fallbackSession?.user?.id) {
-            connectivityManager.reportNetworkFailure();
-            setSession(fallbackSession);
-            setUser(fallbackSession.user);
-            await ensureUserHydrated(fallbackSession.user);
+          connectivityManager.reportNetworkFailure();
+          const reachable = await connectivityManager.checkConnectivityNow();
+          if (!mountedRef.current) return;
+          if (!reachable) {
+            const restored = await restoreValidatedOfflineSession();
+            if (restored) {
+              return;
+            }
+            clearStoredAuthSession();
+            await clearSessionAndOfflineCache();
             if (mountedRef.current) {
               setInitError(null);
               setLoading(false);
@@ -597,9 +651,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (initialSession?.user) {
+        explicitSignOutRef.current = false;
+        activeSessionUserIdRef.current = initialSession.user.id;
         setSession(initialSession);
         setUser(initialSession.user);
         await ensureUserHydrated(initialSession.user);
+      } else if (connectivityManager.isOffline()) {
+        const restored = await restoreValidatedOfflineSession();
+        if (restored) {
+          return;
+        }
       }
 
       if (mountedRef.current) {
@@ -607,18 +668,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLoading(false);
       }
     } catch (err) {
-      if (mountedRef.current && (connectivityManager.isOffline() || isLikelyNetworkFailureError(err))) {
-        const fallbackSession = readOfflineCachedAuthSession();
-        if (fallbackSession?.user?.id) {
-          connectivityManager.reportNetworkFailure();
-          setSession(fallbackSession);
-          setUser(fallbackSession.user);
-          await ensureUserHydrated(fallbackSession.user);
-          if (mountedRef.current) {
-            setInitError(null);
-            setLoading(false);
+      if (!mountedRef.current) return;
+      if (isNonRetryableAuthServerError(err)) {
+        clearStoredAuthSession();
+        await clearSessionAndOfflineCache();
+        if (mountedRef.current) {
+          setInitError(null);
+          setLoading(false);
+        }
+        return;
+      }
+      if (connectivityManager.isOffline() || isLikelyNetworkFailureError(err)) {
+        connectivityManager.reportNetworkFailure();
+        const reachable = await connectivityManager.checkConnectivityNow();
+        if (!mountedRef.current) return;
+        if (!reachable) {
+          const restored = await restoreValidatedOfflineSession();
+          if (restored) {
+            return;
           }
-          return;
         }
       }
       if (mountedRef.current) {
@@ -626,7 +694,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLoading(false);
       }
     }
-  }, [ensureUserHydrated]);
+  }, [ensureUserHydrated, clearSessionAndOfflineCache]);
 
   const activateAuthRuntime = useCallback(async () => {
     if (!isSupabaseConfigured || !mountedRef.current || runtimeActivatedRef.current) {
@@ -645,9 +713,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setIsPasswordRecovery(true);
         }
 
-        if (event === 'SIGNED_OUT' || !currentSession) {
+        if (event === 'SIGNED_OUT') {
+          const prevUserId = activeSessionUserIdRef.current || completedUserIdRef.current;
+          void clearSessionAndOfflineCache(prevUserId).finally(() => {
+            if (mountedRef.current) {
+              setLoading(false);
+            }
+          });
+          return;
+        }
+
+        if (!currentSession) {
+          // GoTrue emits INITIAL_SESSION(null) when an expired JWT cannot be refreshed offline.
+          // Preserve a validated offline session so initializeSession() controls offline recovery vs fail-closed.
+          if (
+            event === 'INITIAL_SESSION' &&
+            !explicitSignOutRef.current &&
+            readOfflineCachedAuthSession()
+          ) {
+            return;
+          }
           completedUserIdRef.current = null;
           inFlightHydrationRef.current = null;
+          activeSessionUserIdRef.current = null;
           setSession(null);
           setUser(null);
           setIsPasswordRecovery(false);
@@ -657,6 +745,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
+        explicitSignOutRef.current = false;
+        if (activeSessionUserIdRef.current && activeSessionUserIdRef.current !== currentSession.user.id) {
+          completedUserIdRef.current = null;
+          inFlightHydrationRef.current = null;
+        }
+        activeSessionUserIdRef.current = currentSession.user.id;
         setSession(currentSession);
         setUser(currentSession.user);
         setInitError(null);
@@ -671,7 +765,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLoading(false);
       }
     }
-  }, [initializeSession]);
+  }, [initializeSession, clearSessionAndOfflineCache]);
 
   // Initialize session on mount when a session/callback exists or non-welcome auth route is active;
   // defer heavy Supabase/repository boot on anonymous public landing page until navigation or sign-in.
@@ -737,6 +831,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (connectivityManager.isOffline()) {
           return;
         }
+        try {
+          const { supabase } = await loadSupabaseModule();
+          const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) {
+            if (isNonRetryableAuthServerError(sessionError)) {
+              clearStoredAuthSession();
+              await clearSessionAndOfflineCache(activeId);
+              return;
+            }
+            if (isLikelyNetworkFailureError(sessionError)) {
+              connectivityManager.reportNetworkFailure();
+              return;
+            }
+          }
+          if (!sessionData?.session?.user || sessionData.session.user.id !== activeId) {
+            await clearSessionAndOfflineCache(activeId);
+            return;
+          }
+          if (mountedRef.current) {
+            setSession(sessionData.session);
+            setUser(sessionData.session.user);
+          }
+        } catch (err) {
+          if (isNonRetryableAuthServerError(err)) {
+            clearStoredAuthSession();
+            await clearSessionAndOfflineCache(activeId);
+            return;
+          }
+          if (isLikelyNetworkFailureError(err)) {
+            connectivityManager.reportNetworkFailure();
+            return;
+          }
+        }
+
         const { repository } = await loadRepositoryModule();
         if (!mountedRef.current || repository.getActiveUserId() !== activeId) {
           return;
@@ -775,7 +903,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [user?.id]);
+  }, [user?.id, clearSessionAndOfflineCache]);
 
   const loginWithPassword = useCallback(async (email: string, password: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) {
@@ -1289,7 +1417,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user, session, isPasswordRecovery]);
 
   const signOut = useCallback(async () => {
-    const signingOutUserId = user?.id || null;
+    explicitSignOutRef.current = true;
+    const signingOutUserId =
+      user?.id ||
+      activeSessionUserIdRef.current ||
+      readOfflineCachedAuthSession()?.user?.id ||
+      null;
     try {
       if (isSupabaseConfigured) {
         const { supabase } = await loadSupabaseModule();
@@ -1304,20 +1437,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.warn('Sign out caught:', err);
       }
     } finally {
-      completedUserIdRef.current = null;
-      inFlightHydrationRef.current = null;
-      setUser(null);
-      setSession(null);
-      setIsPasswordRecovery(false);
-      apiOptimization.invalidateCache();
-      if (signingOutUserId) {
-        await offlineCache.clearUserCache(signingOutUserId);
-      }
-      const { repository } = await loadRepositoryModule();
-      repository.clearUserData();
+      clearStoredAuthSession();
+      await clearSessionAndOfflineCache(signingOutUserId);
       clearAuthUrlParams();
     }
-  }, [user?.id]);
+  }, [user?.id, clearSessionAndOfflineCache]);
 
   const refreshSession = useCallback(async (): Promise<Session | null> => {
     if (!isSupabaseConfigured) return null;

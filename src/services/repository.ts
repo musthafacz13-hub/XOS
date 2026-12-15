@@ -56,6 +56,7 @@ import {
   OfflineUncachedError
 } from './connectivityManager';
 import { offlineCache, OfflineCoreSnapshot } from './offlineCache';
+import { isNonRetryableAuthServerError, readValidatedOfflineAuthSession } from './offlineAuth';
 
 export { OfflineReadOnlyError, OfflineUncachedError };
 
@@ -1818,7 +1819,7 @@ export const repository = {
     }
 
     const allNetworkFailed =
-      succeededCount === 0 && networkFailureCount > 0 && networkFailureCount === partialErrors.length;
+      succeededCount === 0 && (connectivityManager.isOffline() || networkFailureCount > 0);
 
     if (allNetworkFailed) {
       connectivityManager.reportNetworkFailure();
@@ -1852,6 +1853,7 @@ export const repository = {
     }
 
     if (succeededCount > 0) {
+      markCoreRefsSynced();
       const savedAt = await offlineCache.saveCoreData(userId, buildCurrentCoreSnapshot());
       if (savedAt && mySeq === fetchSequence && activeUserId === userId) {
         lastSyncedAt = savedAt;
@@ -1952,36 +1954,76 @@ export const repository = {
     }
 
     const client = getClient();
-    const offlineNow = connectivityManager.isOffline();
+    const initialOffline = connectivityManager.isOffline();
+    let offlineFallbackTriggered = initialOffline;
     let sessionUser: { id: string; created_at?: string | null } | null = null;
 
-    if (offlineNow && activeUserId) {
-      try {
-        const { data: sessionData } = await client.auth.getSession();
-        sessionUser = sessionData?.session?.user ?? { id: activeUserId, created_at: null };
-      } catch {
-        sessionUser = { id: activeUserId, created_at: null };
+    if (initialOffline) {
+      const cachedOfflineSession = readValidatedOfflineAuthSession();
+      const offlineUserId = activeUserId || cachedOfflineSession?.user?.id || null;
+      if (offlineUserId) {
+        sessionUser = {
+          id: offlineUserId,
+          created_at: cachedOfflineSession?.user?.created_at ?? null
+        };
+      } else {
+        try {
+          const { data: sessionData } = await client.auth.getSession();
+          sessionUser = sessionData?.session?.user || null;
+        } catch {
+          sessionUser = null;
+        }
       }
     } else {
-      const { data: sessionData, error: sessionError } = await client.auth.getSession();
+      try {
+        const { data: sessionData, error: sessionError } = await client.auth.getSession();
 
-      if (sessionError) {
-        if (isLikelyNetworkFailureError(sessionError) && activeUserId) {
-          connectivityManager.reportNetworkFailure();
-          sessionUser = { id: activeUserId, created_at: null };
+        if (sessionError) {
+          if (
+            !isNonRetryableAuthServerError(sessionError) &&
+            isLikelyNetworkFailureError(sessionError)
+          ) {
+            connectivityManager.reportNetworkFailure();
+            offlineFallbackTriggered = true;
+            const cachedOfflineSession = readValidatedOfflineAuthSession();
+            const fallbackId = activeUserId || cachedOfflineSession?.user?.id || null;
+            sessionUser = fallbackId
+              ? { id: fallbackId, created_at: cachedOfflineSession?.user?.created_at ?? null }
+              : null;
+          } else {
+            const msg = sanitizeDatabaseErrorMessage(sessionError, 'Could not verify authentication session.');
+            dashboardPeriodState = {
+              ...dashboardPeriodState,
+              loading: false,
+              error: msg,
+              data: null
+            };
+            notifyListeners();
+            throw new Error(msg);
+          }
         } else {
-          const msg = sanitizeDatabaseErrorMessage(sessionError, 'Could not verify authentication session.');
-          dashboardPeriodState = {
-            ...dashboardPeriodState,
-            loading: false,
-            error: msg,
-            data: null
-          };
-          notifyListeners();
-          throw new Error(msg);
+          sessionUser = sessionData?.session?.user || null;
+          if (!sessionUser && connectivityManager.isOffline()) {
+            offlineFallbackTriggered = true;
+            const cachedOfflineSession = readValidatedOfflineAuthSession();
+            const fallbackId = activeUserId || cachedOfflineSession?.user?.id || null;
+            sessionUser = fallbackId
+              ? { id: fallbackId, created_at: cachedOfflineSession?.user?.created_at ?? null }
+              : null;
+          }
         }
-      } else {
-        sessionUser = sessionData?.session?.user || null;
+      } catch (sessionErr) {
+        if (!isNonRetryableAuthServerError(sessionErr) && isLikelyNetworkFailureError(sessionErr)) {
+          connectivityManager.reportNetworkFailure();
+          offlineFallbackTriggered = true;
+          const cachedOfflineSession = readValidatedOfflineAuthSession();
+          const fallbackId = activeUserId || cachedOfflineSession?.user?.id || null;
+          sessionUser = fallbackId
+            ? { id: fallbackId, created_at: cachedOfflineSession?.user?.created_at ?? null }
+            : null;
+        } else {
+          throw sessionErr;
+        }
       }
     }
 
@@ -2009,6 +2051,7 @@ export const repository = {
       throw new Error(msg);
     }
 
+    const offlineNow = initialOffline || offlineFallbackTriggered || connectivityManager.isOffline();
     const expectedUserId = sessionUser.id;
     const trustedCreatedAt = sessionUser.created_at ?? null;
     const bounds = resolveDashboardQueryBounds(filter, trustedCreatedAt, now, utcOffsetMinutes, {
@@ -5815,6 +5858,9 @@ export const repository = {
 
       // Only after confirmed RPC success: clear caches and in-memory state
       apiOptimization.invalidateCache();
+      await offlineCache.clearUserCache(ctx.user.id);
+      offlineCacheAvailable = false;
+      isServingOfflineCache = false;
       fetchSequence += 1;
       hydratedUserId = null;
       isHydrating = false;

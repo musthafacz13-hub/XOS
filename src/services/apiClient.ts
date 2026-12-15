@@ -7,6 +7,7 @@
  * 4. Client-side Rate-Limit & Throttle Protection (Guards auth and OTP endpoints)
  * 5. Automatic Timeout & AbortController Handling (Prevents hung requests)
  */
+import { connectivityManager, isLikelyNetworkFailureError } from './connectivityManager';
 
 interface CacheEntry<T> {
   data: T;
@@ -363,6 +364,10 @@ class ApiOptimizationService {
           throw parentSignal.reason ?? new DOMException('Fetch is aborted', 'AbortError');
         }
 
+        if (connectivityManager.isOffline()) {
+          throw new TypeError('Failed to fetch');
+        }
+
         const controller = new AbortController();
         let timedOut = false;
         const timeoutId =
@@ -386,22 +391,31 @@ class ApiOptimizationService {
             parentSignal.addEventListener('abort', onParentAbort, { once: true });
           }
 
-          if (requestObj && !init) {
-            const clonedReq = new Request(requestObj.clone(), { signal: controller.signal });
-            return await fetch(clonedReq);
+          const response =
+            requestObj && !init
+              ? await fetch(new Request(requestObj.clone(), { signal: controller.signal }))
+              : await fetch(input, {
+                  ...init,
+                  signal: controller.signal
+                });
+
+          if (response.status >= 502 && response.status <= 504) {
+            connectivityManager.reportNetworkFailure();
+          } else if (response.status > 0 && response.status < 500) {
+            connectivityManager.reportNetworkSuccess();
           }
 
-          const response = await fetch(input, {
-            ...init,
-            signal: controller.signal
-          });
           return response;
         } catch (err) {
           if (timedOut) {
+            connectivityManager.reportNetworkFailure();
             throw new DOMException(
               `Request timed out after ${effectiveTimeoutMs}ms`,
               'TimeoutError'
             );
+          }
+          if (!parentSignal?.aborted && isLikelyNetworkFailureError(err)) {
+            connectivityManager.reportNetworkFailure();
           }
           throw err;
         } finally {

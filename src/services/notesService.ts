@@ -20,6 +20,7 @@ import {
   OfflineUncachedError
 } from './connectivityManager';
 import { offlineCache } from './offlineCache';
+import { isNonRetryableAuthServerError, readValidatedOfflineUserId } from './offlineAuth';
 
 interface DbNoteRow {
   id: string;
@@ -95,24 +96,62 @@ function mapDbRowToNote(row: DbNoteRow): Note {
   };
 }
 
-async function requireAuthenticatedUserId(): Promise<string> {
+async function requireAuthenticatedUserId(allowOfflineCached = false): Promise<string> {
   if (!isBackendActive()) {
     throw new Error('Supabase connection is required to store and manage notes.');
   }
-  const { data, error } = await activeSupabaseClient.auth.getSession();
-  if (error) {
-    throw new Error(sanitizeDatabaseErrorMessage(error, 'Your session has expired. Please sign in again.'));
+  if (allowOfflineCached && connectivityManager.isOffline()) {
+    const offlineUserId = readValidatedOfflineUserId();
+    if (offlineUserId) {
+      return offlineUserId;
+    }
   }
-  const userId = data?.session?.user?.id;
-  if (!userId) {
+  try {
+    const { data, error } = await activeSupabaseClient.auth.getSession();
+    if (error) {
+      if (
+        allowOfflineCached &&
+        !isNonRetryableAuthServerError(error) &&
+        (connectivityManager.isOffline() || isLikelyNetworkFailureError(error))
+      ) {
+        connectivityManager.reportNetworkFailure();
+        const offlineUserId = readValidatedOfflineUserId();
+        if (offlineUserId) {
+          return offlineUserId;
+        }
+      }
+      throw new Error(sanitizeDatabaseErrorMessage(error, 'Your session has expired. Please sign in again.'));
+    }
+    const userId = data?.session?.user?.id;
+    if (userId) {
+      return userId;
+    }
+    if (allowOfflineCached && connectivityManager.isOffline()) {
+      const offlineUserId = readValidatedOfflineUserId();
+      if (offlineUserId) {
+        return offlineUserId;
+      }
+    }
     throw new Error('Please sign in to access your personal notes.');
+  } catch (err) {
+    if (
+      allowOfflineCached &&
+      !isNonRetryableAuthServerError(err) &&
+      (connectivityManager.isOffline() || isLikelyNetworkFailureError(err))
+    ) {
+      connectivityManager.reportNetworkFailure();
+      const offlineUserId = readValidatedOfflineUserId();
+      if (offlineUserId) {
+        return offlineUserId;
+      }
+    }
+    throw err;
   }
-  return userId;
 }
 
 export const notesService = {
   async listNotes(signal?: AbortSignal): Promise<Note[]> {
-    const userId = await requireAuthenticatedUserId();
+    const userId = await requireAuthenticatedUserId(true);
 
     if (connectivityManager.isOffline()) {
       const cached = await offlineCache.loadUserNotes(userId);
@@ -283,7 +322,15 @@ export const notesService = {
       throw new Error('This note was updated or removed elsewhere. Please refresh and try again.');
     }
 
-    return mapDbRowToNote(data as DbNoteRow);
+    const updated = mapDbRowToNote(data as DbNoteRow);
+    void offlineCache.loadUserNotes(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveUserNotes(
+        userId,
+        cached.items.map(n => (n.id === updated.id ? updated : n))
+      );
+    });
+    return updated;
   },
 
   async convertNoteToExpenseAtomic(
@@ -340,9 +387,20 @@ export const notesService = {
       throw new Error('Invalid atomic conversion response from database.');
     }
 
+    const convertedNote = mapDbRowToNote(data.note as DbNoteRow);
+    const ownerId = convertedNote.userId;
+    if (ownerId) {
+      void offlineCache.loadUserNotes(ownerId).then(cached => {
+        if (!cached) return;
+        return offlineCache.saveUserNotes(
+          ownerId,
+          cached.items.map(n => (n.id === convertedNote.id ? convertedNote : n))
+        );
+      });
+    }
     return {
       expense: data.expense,
-      note: mapDbRowToNote(data.note as DbNoteRow)
+      note: convertedNote
     };
   },
 
@@ -390,7 +448,15 @@ export const notesService = {
       throw new Error('This note was updated or removed elsewhere. Please refresh and try again.');
     }
 
-    return mapDbRowToNote(data as DbNoteRow);
+    const updated = mapDbRowToNote(data as DbNoteRow);
+    void offlineCache.loadUserNotes(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveUserNotes(
+        userId,
+        cached.items.map(n => (n.id === updated.id ? updated : n))
+      );
+    });
+    return updated;
   },
 
   async deleteNote(noteId: string): Promise<void> {

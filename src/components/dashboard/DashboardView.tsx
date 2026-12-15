@@ -78,6 +78,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     isSupabaseBackend
   ]);
 
+  const retriedOfflinePeriodKeyRef = React.useRef<string | null>(null);
+  const currentPeriodKey = `${activePreset}:${dateFilter.startDate || ''}:${dateFilter.endDate || ''}`;
+
+  useEffect(() => {
+    if (!isOffline && !data.offlineCacheState.isServingOfflineCache) {
+      retriedOfflinePeriodKeyRef.current = null;
+      return;
+    }
+    if (isSupabaseBackend && !user?.id) {
+      return;
+    }
+    if (
+      dashboardPeriod.error &&
+      retriedOfflinePeriodKeyRef.current !== currentPeriodKey
+    ) {
+      retriedOfflinePeriodKeyRef.current = currentPeriodKey;
+      void fetchDashboardPeriodData({
+        preset: activePreset,
+        startDate: dateFilter.startDate,
+        endDate: dateFilter.endDate
+      }).catch(() => {
+        // Handled safely via repository dashboardPeriod.error state
+      });
+    }
+  }, [
+    isOffline,
+    data.offlineCacheState.isServingOfflineCache,
+    dashboardPeriod.error,
+    currentPeriodKey,
+    fetchDashboardPeriodData,
+    activePreset,
+    dateFilter.startDate,
+    dateFilter.endDate,
+    user?.id,
+    isSupabaseBackend
+  ]);
+
   const periodDataMatchesActiveFilter = useMemo(() => {
     const pd = dashboardPeriod.data;
     if (!pd) return false;

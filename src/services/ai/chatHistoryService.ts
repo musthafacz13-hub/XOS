@@ -7,6 +7,7 @@ import {
   OfflineUncachedError
 } from '../connectivityManager';
 import { offlineCache } from '../offlineCache';
+import { isNonRetryableAuthServerError, readValidatedOfflineUserId } from '../offlineAuth';
 import {
   AiChatMessage,
   AiChatMessageMetadata,
@@ -119,16 +120,54 @@ function generateLocalId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-async function requireAuthenticatedUserId(): Promise<string> {
-  const { data, error } = await activeSupabaseClient.auth.getSession();
-  if (error) {
-    throw new Error(sanitizeDatabaseErrorMessage(error, 'Your session has expired. Please sign in again.'));
+async function requireAuthenticatedUserId(allowOfflineCached = false): Promise<string> {
+  if (allowOfflineCached && connectivityManager.isOffline()) {
+    const offlineUserId = readValidatedOfflineUserId();
+    if (offlineUserId) {
+      return offlineUserId;
+    }
   }
-  const userId = data?.session?.user?.id;
-  if (!userId) {
+  try {
+    const { data, error } = await activeSupabaseClient.auth.getSession();
+    if (error) {
+      if (
+        allowOfflineCached &&
+        !isNonRetryableAuthServerError(error) &&
+        (connectivityManager.isOffline() || isLikelyNetworkFailureError(error))
+      ) {
+        connectivityManager.reportNetworkFailure();
+        const offlineUserId = readValidatedOfflineUserId();
+        if (offlineUserId) {
+          return offlineUserId;
+        }
+      }
+      throw new Error(sanitizeDatabaseErrorMessage(error, 'Your session has expired. Please sign in again.'));
+    }
+    const userId = data?.session?.user?.id;
+    if (userId) {
+      return userId;
+    }
+    if (allowOfflineCached && connectivityManager.isOffline()) {
+      const offlineUserId = readValidatedOfflineUserId();
+      if (offlineUserId) {
+        return offlineUserId;
+      }
+    }
     throw new Error('Your session has expired. Please sign in again.');
+  } catch (err) {
+    if (
+      allowOfflineCached &&
+      !isNonRetryableAuthServerError(err) &&
+      (connectivityManager.isOffline() || isLikelyNetworkFailureError(err))
+    ) {
+      connectivityManager.reportNetworkFailure();
+      const offlineUserId = readValidatedOfflineUserId();
+      if (offlineUserId) {
+        return offlineUserId;
+      }
+    }
+    throw err;
   }
-  return userId;
 }
 
 function isUniqueConstraintError(err: unknown): boolean {
@@ -162,7 +201,7 @@ export const chatHistoryService = {
       return sortConversationsNewestFirst(Array.from(memoryConversations.values()));
     }
 
-    const userId = await requireAuthenticatedUserId();
+    const userId = await requireAuthenticatedUserId(true);
 
     if (connectivityManager.isOffline()) {
       const cached = await offlineCache.loadAiConversations(userId);
@@ -244,7 +283,15 @@ export const chatHistoryService = {
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not start a new conversation. Please try again.'));
     }
 
-    return mapConversationRow(data as DbConversationRow);
+    const created = mapConversationRow(data as DbConversationRow);
+    void offlineCache.loadAiConversations(userId).then(cached => {
+      const existing = cached?.items || [];
+      return offlineCache.saveAiConversations(
+        userId,
+        sortConversationsNewestFirst([created, ...existing.filter(c => c.id !== created.id)])
+      );
+    });
+    return created;
   },
 
   async getMessages(conversationId: string): Promise<AiChatMessage[]> {
@@ -259,7 +306,7 @@ export const chatHistoryService = {
       return [...(memoryMessages.get(conversationId) || [])];
     }
 
-    const userId = await requireAuthenticatedUserId();
+    const userId = await requireAuthenticatedUserId(true);
 
     if (connectivityManager.isOffline()) {
       const cached = await offlineCache.loadAiMessages(userId, conversationId);
@@ -459,23 +506,38 @@ export const chatHistoryService = {
       .select(CONVERSATION_SELECT_COLUMNS)
       .single();
 
-    if (updateConvError || !updatedConvRow) {
-      // Message row itself persisted; construct accurate conversation snapshot if metadata update had transient race
-      return {
-        message: mapMessageRow(savedRow),
-        conversation: {
-          ...parentConv,
-          title: nextTitle,
-          lastMessagePreview: preview,
-          lastMessageAt: savedRow.created_at || nowIso,
-          updatedAt: nowIso
+    const resultMessage = mapMessageRow(savedRow);
+    const resultConv =
+      updateConvError || !updatedConvRow
+        ? {
+            ...parentConv,
+            title: nextTitle,
+            lastMessagePreview: preview,
+            lastMessageAt: savedRow.created_at || nowIso,
+            updatedAt: nowIso
+          }
+        : mapConversationRow(updatedConvRow as DbConversationRow);
+
+    void Promise.all([
+      offlineCache.loadAiMessages(userId, input.conversationId).then(cached => {
+        const list = cached?.items || [];
+        if (list.some(m => m.id === resultMessage.id || m.clientMessageId === resultMessage.clientMessageId)) {
+          return;
         }
-      };
-    }
+        return offlineCache.saveAiMessages(userId, input.conversationId, [...list, resultMessage]);
+      }),
+      offlineCache.loadAiConversations(userId).then(cached => {
+        const list = cached?.items || [];
+        return offlineCache.saveAiConversations(
+          userId,
+          sortConversationsNewestFirst([resultConv, ...list.filter(c => c.id !== resultConv.id)])
+        );
+      })
+    ]);
 
     return {
-      message: mapMessageRow(savedRow),
-      conversation: mapConversationRow(updatedConvRow as DbConversationRow)
+      message: resultMessage,
+      conversation: resultConv
     };
   },
 
@@ -514,7 +576,15 @@ export const chatHistoryService = {
     if (error || !data) {
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not rename conversation.'));
     }
-    return mapConversationRow(data as DbConversationRow);
+    const updated = mapConversationRow(data as DbConversationRow);
+    void offlineCache.loadAiConversations(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveAiConversations(
+        userId,
+        cached.items.map(c => (c.id === updated.id ? updated : c))
+      );
+    });
+    return updated;
   },
 
   async updateConversationLanguage(
@@ -551,7 +621,15 @@ export const chatHistoryService = {
     if (error || !data) {
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not update conversation language preference.'));
     }
-    return mapConversationRow(data as DbConversationRow);
+    const updated = mapConversationRow(data as DbConversationRow);
+    void offlineCache.loadAiConversations(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveAiConversations(
+        userId,
+        cached.items.map(c => (c.id === updated.id ? updated : c))
+      );
+    });
+    return updated;
   },
 
   async setConversationPinned(conversationId: string, pinned: boolean): Promise<AiConversation> {
@@ -583,7 +661,15 @@ export const chatHistoryService = {
     if (error || !data) {
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not update pinned status.'));
     }
-    return mapConversationRow(data as DbConversationRow);
+    const updated = mapConversationRow(data as DbConversationRow);
+    void offlineCache.loadAiConversations(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveAiConversations(
+        userId,
+        cached.items.map(c => (c.id === updated.id ? updated : c))
+      );
+    });
+    return updated;
   },
 
   async setConversationArchived(conversationId: string, archived: boolean): Promise<AiConversation> {
@@ -615,7 +701,15 @@ export const chatHistoryService = {
     if (error || !data) {
       throw new Error(sanitizeDatabaseErrorMessage(error, 'Could not update archive status.'));
     }
-    return mapConversationRow(data as DbConversationRow);
+    const updated = mapConversationRow(data as DbConversationRow);
+    void offlineCache.loadAiConversations(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveAiConversations(
+        userId,
+        cached.items.map(c => (c.id === updated.id ? updated : c))
+      );
+    });
+    return updated;
   },
 
   async deleteConversation(conversationId: string): Promise<void> {
@@ -659,5 +753,13 @@ export const chatHistoryService = {
     if (!deletedRows || deletedRows.length === 0) {
       throw new Error('Conversation could not be deleted or was not found.');
     }
+
+    void offlineCache.loadAiConversations(userId).then(cached => {
+      if (!cached) return;
+      return offlineCache.saveAiConversations(
+        userId,
+        cached.items.filter(c => c.id !== conversationId)
+      );
+    });
   }
 };

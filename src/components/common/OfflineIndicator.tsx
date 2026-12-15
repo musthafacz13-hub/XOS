@@ -66,8 +66,10 @@ export const OfflineIndicator: React.FC = () => {
       <div className="pointer-events-auto flex items-center gap-2.5 max-w-[min(calc(100vw-1.5rem),28rem)] rounded-xl bg-[#1d1d1f] dark:bg-[#272a33] text-white px-3.5 py-2.5 text-xs shadow-lg border border-black/15 dark:border-white/15">
         <WifiOff className="w-4 h-4 text-white/90 shrink-0" aria-hidden="true" />
         <div className="min-w-0 text-left leading-snug">
-          <span className="font-semibold">You are currently offline</span>
-          <span className="text-white/75"> — You can view only.</span>
+          <span className="font-semibold block">You are currently offline</span>
+          <span className="text-white/80 block mt-0.5">
+            You can view only. Adding, editing and deleting are unavailable.
+          </span>
           {lastSyncedLabel && (
             <span className="block text-[11px] text-white/65 font-mono tabular-nums mt-0.5">
               Last updated {lastSyncedLabel}

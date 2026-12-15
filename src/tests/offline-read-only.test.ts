@@ -643,7 +643,7 @@ test('5. OfflineIndicator markup and VitePWA NetworkOnly configuration match sec
     configureConnectivityForTests({ status: 'offline' });
     const offlineHtml = renderToStaticMarkup(React.createElement(OfflineIndicator));
     assert.ok(offlineHtml.includes('You are currently offline'));
-    assert.ok(offlineHtml.includes('You can view only.'));
+    assert.ok(offlineHtml.includes('You can view only. Adding, editing and deleting are unavailable.'));
     assert.ok(offlineHtml.includes('data-testid="offline-readonly-banner"'));
 
     configureConnectivityForTests({ status: 'online' });
@@ -656,12 +656,345 @@ test('5. OfflineIndicator markup and VitePWA NetworkOnly configuration match sec
     assert.ok(viteConfigSrc.includes('^\\/api\\/'), 'VitePWA must match /api/ as NetworkOnly');
     assert.ok(viteConfigSrc.includes("'assets/branding/**'"), 'VitePWA must avoid duplicate branding precache entries');
 
+    const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/App.tsx'), 'utf8');
+    assert.ok(
+      appSrc.includes('OfflineChunkErrorBoundary') && appSrc.includes('unavailable offline'),
+      'App.tsx must protect uncached lazy workspace chunks with OfflineChunkErrorBoundary'
+    );
+
     const swPath = path.join(ROOT_DIR, 'dist', 'sw.js');
     if (fs.existsSync(swPath)) {
       const swSrc = fs.readFileSync(swPath, 'utf8');
       const urlMatches = [...swSrc.matchAll(/(?:"url"|url)\s*:\s*"([^"]+)"/g)].map(m => m[1]);
       assert.ok(urlMatches.length > 0, 'dist/sw.js should contain precache entries');
       assert.equal(new Set(urlMatches).size, urlMatches.length, 'dist/sw.js must not contain duplicate precache URLs');
+    }
+  } finally {
+    resetAllTestOverrides();
+  }
+});
+
+test('6. OfflineAuth enforces bounded session validity, fails closed on expired/corrupted/revoked auth, and AuthContext preserves offline INITIAL_SESSION', async () => {
+  const {
+    isNonRetryableAuthServerError,
+    OFFLINE_AUTH_MAX_STALE_MS,
+    validateOfflineSessionCandidate
+  } = await import('../services/offlineAuth');
+  const { isLikelyNetworkFailureError } = await import('../services/connectivityManager');
+
+  const now = 1_790_000_000_000;
+  const freshExpiresSec = Math.floor((now + 1800 * 1000) / 1000);
+  const expiredWithinWindowSec = Math.floor((now - 2 * 60 * 60 * 1000) / 1000);
+  const expiredBeyondWindowSec = Math.floor((now - OFFLINE_AUTH_MAX_STALE_MS - 60_000) / 1000);
+
+  // Fresh & recently expired (within 24h bounded offline window) sessions are accepted
+  assert.ok(
+    validateOfflineSessionCandidate(
+      {
+        access_token: 'tok',
+        refresh_token: 'ref',
+        expires_at: freshExpiresSec,
+        user: { id: USER_A }
+      },
+      now
+    )
+  );
+  assert.ok(
+    validateOfflineSessionCandidate(
+      {
+        currentSession: {
+          access_token: 'tok',
+          refresh_token: 'ref',
+          expires_at: expiredWithinWindowSec,
+          user: { id: USER_A }
+        }
+      },
+      now
+    )
+  );
+
+  // Expired beyond 24h window, missing tokens, or corrupted objects fail closed
+  assert.equal(
+    validateOfflineSessionCandidate(
+      {
+        access_token: 'tok',
+        refresh_token: 'ref',
+        expires_at: expiredBeyondWindowSec,
+        user: { id: USER_A }
+      },
+      now
+    ),
+    null
+  );
+  assert.equal(
+    validateOfflineSessionCandidate(
+      { access_token: '', refresh_token: 'ref', expires_at: freshExpiresSec, user: { id: USER_A } },
+      now
+    ),
+    null
+  );
+  assert.equal(validateOfflineSessionCandidate({ invalid: true }, now), null);
+
+  // GoTrue AuthRetryableFetchError is classified as network failure (never server revocation)
+  const retryableErr = Object.assign(new Error('Failed to fetch'), {
+    name: 'AuthRetryableFetchError',
+    status: 0
+  });
+  assert.equal(isLikelyNetworkFailureError(retryableErr), true);
+  assert.equal(isNonRetryableAuthServerError(retryableErr), false);
+
+  // Server 400 invalid_grant / AuthApiError is classified as non-retryable revocation
+  const revokedErr = Object.assign(new Error('Invalid Refresh Token: Already Used'), {
+    name: 'AuthApiError',
+    status: 400,
+    code: 'refresh_token_already_used'
+  });
+  assert.equal(isLikelyNetworkFailureError(revokedErr), false);
+  assert.equal(isNonRetryableAuthServerError(revokedErr), true);
+
+  const authCtxSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/context/AuthContext.tsx'), 'utf8');
+  assert.ok(
+    authCtxSrc.includes("event === 'INITIAL_SESSION'") &&
+      authCtxSrc.includes('explicitSignOutRef') &&
+      authCtxSrc.includes('isNonRetryableAuthServerError'),
+    'AuthContext must guard INITIAL_SESSION(null) offline while failing closed on revocation'
+  );
+});
+
+test('7. navigator.onLine=true with dead backend fast-fails, falls back to cached dashboard/core data, and restores seamlessly on reconnect', async () => {
+  try {
+    const adapter = createInMemoryCacheAdapter();
+    configureOfflineCacheStorageForTests(adapter);
+    let backendHealthy = true;
+    configureConnectivityForTests({
+      status: null,
+      browserOnLine: true,
+      reconnectedBannerMs: 40,
+      probeFn: async () => backendHealthy
+    });
+
+    // Seed online and sync both core data and dashboard period
+    const { client: healthyClient } = createMockSupabaseForOfflineTests(USER_A, {
+      expenses: [
+        {
+          id: 'exp-live-1',
+          user_id: USER_A,
+          amount: 1200,
+          category: 'Bills',
+          title: 'Fiber Internet',
+          expense_date: '2026-12-10',
+          payment_method: 'UPI',
+          created_at: '2026-12-10T08:00:00.000Z'
+        }
+      ],
+      incomes: [
+        {
+          id: 'inc-live-1',
+          user_id: USER_A,
+          amount: 50000,
+          source: 'Salary',
+          title: 'Monthly Salary',
+          income_date: '2026-12-01',
+          created_at: '2026-12-01T08:00:00.000Z'
+        }
+      ],
+      debts: [
+        {
+          id: 'debt-1',
+          user_id: USER_A,
+          person_name: 'Ameen',
+          direction: 'receive',
+          debt_type: 'money_lent',
+          original_amount: 2000,
+          debt_date: '2026-12-05',
+          payment_method: 'UPI',
+          status: 'partially_paid',
+          is_archived: false,
+          created_at: '2026-12-05T08:00:00.000Z'
+        }
+      ],
+      debt_repayments: [
+        {
+          id: 'rep-1',
+          debt_id: 'debt-1',
+          user_id: USER_A,
+          amount: 500,
+          transaction_date: '2026-12-08',
+          payment_method: 'Cash',
+          created_at: '2026-12-08T08:00:00.000Z'
+        }
+      ],
+      user_settings: [
+        {
+          user_id: USER_A,
+          currency: 'INR',
+          date_format: 'YYYY-MM-DD',
+          week_start_day: 'Monday',
+          widgets: [],
+          custom_expense_categories: ['Bills'],
+          custom_income_sources: ['Salary']
+        }
+      ],
+      profiles: [{ id: USER_A, display_name: 'Member', email: 'm@ovelis.test' }],
+      salary_configs: [{ user_id: USER_A, daily_base_salary: 1500, is_configured: true, currency: 'INR' }]
+    });
+
+    configureRepositoryBackendForTests(healthyClient, true);
+    await repository.fetchAllUserData(USER_A);
+    const periodOnline = await repository.fetchDashboardPeriodData(
+      { preset: 'this_month' },
+      { now: new Date('2026-12-14T10:00:00.000Z'), forceRefresh: true }
+    );
+    assert.equal(periodOnline.data?.expenses.length, 1);
+
+    // Wait briefly so fire-and-forget dashboardPeriod cache save completes
+    await new Promise(r => setTimeout(r, 20));
+
+    // Simulate dead backend even while navigator.onLine remains true
+    backendHealthy = false;
+    repository.invalidateDashboardPeriodCache();
+
+    const failingClient = {
+      auth: {
+        async getSession() {
+          return {
+            data: { session: null },
+            error: Object.assign(new Error('Failed to fetch'), { name: 'AuthRetryableFetchError', status: 0 })
+          };
+        }
+      },
+      from() {
+        const q: Record<string, unknown> = {
+          select: () => q,
+          eq: () => q,
+          gte: () => q,
+          lte: () => q,
+          order: () => q,
+          abortSignal: () => q,
+          range: () => Promise.reject(new TypeError('Failed to fetch')),
+          maybeSingle: () => Promise.resolve({ data: null, error: { message: 'net::ERR_CONNECTION_REFUSED' } }),
+          single: () => Promise.resolve({ data: null, error: { message: 'net::ERR_CONNECTION_REFUSED' } }),
+          then: (fn: (v: unknown) => unknown) =>
+            Promise.resolve(fn({ data: null, error: { message: 'Failed to fetch' } }))
+        };
+        return q;
+      },
+      async rpc() {
+        return { data: null, error: new TypeError('Failed to fetch') };
+      }
+    } as unknown as SupabaseClient;
+
+    configureRepositoryBackendForTests(failingClient, true);
+    const deadBackendResult = await repository.fetchAllUserData(USER_A);
+    assert.equal(deadBackendResult.servedFromCache, true);
+    assert.equal(repository.getExpenses()[0]?.title, 'Fiber Internet');
+    assert.equal(repository.getDebts().length, 1);
+    assert.equal(repository.getDebtRepayments().length, 1);
+
+    // Explicitly transition offline and verify cached dashboard range loads & uncached custom range fails honestly
+    await connectivityManager.checkConnectivityNow();
+    assert.equal(connectivityManager.isOffline(), true);
+
+    const periodOffline = await repository.fetchDashboardPeriodData(
+      { preset: 'this_month' },
+      { now: new Date('2026-12-14T10:00:00.000Z') }
+    );
+    assert.equal(periodOffline.data?.expenses[0]?.title, 'Fiber Internet');
+    assert.equal(periodOffline.data?.incomes[0]?.title, 'Monthly Salary');
+
+    // Debt repayment and other financial writes blocked offline
+    await assert.rejects(
+      () =>
+        repository.recordDebtTransaction({
+          debtId: 'debt-1',
+          amount: 500,
+          date: '2026-12-14',
+          paymentMethod: 'Cash',
+          notes: ''
+        }),
+      err => isOfflineReadOnlyError(err)
+    );
+    await assert.rejects(
+      () =>
+        repository.updateExpense('exp-live-1', {
+          amount: 1300,
+          title: 'Blocked Edit'
+        }),
+      err => isOfflineReadOnlyError(err)
+    );
+    await assert.rejects(
+      () => repository.deleteExpense('exp-live-1'),
+      err => isOfflineReadOnlyError(err)
+    );
+    await assert.rejects(
+      () => repository.deleteDebt('debt-1'),
+      err => isOfflineReadOnlyError(err)
+    );
+
+    // Reconnect: verified probe restores online + Back online banner + re-syncs fresh server data
+    backendHealthy = true;
+    await connectivityManager.checkConnectivityNow();
+    assert.equal(connectivityManager.isOnline(), true);
+    assert.equal(connectivityManager.getSnapshot().justReconnected, true);
+
+    configureRepositoryBackendForTests(healthyClient, true);
+    const syncedAgain = await repository.fetchAllUserData(USER_A);
+    assert.equal(syncedAgain.servedFromCache ?? false, false);
+    assert.equal(repository.getOfflineCacheState().isServingOfflineCache, false);
+  } finally {
+    resetAllTestOverrides();
+  }
+});
+
+test('8. apiOptimization.createOptimizedFetch fast-fails immediately when offline', async () => {
+  try {
+    const { apiOptimization } = await import('../services/apiClient');
+    const optFetch = apiOptimization.createOptimizedFetch(12000, 45000);
+    configureConnectivityForTests({ status: 'offline' });
+
+    const start = Date.now();
+    await assert.rejects(
+      () => optFetch('https://example.supabase.co/rest/v1/expenses'),
+      (err: unknown) => err instanceof TypeError && err.message === 'Failed to fetch'
+    );
+    assert.ok(Date.now() - start < 500, 'Offline fetch must fast-fail without waiting for HTTP timeout');
+  } finally {
+    resetAllTestOverrides();
+  }
+});
+
+test('9. Calculator works offline and UI read-only controls guard offline mutations across workspace modules', async () => {
+  const {
+    createInitialCalculatorState,
+    inputDigit,
+    chooseOperator,
+    evaluateEquals
+  } = await import('../utils/calculator');
+
+  configureConnectivityForTests({ status: 'offline' });
+  try {
+    let calc = createInitialCalculatorState();
+    calc = inputDigit(calc, '4');
+    calc = inputDigit(calc, '2');
+    calc = chooseOperator(calc, 'multiply');
+    calc = inputDigit(calc, '1');
+    calc = inputDigit(calc, '0');
+    calc = evaluateEquals(calc);
+    assert.equal(calc.currentInput, '420');
+
+    const filesToCheck = [
+      'src/components/expenses/ExpensesView.tsx',
+      'src/components/income/IncomeView.tsx',
+      'src/components/debt/DebtView.tsx',
+      'src/components/work/WorkView.tsx',
+      'src/components/salary/SalaryView.tsx',
+      'src/components/notes/NotesView.tsx',
+      'src/components/dashboard/DashboardView.tsx',
+      'src/components/updates/AppUpdatesInboxModal.tsx'
+    ];
+    for (const rel of filesToCheck) {
+      const src = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+      assert.ok(src.includes('useConnectivity') && src.includes('isOffline'), `${rel} wires useConnectivity / isOffline`);
     }
   } finally {
     resetAllTestOverrides();

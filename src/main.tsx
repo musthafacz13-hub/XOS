@@ -5,10 +5,13 @@ import './index.css';
 createRoot(document.getElementById('root')!).render(<App />);
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  let swRegistered = false;
   const registerPwaWorker = () => {
+    if (swRegistered) return;
+    swRegistered = true;
     void import('virtual:pwa-register').then(({registerSW}) => {
       registerSW({
-        immediate: false,
+        immediate: true,
       });
     });
   };
@@ -17,9 +20,9 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
     };
     if (typeof w.requestIdleCallback === 'function') {
-      w.requestIdleCallback(registerPwaWorker, { timeout: 4000 });
+      w.requestIdleCallback(registerPwaWorker, { timeout: 500 });
     } else {
-      window.setTimeout(registerPwaWorker, 2500);
+      window.setTimeout(registerPwaWorker, 150);
     }
   };
   if (document.readyState === 'complete') {

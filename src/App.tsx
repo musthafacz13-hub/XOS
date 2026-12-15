@@ -117,6 +117,58 @@ const WorkspaceViewFallback: React.FC = () => (
   </div>
 );
 
+interface ChunkBoundaryProps {
+  resetKey: string;
+  children: React.ReactNode;
+}
+
+interface ChunkBoundaryState {
+  hasError: boolean;
+}
+
+class OfflineChunkErrorBoundary extends React.Component<ChunkBoundaryProps, ChunkBoundaryState> {
+  constructor(props: ChunkBoundaryProps) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): ChunkBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: ChunkBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          role="alert"
+          className="rounded-2xl border border-black/[0.08] bg-[#fbfbfd] p-6 sm:p-8 text-center max-w-lg mx-auto my-8 space-y-3"
+        >
+          <h2 className="text-base font-semibold text-[#1d1d1f]">
+            This view is unavailable offline
+          </h2>
+          <p className="text-sm text-[#6e6e73] leading-relaxed">
+            This section has not been cached for offline use yet. Reconnect to the internet and try again.
+          </p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false })}
+            className="min-h-[40px] px-4 py-2 rounded-full bg-[#1d1d1f] text-white text-xs font-medium hover:bg-black transition-colors cursor-pointer"
+          >
+            Try Again
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function XOSApplication() {
   const { user, loading, initError, retryInitialization, dismissInitError, isPasswordRecovery, markPasswordRecovery } = useAuth();
 
@@ -420,28 +472,30 @@ function XOSApplication() {
           onCloseQuickAction={handleCloseQuickAction}
         >
           <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto relative overflow-x-clip print:p-0 print:max-w-none print:overflow-visible">
-            <Suspense fallback={<WorkspaceViewFallback />}>
-              <div key={activeTab} className="w-full">
-                {activeTab === 'dashboard' && (
-                  <DashboardView
-                    onOpenQuickAction={handleOpenQuickAction}
-                    onNavigateTab={handleSelectTab}
-                  />
-                )}
+            <OfflineChunkErrorBoundary resetKey={activeTab}>
+              <Suspense fallback={<WorkspaceViewFallback />}>
+                <div key={activeTab} className="w-full">
+                  {activeTab === 'dashboard' && (
+                    <DashboardView
+                      onOpenQuickAction={handleOpenQuickAction}
+                      onNavigateTab={handleSelectTab}
+                    />
+                  )}
 
-                {(activeTab === 'goals' || activeTab === 'savings') && <GoalsAndSavingsView />}
-                {activeTab === 'expenses' && <ExpensesView />}
-                {activeTab === 'income' && <IncomeView />}
-                {activeTab === 'debt' && <DebtView />}
-                {activeTab === 'attendance' && <WorkView />}
-                {activeTab === 'salary' && <SalaryView />}
-                {activeTab === 'reports' && <ReportsView />}
-                {activeTab === 'notes' && <NotesView />}
-                {activeTab === 'calculator' && <CalculatorView />}
-                {activeTab === 'ai-agent' && <AiAgentView onActivityChange={setIsAiActive} />}
-                {activeTab === 'settings' && <SettingsView />}
-              </div>
-            </Suspense>
+                  {(activeTab === 'goals' || activeTab === 'savings') && <GoalsAndSavingsView />}
+                  {activeTab === 'expenses' && <ExpensesView />}
+                  {activeTab === 'income' && <IncomeView />}
+                  {activeTab === 'debt' && <DebtView />}
+                  {activeTab === 'attendance' && <WorkView />}
+                  {activeTab === 'salary' && <SalaryView />}
+                  {activeTab === 'reports' && <ReportsView />}
+                  {activeTab === 'notes' && <NotesView />}
+                  {activeTab === 'calculator' && <CalculatorView />}
+                  {activeTab === 'ai-agent' && <AiAgentView onActivityChange={setIsAiActive} />}
+                  {activeTab === 'settings' && <SettingsView />}
+                </div>
+              </Suspense>
+            </OfflineChunkErrorBoundary>
           </main>
         </AuthenticatedWorkspaceShell>
       </Suspense>

@@ -61,20 +61,34 @@ export function isOfflineUncachedError(err: unknown): boolean {
 
 export function isLikelyNetworkFailureError(err: unknown): boolean {
   if (!err) return false;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return true;
-  }
   const rec = err as { name?: unknown; code?: unknown; message?: unknown; status?: unknown };
   const status = typeof rec.status === 'number' ? rec.status : 0;
+  // Server 4xx responses (excluding 408 Request Timeout and 429) prove the server was reached
+  if (status >= 400 && status < 502 && status !== 408 && status !== 429) {
+    return false;
+  }
   if (status >= 502 && status <= 504) {
     return true;
   }
   const name = typeof rec.name === 'string' ? rec.name : '';
+  if (name === 'AuthRetryableFetchError') {
+    return true;
+  }
   const msg = typeof rec.message === 'string' ? rec.message : String(err);
   if (name === 'TimeoutError' || /timeout|timed out/i.test(msg)) {
     return true;
   }
-  return /failed to fetch|networkerror|network request failed|load failed|err_internet_disconnected|err_network_changed|offline|unable to connect|fetch failed/i.test(
+  if (
+    name === 'AbortError' &&
+    ((typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      /network|offline|timeout|timed out/i.test(msg))
+  ) {
+    return true;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  return /failed to fetch|networkerror|network request failed|load failed|err_internet_disconnected|err_network_changed|net::err_|econnrefused|enotfound|etimedout|offline|unable to connect|fetch failed/i.test(
     msg
   );
 }
