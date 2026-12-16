@@ -88,6 +88,17 @@
       "status": "draft",
       "preparedAt": "2026-12-15T02:00:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-16-backend-security-integrity-hardening",
+      "versionNumber": null,
+      "title": "Account Data Reset & Security Integrity Hardening",
+      "description": "Improved full account data reset consistency across monthly planning checklists and update read history while strengthening validation on monthly expense activity logs.",
+      "updateType": "Security Update",
+      "changelogDetails": "- Ensured resetting account data cleanly clears saved monthly expense suggestions, monthly prompt states, history logs, and update read indicators alongside core financial records.\n- Strengthened server-side validation rules for monthly expense activity logs so entries always link to verified expenses and match the correct calendar month.\n- Expanded automated database security and regression checks.",
+      "status": "draft",
+      "preparedAt": "2026-12-16T01:47:00.000Z",
+      "publishedAt": null
     }
   ]
 }

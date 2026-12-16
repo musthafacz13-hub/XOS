@@ -387,6 +387,214 @@ test('Monthly Suggested Expenses PostgreSQL Migration, RLS & Atomic RPC Suite', 
       );
     }
   });
+
+  await t.test('6. Hardened log guard trigger blocks direct client INSERT forgery with NULL FK, forged idempotency_key, out-of-month date, or duplicate expense', async () => {
+    const activeSug = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ id: string }>(
+        `INSERT INTO public.monthly_expense_suggestions (user_id, title, category, suggested_amount, due_day)
+         VALUES ($1, 'Gym Plan', 'Health & Fitness', 1200, 10) RETURNING id`,
+        [USER_A]
+      )
+    );
+    const activeSugId = activeSug.rows[0]!.id;
+
+    const inactiveSug = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ id: string }>(
+        `INSERT INTO public.monthly_expense_suggestions (user_id, title, category, suggested_amount, due_day, is_active)
+         VALUES ($1, 'Paused Plan B', 'Other', 300, 10, false) RETURNING id`,
+        [USER_A]
+      )
+    );
+    const inactiveSugId = inactiveSug.rows[0]!.id;
+
+    const realExp = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ id: string }>(
+        `INSERT INTO public.expenses (user_id, title, amount, category, expense_date)
+         VALUES ($1, 'Gym Plan', 1200, 'Health & Fitness', '2026-12-10'::date) RETURNING id`,
+        [USER_A]
+      )
+    );
+    const realExpId = realExp.rows[0]!.id;
+
+    // NULL suggestion_id or linked_expense_id rejected
+    await assert.rejects(() =>
+      asRoleUser(db, 'authenticated', USER_A, () =>
+        db.query(
+          `INSERT INTO public.monthly_expense_suggestion_logs
+           (user_id, suggestion_id, target_month, status, idempotency_key, expense_title, expense_amount, expense_category, expense_date, linked_expense_id)
+           VALUES ($1, NULL, '2026-12', 'added', 'forged:2026-12', 'Gym Plan', 1200, 'Health & Fitness', '2026-12-10'::date, $2)`,
+          [USER_A, realExpId]
+        )
+      ),
+      /suggestion id is required/i
+    );
+
+    await assert.rejects(() =>
+      asRoleUser(db, 'authenticated', USER_A, () =>
+        db.query(
+          `INSERT INTO public.monthly_expense_suggestion_logs
+           (user_id, suggestion_id, target_month, status, idempotency_key, expense_title, expense_amount, expense_category, expense_date, linked_expense_id)
+           VALUES ($1, $2, '2026-12', 'added', $3, 'Gym Plan', 1200, 'Health & Fitness', '2026-12-10'::date, NULL)`,
+          [USER_A, activeSugId, `${activeSugId}:2026-12`]
+        )
+      ),
+      /linked expense id is required/i
+    );
+
+    // Forged idempotency_key rejected
+    await assert.rejects(() =>
+      asRoleUser(db, 'authenticated', USER_A, () =>
+        db.query(
+          `INSERT INTO public.monthly_expense_suggestion_logs
+           (user_id, suggestion_id, target_month, status, idempotency_key, expense_title, expense_amount, expense_category, expense_date, linked_expense_id)
+           VALUES ($1, $2, '2026-12', 'added', 'wrong-key', 'Gym Plan', 1200, 'Health & Fitness', '2026-12-10'::date, $3)`,
+          [USER_A, activeSugId, realExpId]
+        )
+      ),
+      /idempotency key/i
+    );
+
+    // Out-of-month expense_date rejected
+    await assert.rejects(() =>
+      asRoleUser(db, 'authenticated', USER_A, () =>
+        db.query(
+          `INSERT INTO public.monthly_expense_suggestion_logs
+           (user_id, suggestion_id, target_month, status, idempotency_key, expense_title, expense_amount, expense_category, expense_date, linked_expense_id)
+           VALUES ($1, $2, '2026-11', 'added', $3, 'Gym Plan', 1200, 'Health & Fitness', '2026-12-10'::date, $4)`,
+          [USER_A, activeSugId, `${activeSugId}:2026-11`, realExpId]
+        )
+      ),
+      /fall within target month/i
+    );
+
+    // Inactive suggestion rejected
+    const expForInactive = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ id: string }>(
+        `INSERT INTO public.expenses (user_id, title, amount, category, expense_date)
+         VALUES ($1, 'Paused Plan B', 300, 'Other', '2026-12-10'::date) RETURNING id`,
+        [USER_A]
+      )
+    );
+    await assert.rejects(() =>
+      asRoleUser(db, 'authenticated', USER_A, () =>
+        db.query(
+          `INSERT INTO public.monthly_expense_suggestion_logs
+           (user_id, suggestion_id, target_month, status, idempotency_key, expense_title, expense_amount, expense_category, expense_date, linked_expense_id)
+           VALUES ($1, $2, '2026-12', 'added', $3, 'Paused Plan B', 300, 'Other', '2026-12-10'::date, $4)`,
+          [USER_A, inactiveSugId, `${inactiveSugId}:2026-12`, expForInactive.rows[0]!.id]
+        )
+      ),
+      /inactive suggestion/i
+    );
+
+    // Deleting the expense after a legitimate RPC log preserves the historical log with linked_expense_id = NULL (ON DELETE SET NULL)
+    const legitRpc = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ result: { status: string; expense: { id: string }; log: { id: string } } }>(
+        `SELECT public.xos_add_monthly_suggested_expense($1, '2027-02', '2027-02-10'::date) AS result`,
+        [activeSugId]
+      )
+    );
+    const legitExpId = legitRpc.rows[0]!.result.expense.id;
+    const legitLogId = legitRpc.rows[0]!.result.log.id;
+
+    // Duplicate linked_expense_id on another suggestion fails unique index
+    const secondSug = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ id: string }>(
+        `INSERT INTO public.monthly_expense_suggestions (user_id, title, category, suggested_amount, due_day)
+         VALUES ($1, 'Gym Plan', 'Health & Fitness', 1200, 10) RETURNING id`,
+        [USER_A]
+      )
+    );
+    await assert.rejects(() =>
+      asRoleUser(db, 'authenticated', USER_A, () =>
+        db.query(
+          `INSERT INTO public.monthly_expense_suggestion_logs
+           (user_id, suggestion_id, target_month, status, idempotency_key, expense_title, expense_amount, expense_category, expense_date, linked_expense_id)
+           VALUES ($1, $2, '2027-02', 'added', $3, 'Gym Plan', 1200, 'Health & Fitness', '2027-02-10'::date, $4)`,
+          [USER_A, secondSug.rows[0]!.id, `${secondSug.rows[0]!.id}:2027-02`, legitExpId]
+        )
+      )
+    );
+
+    // Deleting linked expense sets linked_expense_id = NULL without error (ON UPDATE/SET NULL does not trigger BEFORE INSERT guard)
+    await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query(`DELETE FROM public.expenses WHERE id = $1`, [legitExpId])
+    );
+    const preservedLog = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ linked_expense_id: string | null }>(
+        `SELECT linked_expense_id FROM public.monthly_expense_suggestion_logs WHERE id = $1`,
+        [legitLogId]
+      )
+    );
+    assert.equal(preservedLog.rows[0]?.linked_expense_id, null);
+  });
+
+  await t.test('7. Additive 20261216_backend_audit_repairs.sql + xos_reset_user_data() cleans monthly suggestions, logs, prompt states & app_update_reads without touching User B or ai_daily_usage', async () => {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS public.app_update_reads (
+        update_id UUID NOT NULL,
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (update_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS public.ai_daily_usage (
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        usage_date DATE NOT NULL,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, usage_date)
+      );
+    `);
+
+    const repairSql = fs.readFileSync(
+      path.join(process.cwd(), 'supabase/migrations/20261216_backend_audit_repairs.sql'),
+      'utf8'
+    );
+    await db.exec(repairSql);
+
+    // Seed User B suggestion & prompt state + User A app_update_reads & ai_daily_usage
+    await db.query(
+      `INSERT INTO public.monthly_expense_suggestions (user_id, title, category, suggested_amount, due_day)
+       VALUES ($1, 'User B Rent', 'Housing', 10000, 1)`,
+      [USER_B]
+    );
+    await db.query(
+      `INSERT INTO public.app_update_reads (update_id, user_id) VALUES ('99999999-9999-4999-8999-999999999999', $1)`,
+      [USER_A]
+    );
+    await db.query(
+      `INSERT INTO public.ai_daily_usage (user_id, usage_date, request_count) VALUES ($1, '2026-12-16'::date, 7)`,
+      [USER_A]
+    );
+
+    const resetRes = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ res: { success: boolean } }>(`SELECT public.xos_reset_user_data() AS res`)
+    );
+    assert.equal(resetRes.rows[0]?.res.success, true);
+
+    const counts = await db.query<{
+      sugs_a: string;
+      logs_a: string;
+      prompts_a: string;
+      reads_a: string;
+      quota_a: string;
+      sugs_b: string;
+    }>(`
+      SELECT
+        (SELECT COUNT(*)::text FROM public.monthly_expense_suggestions WHERE user_id = '${USER_A}') AS sugs_a,
+        (SELECT COUNT(*)::text FROM public.monthly_expense_suggestion_logs WHERE user_id = '${USER_A}') AS logs_a,
+        (SELECT COUNT(*)::text FROM public.monthly_expense_prompt_states WHERE user_id = '${USER_A}') AS prompts_a,
+        (SELECT COUNT(*)::text FROM public.app_update_reads WHERE user_id = '${USER_A}') AS reads_a,
+        (SELECT COUNT(*)::text FROM public.ai_daily_usage WHERE user_id = '${USER_A}') AS quota_a,
+        (SELECT COUNT(*)::text FROM public.monthly_expense_suggestions WHERE user_id = '${USER_B}') AS sugs_b
+    `);
+    assert.equal(counts.rows[0]?.sugs_a, '0');
+    assert.equal(counts.rows[0]?.logs_a, '0');
+    assert.equal(counts.rows[0]?.prompts_a, '0');
+    assert.equal(counts.rows[0]?.reads_a, '0');
+    assert.equal(counts.rows[0]?.quota_a, '1');
+    assert.equal(counts.rows[0]?.sugs_b, '1');
+  });
 });
 
 test('Monthly Suggested Expenses RPC supports legacy public.expenses (date/time) column layout cleanly', async () => {

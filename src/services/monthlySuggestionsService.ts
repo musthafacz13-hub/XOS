@@ -1191,3 +1191,7 @@ export const monthlySuggestionsService = {
     });
   }
 };
+
+repository.onUserDataReset(() => {
+  monthlySuggestionsService.clearState();
+});

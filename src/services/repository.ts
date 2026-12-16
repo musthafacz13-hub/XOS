@@ -180,6 +180,17 @@ const memoryState: InMemoryState = {
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
+const userDataResetListeners = new Set<Listener>();
+
+function notifyUserDataResetListeners() {
+  userDataResetListeners.forEach(cb => {
+    try {
+      cb();
+    } catch {
+      // Ignore cleanup listener errors during reset
+    }
+  });
+}
 
 function createCachedArrayGetter<T>(readSource: () => T[]): () => T[] {
   let cachedSource: T[] | null = null;
@@ -1320,6 +1331,11 @@ export const repository = {
     return () => listeners.delete(callback);
   },
 
+  onUserDataReset(callback: Listener): () => void {
+    userDataResetListeners.add(callback);
+    return () => userDataResetListeners.delete(callback);
+  },
+
   setActiveUserId(userId: string | null) {
     if (activeUserId !== userId) {
       fetchSequence += 1;
@@ -2383,6 +2399,7 @@ export const repository = {
     memoryState.fetchErrors = [];
     debtLockChains.clear();
     memoryState.settings = createDefaultSettings();
+    notifyUserDataResetListeners();
     notifyListeners();
   },
 
@@ -5829,6 +5846,7 @@ export const repository = {
     memoryState.fetchErrors = [];
     debtLockChains.clear();
     memoryState.settings = createDefaultSettings();
+    notifyUserDataResetListeners();
     notifyListeners();
   },
 
@@ -5899,6 +5917,7 @@ export const repository = {
         freshSettings.profile.avatarUrl = preservedAvatarUrl;
       }
       memoryState.settings = freshSettings;
+      notifyUserDataResetListeners();
       notifyListeners();
 
       // Re-fetch backend state so default settings and preserved profile hydrate cleanly

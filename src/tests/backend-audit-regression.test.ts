@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { repository, configureRepositoryBackendForTests } from '../services/repository.js';
+import { monthlySuggestionsService, resetMonthlySuggestionsStateForTests } from '../services/monthlySuggestionsService.js';
 import { notesService, configureNotesClientForTests } from '../services/notesService.js';
 import {
   handleAssistantRequest,
@@ -294,9 +295,30 @@ test('OVELIS Backend Audit — 20261205 Hardening Migration & Preflight SQL Veri
   assert(preflightSql.includes('pg_stat_user_tables'), 'Preflight inspects all public tables');
   assert(!/\bDROP\s+TABLE\b/i.test(preflightSql), 'Preflight never contains destructive DROP TABLE');
   assert(!/\bDROP\s+FUNCTION\b/i.test(preflightSql), 'Preflight never contains destructive DROP FUNCTION');
+
+  const repairSql = fs.readFileSync(
+    path.join(rootDir, 'supabase/migrations/20261216_backend_audit_repairs.sql'),
+    'utf8'
+  );
+  const fullPreflightSql = fs.readFileSync(
+    path.join(rootDir, 'supabase/preflight/preflight_inspection_script.sql'),
+    'utf8'
+  );
+  const postVerifySql = fs.readFileSync(
+    path.join(rootDir, 'supabase/preflight/post_migration_verification_script.sql'),
+    'utf8'
+  );
+
+  assert(repairSql.includes('xos_reset_user_data'), '20261216 repair migration updates xos_reset_user_data');
+  assert(repairSql.includes('monthly_expense_suggestion_logs'), '20261216 repair migration cleans monthly_expense_suggestion_logs on reset');
+  assert(repairSql.includes('app_update_reads'), '20261216 repair migration cleans app_update_reads on reset');
+  assert(fullPreflightSql.includes('needs_initplan_optimization'), 'Preflight script audits RLS initplan expressions');
+  assert(fullPreflightSql.includes('monthly_expense_suggestions'), 'Preflight script covers monthly suggested expenses');
+  assert(postVerifySql.includes('uq_monthly_suggestion_logs_linked_expense'), 'Post-verification checks unique linked expense index');
+  assert(!/\bDROP\s+TABLE\b/i.test(fullPreflightSql), 'Preflight inspection script never drops tables');
 });
 
-test('OVELIS Backend Audit — Serverless HTTP Security & importJSON Prototype Guards', () => {
+test('OVELIS Backend Audit — Serverless HTTP Security & importJSON Prototype Guards', async () => {
   resetAiRateLimitBucketsForTests();
 
   const nonJsonRes = parseAndValidateJsonRequest({
@@ -364,5 +386,23 @@ test('OVELIS Backend Audit — Serverless HTTP Security & importJSON Prototype G
   );
   assert.equal(({} as any).pwned, undefined);
   assert.equal(repository.getExpenses().length, 1);
+
+  // Verify repository reset hooks automatically clear monthlySuggestionsService in-memory state
+  configureRepositoryBackendForTests(null, false);
+  repository.setActiveUserId(USER_ID);
+  await monthlySuggestionsService.loadUserData(true);
+  await monthlySuggestionsService.createSuggestion({
+    title: 'Temp Water Plan',
+    category: 'Utilities',
+    suggestedAmount: 400,
+    dueDay: 5,
+    isActive: true
+  });
+  assert.equal(monthlySuggestionsService.getSnapshot().suggestions.length, 1);
+  await repository.resetUserData();
+  assert.equal(monthlySuggestionsService.getSnapshot().suggestions.length, 0);
+  assert.equal(monthlySuggestionsService.getSnapshot().isReady, false);
+  resetMonthlySuggestionsStateForTests();
+  repository.clearUserData();
 });
 

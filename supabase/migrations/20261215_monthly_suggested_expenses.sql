@@ -189,6 +189,10 @@ CREATE TABLE IF NOT EXISTS public.monthly_expense_suggestion_logs (
 CREATE INDEX IF NOT EXISTS idx_monthly_suggestion_logs_user_month
   ON public.monthly_expense_suggestion_logs (user_id, target_month DESC, processed_at DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_monthly_suggestion_logs_linked_expense
+  ON public.monthly_expense_suggestion_logs (linked_expense_id)
+  WHERE linked_expense_id IS NOT NULL;
+
 CREATE OR REPLACE FUNCTION public.xos_guard_monthly_suggestion_log_row()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -197,8 +201,14 @@ AS $$
 DECLARE
   v_uid UUID;
   v_sug RECORD;
-  v_exp RECORD;
+  v_exp_json JSONB;
+  v_exp_user_id UUID;
+  v_exp_title TEXT;
+  v_exp_amount NUMERIC;
+  v_exp_category TEXT;
+  v_exp_date DATE;
   v_amount_text TEXT;
+  v_expected_key TEXT;
 BEGIN
   v_uid := auth.uid();
   IF v_uid IS NULL THEN
@@ -212,6 +222,19 @@ BEGIN
   IF NEW.user_id IS DISTINCT FROM v_uid THEN
     RAISE EXCEPTION 'User ID must match authenticated user.';
   END IF;
+
+  IF NEW.suggestion_id IS NULL THEN
+    RAISE EXCEPTION 'Suggestion ID is required when recording a monthly suggestion log.';
+  END IF;
+
+  IF NEW.linked_expense_id IS NULL THEN
+    RAISE EXCEPTION 'Linked expense ID is required when recording a monthly suggestion log.';
+  END IF;
+
+  IF COALESCE(btrim(NEW.status), 'added') <> 'added' THEN
+    RAISE EXCEPTION 'Invalid monthly suggestion log status.';
+  END IF;
+  NEW.status := 'added';
 
   v_amount_text := COALESCE(NEW.expense_amount::text, '');
   IF NEW.expense_amount IS NULL OR v_amount_text IN ('NaN', 'Infinity', '-Infinity') THEN
@@ -233,36 +256,59 @@ BEGIN
     RAISE EXCEPTION 'Expense category is required.';
   END IF;
 
+  NEW.target_month := btrim(COALESCE(NEW.target_month, ''));
   IF NEW.target_month !~ '^\d{4}-(0[1-9]|1[0-2])$' THEN
     RAISE EXCEPTION 'Target month must be formatted as YYYY-MM.';
   END IF;
 
-  IF NEW.suggestion_id IS NOT NULL THEN
-    SELECT id, user_id, title, category, suggested_amount
-    INTO v_sug
-    FROM public.monthly_expense_suggestions
-    WHERE id = NEW.suggestion_id;
-
-    IF NOT FOUND OR v_sug.user_id <> v_uid THEN
-      RAISE EXCEPTION 'Referenced monthly suggestion not found or access denied.';
-    END IF;
+  IF NEW.expense_date IS NULL OR to_char(NEW.expense_date, 'YYYY-MM') <> NEW.target_month THEN
+    RAISE EXCEPTION 'Expense date (%) must fall within target month %.', NEW.expense_date, NEW.target_month;
   END IF;
 
-  IF NEW.linked_expense_id IS NOT NULL THEN
-    SELECT id, user_id, title, amount, category
-    INTO v_exp
-    FROM public.expenses
-    WHERE id = NEW.linked_expense_id;
+  v_expected_key := NEW.suggestion_id::text || ':' || NEW.target_month;
+  IF btrim(COALESCE(NEW.idempotency_key, '')) <> v_expected_key THEN
+    RAISE EXCEPTION 'Idempotency key must match suggestion and target month.';
+  END IF;
+  NEW.idempotency_key := v_expected_key;
 
-    IF NOT FOUND OR v_exp.user_id <> v_uid THEN
-      RAISE EXCEPTION 'Referenced linked expense not found or access denied.';
-    END IF;
+  SELECT id, user_id, title, category, suggested_amount, is_active
+  INTO v_sug
+  FROM public.monthly_expense_suggestions
+  WHERE id = NEW.suggestion_id;
 
-    IF v_exp.title IS DISTINCT FROM NEW.expense_title
-       OR abs(v_exp.amount - NEW.expense_amount) > 0.005
-       OR v_exp.category IS DISTINCT FROM NEW.expense_category THEN
-      RAISE EXCEPTION 'Log details must match the linked expense title, amount, and category.';
-    END IF;
+  IF NOT FOUND OR v_sug.user_id <> v_uid THEN
+    RAISE EXCEPTION 'Referenced monthly suggestion not found or access denied.';
+  END IF;
+
+  IF NOT v_sug.is_active THEN
+    RAISE EXCEPTION 'Cannot record a monthly suggestion log for an inactive suggestion.';
+  END IF;
+
+  SELECT to_jsonb(e)
+  INTO v_exp_json
+  FROM public.expenses e
+  WHERE e.id = NEW.linked_expense_id;
+
+  IF v_exp_json IS NULL THEN
+    RAISE EXCEPTION 'Referenced linked expense not found or access denied.';
+  END IF;
+
+  v_exp_user_id := NULLIF(v_exp_json->>'user_id', '')::uuid;
+  IF v_exp_user_id IS DISTINCT FROM v_uid THEN
+    RAISE EXCEPTION 'Referenced linked expense not found or access denied.';
+  END IF;
+
+  v_exp_title := btrim(COALESCE(v_exp_json->>'title', ''));
+  v_exp_amount := NULLIF(v_exp_json->>'amount', '')::numeric;
+  v_exp_category := btrim(COALESCE(v_exp_json->>'category', ''));
+  v_exp_date := NULLIF(COALESCE(v_exp_json->>'expense_date', v_exp_json->>'date', ''), '')::date;
+
+  IF v_exp_title IS DISTINCT FROM NEW.expense_title
+     OR v_exp_amount IS NULL
+     OR abs(v_exp_amount - NEW.expense_amount) > 0.005
+     OR v_exp_category IS DISTINCT FROM NEW.expense_category
+     OR v_exp_date IS DISTINCT FROM NEW.expense_date THEN
+    RAISE EXCEPTION 'Log details must match the linked expense title, amount, category, and date.';
   END IF;
 
   NEW.created_at := COALESCE(NEW.created_at, NOW());
