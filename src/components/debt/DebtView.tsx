@@ -4,12 +4,18 @@ import {
   ArchiveRestore,
   ArrowDownLeft,
   ArrowUpRight,
+  CheckCircle2,
+  Clock,
   Edit3,
   Eye,
+  HandCoins,
   History,
+  ListOrdered,
   Plus,
+  ReceiptText,
   Trash2
 } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useXOSData } from '../../hooks/useXOSData';
 import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { OfflineReadOnlyError } from '../../services/connectivityManager';
@@ -23,16 +29,22 @@ import {
   ResolvedDebtItem
 } from '../../types';
 import {
-  calculateDebtSummary,
+  DateWiseDebtHistoryEntry,
+  DebtHistoryEventKind,
+  buildDateWiseDebtHistory,
+  calculatePeriodDebtSummary,
   filterRecordsByDateRange,
+  getActiveMonthFromDateFilter,
   resolveDebtType,
-  resolveDebtsWithRepayments
+  resolveDebtsWithRepayments,
+  resolveMonthFilterState
 } from '../../utils/calculations';
 import {
   formatCurrency,
   formatHumanDate,
   getTodayString
 } from '../../utils/formatters';
+import { MOTION_EASINGS, MOTION_TIMINGS } from '../../utils/motion';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -54,12 +66,15 @@ import {
   PageHeader,
   SECONDARY_BUTTON_CLASS,
   SELECT_CLASS,
+  SectionCard,
   SegmentedControl,
   TEXTAREA_CLASS
 } from '../ui';
 
+type DebtPrimaryTab = 'receive' | 'pay' | 'history';
 type ArchiveViewMode = 'active' | 'archived';
 type StatusFilterMode = 'all' | DebtStatus;
+type HistoryKindFilter = 'all' | DebtHistoryEventKind;
 
 function getDebtTypeLabel(debt: DebtRecord): string {
   const t = resolveDebtType(debt);
@@ -75,25 +90,54 @@ function getDebtTypeLabel(debt: DebtRecord): string {
   return 'Legacy Payable';
 }
 
+function getHistoryKindLabel(kind: DebtHistoryEventKind): string {
+  switch (kind) {
+    case 'debt_given':
+      return 'Debt Given';
+    case 'debt_taken':
+      return 'Debt Taken';
+    case 'repayment_received':
+      return 'Repayment Received';
+    case 'repayment_made':
+      return 'Repayment Made';
+  }
+}
+
+function getHistoryKindTone(kind: DebtHistoryEventKind): string {
+  switch (kind) {
+    case 'debt_given':
+      return 'text-[#0071e3] dark:text-sky-400';
+    case 'debt_taken':
+      return 'text-[#c92a2a] dark:text-red-400';
+    case 'repayment_received':
+      return 'text-[#1f7a4c] dark:text-emerald-400';
+    case 'repayment_made':
+      return 'text-[#a16207] dark:text-amber-400';
+  }
+}
+
 export const DebtView: React.FC = () => {
   const data = useXOSData();
   const { isOffline } = useConnectivity();
+  const prefersReducedMotion = useReducedMotion();
   const baseFormId = useId();
+  const monthInputId = useId();
 
   // Section & Filter state
   const [datePreset, setDatePreset] = useState<SectionDatePreset>('all');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
-  const [activeDirection, setActiveDirection] = useState<DebtDirection>('receive');
+  const [activeTab, setActiveTab] = useState<DebtPrimaryTab>('receive');
   const [archiveMode, setArchiveMode] = useState<ArchiveViewMode>('active');
   const [statusFilter, setStatusFilter] = useState<StatusFilterMode>('all');
+  const [historyKindFilter, setHistoryKindFilter] = useState<HistoryKindFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [visibleLimit, setVisibleLimit] = useState(50);
 
   useEffect(() => {
     setVisibleLimit(50);
-  }, [datePreset, customStart, customEnd, activeDirection, archiveMode, statusFilter, deferredSearchQuery]);
+  }, [datePreset, customStart, customEnd, activeTab, archiveMode, statusFilter, historyKindFilter, deferredSearchQuery]);
 
   // Create / Edit Debt Modal state
   const [debtModalSeq, setDebtModalSeq] = useState(0);
@@ -142,6 +186,19 @@ export const DebtView: React.FC = () => {
 
   const debtFormId = `${baseFormId}-debt-${debtModalSeq}`;
   const txFormId = `${baseFormId}-tx-${txModalSeq}`;
+  const currency = data.settings.currency;
+
+  const activeMonthInput = useMemo(
+    () => getActiveMonthFromDateFilter(datePreset, customStart, customEnd),
+    [datePreset, customStart, customEnd]
+  );
+
+  const handleMonthInputChange = (monthStr: string) => {
+    const resolved = resolveMonthFilterState(monthStr);
+    setDatePreset(resolved.preset);
+    setCustomStart(resolved.customStart);
+    setCustomEnd(resolved.customEnd);
+  };
 
   const periodDebts = useMemo(
     () => filterRecordsByDateRange(data.debts, datePreset, customStart, customEnd),
@@ -153,21 +210,49 @@ export const DebtView: React.FC = () => {
     [data.debts, data.debtRepayments]
   );
 
+  const resolvedDebtById = useMemo(
+    () => new Map(allResolvedDebts.map((item) => [item.debt.id, item])),
+    [allResolvedDebts]
+  );
+
   const resolvedDebts = useMemo(
     () => resolveDebtsWithRepayments(periodDebts, data.debtRepayments),
     [periodDebts, data.debtRepayments]
   );
 
   const summary = useMemo(
-    () => calculateDebtSummary(periodDebts, data.debtRepayments),
-    [periodDebts, data.debtRepayments]
+    () => calculatePeriodDebtSummary(data.debts, data.debtRepayments, datePreset, customStart, customEnd),
+    [data.debts, data.debtRepayments, datePreset, customStart, customEnd]
   );
 
+  const allHistoryEntries = useMemo(
+    () => buildDateWiseDebtHistory(data.debts, data.debtRepayments),
+    [data.debts, data.debtRepayments]
+  );
+
+  const periodHistoryEntries = useMemo(
+    () => filterRecordsByDateRange(allHistoryEntries, datePreset, customStart, customEnd),
+    [allHistoryEntries, datePreset, customStart, customEnd]
+  );
+
+  const filteredHistoryEntries = useMemo(() => {
+    const q = deferredSearchQuery.trim().toLowerCase();
+    return periodHistoryEntries.filter((entry: DateWiseDebtHistoryEntry) => {
+      if (historyKindFilter !== 'all' && entry.kind !== historyKindFilter) return false;
+      if (q) {
+        const hay = `${entry.personName} ${entry.itemTitle || ''} ${entry.expenseCategory || ''} ${entry.notes || ''} ${entry.paymentMethod || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [periodHistoryEntries, historyKindFilter, deferredSearchQuery]);
+
   const activePeriodLabel = formatSectionPeriodLabel(datePreset, customStart, customEnd);
+  const isPeriodFiltered = datePreset !== 'all';
 
   const selectedDebtItem = useMemo(
-    () => allResolvedDebts.find(item => item.debt.id === selectedDebtId) || null,
-    [allResolvedDebts, selectedDebtId]
+    () => (selectedDebtId ? resolvedDebtById.get(selectedDebtId) || null : null),
+    [resolvedDebtById, selectedDebtId]
   );
 
   const itemCategoryOptions = useMemo(() => {
@@ -200,10 +285,13 @@ export const DebtView: React.FC = () => {
     return cats[0] || 'Clothing';
   };
 
+  const activeDirection: DebtDirection = activeTab === 'pay' ? 'pay' : 'receive';
+
   const filteredDebts = useMemo(() => {
+    if (activeTab === 'history') return [];
     const q = deferredSearchQuery.trim().toLowerCase();
-    return resolvedDebts.filter(item => {
-      if (item.debt.direction !== activeDirection) return false;
+    return resolvedDebts.filter((item) => {
+      if (item.debt.direction !== activeTab) return false;
       if (archiveMode === 'active' && item.debt.isArchived) return false;
       if (archiveMode === 'archived' && !item.debt.isArchived) return false;
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
@@ -213,11 +301,16 @@ export const DebtView: React.FC = () => {
       }
       return true;
     });
-  }, [resolvedDebts, activeDirection, archiveMode, statusFilter, deferredSearchQuery]);
+  }, [resolvedDebts, activeTab, archiveMode, statusFilter, deferredSearchQuery]);
 
   const visibleDebts = useMemo(
     () => filteredDebts.slice(0, visibleLimit),
     [filteredDebts, visibleLimit]
+  );
+
+  const visibleHistoryEntries = useMemo(
+    () => filteredHistoryEntries.slice(0, visibleLimit),
+    [filteredHistoryEntries, visibleLimit]
   );
 
   const openCreateModal = (defaultDir: DebtDirection = activeDirection) => {
@@ -237,7 +330,7 @@ export const DebtView: React.FC = () => {
     setDueDate('');
     setNotes('');
     createDebtIdempotencyKeyRef.current = `debt_create_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    setDebtModalSeq(s => s + 1);
+    setDebtModalSeq((s) => s + 1);
     setIsDebtModalOpen(true);
   };
 
@@ -265,7 +358,7 @@ export const DebtView: React.FC = () => {
     setDate(item.debt.date);
     setDueDate(item.debt.dueDate || '');
     setNotes(item.debt.notes || '');
-    setDebtModalSeq(s => s + 1);
+    setDebtModalSeq((s) => s + 1);
     setIsDebtModalOpen(true);
   };
 
@@ -279,7 +372,7 @@ export const DebtView: React.FC = () => {
     setTxError(null);
     setIsTxSubmitting(false);
     txIdempotencyKeyRef.current = `debt_tx_${item.debt.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    setTxModalSeq(s => s + 1);
+    setTxModalSeq((s) => s + 1);
   };
 
   const handleSaveDebt = async (e: React.FormEvent) => {
@@ -304,7 +397,7 @@ export const DebtView: React.FC = () => {
 
     if (editingDebt && Math.round(numAmount * 100) < Math.round(editingDebt.totalPaid * 100)) {
       setDebtFormError(
-        `Amount cannot be lower than the ${formatCurrency(editingDebt.totalPaid, data.settings.currency)} already settled.`
+        `Amount cannot be lower than the ${formatCurrency(editingDebt.totalPaid, currency)} already settled.`
       );
       return;
     }
@@ -385,7 +478,7 @@ export const DebtView: React.FC = () => {
             `debt_create_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
         });
         createDebtIdempotencyKeyRef.current = '';
-        setActiveDirection(created.direction);
+        setActiveTab(created.direction);
       }
       setIsDebtModalOpen(false);
     } catch (err: any) {
@@ -416,8 +509,8 @@ export const DebtView: React.FC = () => {
     if (txCents > remainingCents) {
       setTxError(
         selectedDebtItem.debt.direction === 'receive'
-          ? `Collection exceeds remaining receivable balance (${formatCurrency(selectedDebtItem.remainingBalance, data.settings.currency)}).`
-          : `Repayment exceeds remaining payable balance (${formatCurrency(selectedDebtItem.remainingBalance, data.settings.currency)}).`
+          ? `Collection exceeds remaining receivable balance (${formatCurrency(selectedDebtItem.remainingBalance, currency)}).`
+          : `Repayment exceeds remaining payable balance (${formatCurrency(selectedDebtItem.remainingBalance, currency)}).`
       );
       return;
     }
@@ -470,13 +563,105 @@ export const DebtView: React.FC = () => {
     }
   };
 
-  const isReceiveSection = activeDirection === 'receive';
+  const isReceiveSection = activeTab === 'receive';
+  const debtLoadError = getSectionFetchError(data.fetchErrors, ['debts', 'debt_repayments']);
+  const showDebtErrorStage = Boolean(
+    debtLoadError && data.debts.length === 0 && data.debtRepayments.length === 0
+  );
+  const showInitialSkeleton =
+    data.isHydrating && !data.hasHydrated && data.debts.length === 0 && data.debtRepayments.length === 0 && !debtLoadError;
+
+  const summaryCards = [
+    {
+      id: 'given',
+      label: 'Total Debt Given',
+      value: formatCurrency(summary.totalDebtGiven, currency),
+      icon: ArrowDownLeft,
+      iconTone: 'text-[#0071e3] dark:text-sky-400',
+      valueTone: 'text-[#1d1d1f]',
+      sublabel: `${summary.periodReceivableCount} receivable ${summary.periodReceivableCount === 1 ? 'record' : 'records'} owed to you · ${activePeriodLabel}`
+    },
+    {
+      id: 'taken',
+      label: 'Total Debt Taken',
+      value: formatCurrency(summary.totalDebtTaken, currency),
+      icon: ArrowUpRight,
+      iconTone: 'text-[#c92a2a] dark:text-red-400',
+      valueTone: 'text-[#1d1d1f]',
+      sublabel: `${summary.periodPayableCount} payable ${summary.periodPayableCount === 1 ? 'record' : 'records'} owed to others · ${activePeriodLabel}`
+    },
+    {
+      id: 'repayments-received',
+      label: 'Repayments Received',
+      value: formatCurrency(summary.repaymentsReceived, currency),
+      icon: HandCoins,
+      iconTone: 'text-[#1f7a4c] dark:text-emerald-400',
+      valueTone:
+        summary.repaymentsReceived > 0 ? 'text-[#1f7a4c] dark:text-emerald-400' : 'text-[#1d1d1f]',
+      sublabel: `${summary.repaymentsReceivedCount} collection ${summary.repaymentsReceivedCount === 1 ? 'entry' : 'entries'} in ${activePeriodLabel}`
+    },
+    {
+      id: 'repayments-made',
+      label: 'Repayments Made',
+      value: formatCurrency(summary.repaymentsMade, currency),
+      icon: ReceiptText,
+      iconTone: 'text-[#a16207] dark:text-amber-400',
+      valueTone: 'text-[#1d1d1f]',
+      sublabel: `${summary.repaymentsMadeCount} repayment ${summary.repaymentsMadeCount === 1 ? 'entry' : 'entries'} in ${activePeriodLabel}`
+    },
+    {
+      id: 'outstanding-receivable',
+      label: 'Outstanding Receivable',
+      value: formatCurrency(summary.outstandingReceivable, currency),
+      icon: CheckCircle2,
+      iconTone:
+        summary.outstandingReceivable > 0
+          ? 'text-[#1f7a4c] dark:text-emerald-400'
+          : 'text-[#86868b]',
+      valueTone:
+        summary.outstandingReceivable > 0
+          ? 'text-[#1f7a4c] dark:text-emerald-400'
+          : 'text-[#1d1d1f]',
+      sublabel:
+        isPeriodFiltered &&
+        Math.abs(summary.overallOutstandingReceivable - summary.outstandingReceivable) >= 0.01
+          ? `Remaining from period · All active: ${formatCurrency(summary.overallOutstandingReceivable, currency)}`
+          : 'Remaining balance owed to you'
+    },
+    {
+      id: 'outstanding-payable',
+      label: 'Outstanding Payable',
+      value: formatCurrency(summary.outstandingPayable, currency),
+      icon: Clock,
+      iconTone:
+        summary.outstandingPayable > 0
+          ? 'text-[#c92a2a] dark:text-red-400'
+          : 'text-[#86868b]',
+      valueTone:
+        summary.outstandingPayable > 0
+          ? 'text-[#c92a2a] dark:text-red-400'
+          : 'text-[#1d1d1f]',
+      sublabel:
+        isPeriodFiltered &&
+        Math.abs(summary.overallOutstandingPayable - summary.outstandingPayable) >= 0.01
+          ? `Remaining from period · All active: ${formatCurrency(summary.overallOutstandingPayable, currency)}`
+          : 'Remaining balance you owe others'
+    }
+  ] as const;
+
+  const containerMotion = prefersReducedMotion
+    ? {}
+    : {
+        initial: { opacity: 0, y: 6 },
+        animate: { opacity: 1, y: 0 },
+        transition: { duration: MOTION_TIMINGS.base, ease: MOTION_EASINGS.fluid }
+      };
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Debt"
-        description="Manage money to receive and money to pay separately from routine spending until settled."
+        description="Track debt given, debt taken, repayments received and made, and outstanding balances separately from routine spending."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -509,6 +694,21 @@ export const DebtView: React.FC = () => {
         onCustomStartChange={setCustomStart}
         onCustomEndChange={setCustomEnd}
         ariaLabel="Filter debt records by date"
+        rightSlot={
+          <div className="flex items-center gap-2">
+            <label htmlFor={monthInputId} className="text-[11px] font-medium text-[#6e6e73] hidden sm:inline">
+              Month
+            </label>
+            <input
+              id={monthInputId}
+              type="month"
+              value={activeMonthInput}
+              onChange={(e) => handleMonthInputChange(e.target.value)}
+              aria-label="Filter debt summary by specific month"
+              className="min-h-[36px] px-2.5 py-1 text-xs font-mono font-medium text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15"
+            />
+          </div>
+        }
       />
 
       {actionFeedbackError && (
@@ -517,452 +717,618 @@ export const DebtView: React.FC = () => {
         </div>
       )}
 
-      {(() => {
-        const debtLoadError = getSectionFetchError(data.fetchErrors, ['debts', 'debt_repayments']);
-        const showDebtErrorStage = Boolean(
-          debtLoadError && data.debts.length === 0 && data.debtRepayments.length === 0
-        );
-        if (!debtLoadError) return null;
-        if (showDebtErrorStage) {
-          return (
-            <SectionErrorState
-              title="Could not load debt records"
-              message={debtLoadError}
-              onRetry={data.retryFetchData}
-            />
-          );
-        }
-        return (
-          <SectionErrorState
-            variant="banner"
-            title="Could not refresh debt records"
-            message={debtLoadError}
-            onRetry={data.retryFetchData}
-          />
-        );
-      })()}
-
-      {!(getSectionFetchError(data.fetchErrors, ['debts', 'debt_repayments']) && data.debts.length === 0 && data.debtRepayments.length === 0) && (
-      <>
-      {/* Unified Overview Stage */}
-      <section aria-label="Debt Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="rounded-2xl bg-white border border-black/[0.06] p-4 sm:p-5 flex flex-col justify-between gap-2">
-            <div className="flex items-center justify-between text-xs font-medium text-[#6e6e73]">
-              <span>Money to Receive</span>
-              <ArrowDownLeft className="w-4 h-4 text-[#1f7a4c]" />
-            </div>
-            <div>
-              <div className="text-[22px] sm:text-[24px] font-semibold font-mono tabular-nums tracking-[-0.025em] text-[#1d1d1f] leading-tight">
-                {formatCurrency(summary.totalToReceive, data.settings.currency)}
-              </div>
-              <p className="mt-1 text-xs text-[#86868b] font-mono tabular-nums">
-                {summary.activeReceivableCount} active · {formatCurrency(summary.totalCollected, data.settings.currency)} received
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-white border border-black/[0.06] p-4 sm:p-5 flex flex-col justify-between gap-2">
-            <span className="text-xs font-medium text-[#6e6e73]">Outstanding Receivables</span>
-            <div>
-              <div
-                className={`text-[22px] sm:text-[24px] font-semibold font-mono tabular-nums tracking-[-0.025em] leading-tight ${
-                  summary.outstandingReceivables > 0 ? 'text-[#1f7a4c]' : 'text-[#1d1d1f]'
-                }`}
-              >
-                {formatCurrency(summary.outstandingReceivables, data.settings.currency)}
-              </div>
-              <p className="mt-1 text-xs text-[#86868b]">
-                Remaining balance owed to you
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-white border border-black/[0.06] p-4 sm:p-5 flex flex-col justify-between gap-2">
-            <div className="flex items-center justify-between text-xs font-medium text-[#6e6e73]">
-              <span>Money to Pay</span>
-              <ArrowUpRight className="w-4 h-4 text-[#c92a2a]" />
-            </div>
-            <div>
-              <div className="text-[22px] sm:text-[24px] font-semibold font-mono tabular-nums tracking-[-0.025em] text-[#1d1d1f] leading-tight">
-                {formatCurrency(summary.totalToPay, data.settings.currency)}
-              </div>
-              <p className="mt-1 text-xs text-[#86868b] font-mono tabular-nums">
-                {summary.activePayableCount} active · {formatCurrency(summary.totalPaidOut, data.settings.currency)} paid
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-white border border-black/[0.06] p-4 sm:p-5 flex flex-col justify-between gap-2">
-            <span className="text-xs font-medium text-[#6e6e73]">Outstanding Payables</span>
-            <div>
-              <div
-                className={`text-[22px] sm:text-[24px] font-semibold font-mono tabular-nums tracking-[-0.025em] leading-tight ${
-                  summary.outstandingPayables > 0 ? 'text-[#c92a2a]' : 'text-[#1d1d1f]'
-                }`}
-              >
-                {formatCurrency(summary.outstandingPayables, data.settings.currency)}
-              </div>
-              <p className="mt-1 text-xs text-[#86868b]">
-                Remaining balance you owe
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Primary Two-Section Switcher: Money to Receive vs Money to Pay */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <SegmentedControl
-          ariaLabel="Debt direction sections"
-          size="md"
-          value={activeDirection}
-          onChange={setActiveDirection}
-          options={[
-            { id: 'receive', label: `Money to Receive (${summary.activeReceivableCount})` },
-            { id: 'pay', label: `Money to Pay (${summary.activePayableCount})` }
-          ]}
+      {debtLoadError && showDebtErrorStage && (
+        <SectionErrorState
+          title="Could not load debt records"
+          message={debtLoadError}
+          onRetry={data.retryFetchData}
         />
+      )}
 
-        <div className="flex items-center gap-2">
-          <SegmentedControl
-            ariaLabel="Archive filter"
-            size="sm"
-            value={archiveMode}
-            onChange={setArchiveMode}
-            options={[
-              { id: 'active', label: 'Active' },
-              { id: 'archived', label: `Archived (${summary.archivedCount})` }
-            ]}
-          />
-        </div>
-      </div>
-
-      <FilterBar
-        searchValue={searchQuery}
-        onSearchChange={setSearchQuery}
-        searchPlaceholder={
-          isReceiveSection
-            ? 'Search borrower name or notes…'
-            : 'Search lender name or notes…'
-        }
-        searchAriaLabel="Search debt records"
-        filters={
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as StatusFilterMode)}
-            aria-label="Filter by debt status"
-            className={`${SELECT_CLASS} sm:w-44`}
-          >
-            <option value="all">All Statuses</option>
-            <option value="Pending">Pending</option>
-            <option value="Partially Paid">Partially Paid</option>
-            <option value="Paid">Paid</option>
-          </select>
-        }
-      />
-
-      {/* Debt List & Table */}
-      {filteredDebts.length === 0 ? (
-        <EmptyState
-          icon={isReceiveSection ? ArrowDownLeft : ArrowUpRight}
-          iconName="debt"
-          title={
-            datePreset !== 'all' && data.debts.length > 0
-              ? `No debts recorded in ${activePeriodLabel}`
-              : archiveMode === 'archived'
-                ? `No archived ${isReceiveSection ? 'receivable' : 'payable'} debts`
-                : isReceiveSection
-                  ? 'No Money to Receive recorded'
-                  : 'No Money to Pay recorded'
-          }
-          description={
-            datePreset !== 'all' || searchQuery || statusFilter !== 'all'
-              ? 'No debt records match your active date, search, or status filter.'
-              : isReceiveSection
-                ? 'Track money lent (creates Debt Expense now & Debt Collection Income later) or items owed to you.'
-                : 'Track cash borrowed (adds Income & Available Money) or item purchases separately from spending.'
-          }
-          actionLabel={archiveMode === 'archived' ? undefined : isReceiveSection ? 'Add Receivable' : 'Add Payable'}
-          actionDisabled={isOffline}
-          actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
-          onAction={archiveMode === 'archived' ? undefined : () => openCreateModal(activeDirection)}
+      {debtLoadError && !showDebtErrorStage && (
+        <SectionErrorState
+          variant="banner"
+          title="Could not refresh debt records"
+          message={debtLoadError}
+          onRetry={data.retryFetchData}
         />
-      ) : (
-        <>
-          {/* Mobile Card List */}
-          <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
-            {visibleDebts.map((item) => {
-              const { debt, originalAmount, totalPaid, remainingBalance, progressPercentage, status, isOverdue } = item;
-              const dType = resolveDebtType(debt);
-              return (
-                <div key={debt.id} className="p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <span className="font-medium text-sm text-[#1d1d1f] block truncate">
-                        {debt.personName}
-                      </span>
-                      <span className="text-[11px] font-medium text-[#0071e3] block truncate mt-0.5">
-                        {getDebtTypeLabel(debt)}
-                        {(dType === 'item_debt' || dType === 'credit_purchase') && debt.itemTitle
-                          ? ` · ${debt.itemTitle}`
-                          : ''}
-                      </span>
-                      <span className="text-xs text-[#6e6e73] block mt-0.5">
-                        {status} · {formatHumanDate(debt.date)}
-                        {debt.dueDate ? ` · Due ${formatHumanDate(debt.dueDate)}` : ''}
-                        {isOverdue ? ' · Overdue' : ''}
-                      </span>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span
-                        className={`font-mono font-semibold text-sm block tabular-nums ${
-                          remainingBalance === 0
-                            ? 'text-[#6e6e73]'
-                            : debt.direction === 'receive'
-                              ? 'text-[#1f7a4c]'
-                              : 'text-[#c92a2a]'
-                        }`}
-                      >
-                        {formatCurrency(remainingBalance, data.settings.currency)}
-                      </span>
-                      <span className="text-[11px] text-[#86868b] font-mono tabular-nums block">
-                        of {formatCurrency(originalAmount, data.settings.currency)}
-                      </span>
-                    </div>
-                  </div>
+      )}
 
-                  <div className="space-y-1">
-                    <div className="h-1.5 w-full rounded-full bg-[#f5f5f7] overflow-hidden">
+      {showInitialSkeleton ? (
+        <div className="space-y-4 animate-pulse" aria-busy="true" aria-label="Loading debt summary">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-28 rounded-2xl bg-[#f5f5f7]" />
+            ))}
+          </div>
+          <div className="h-64 rounded-2xl bg-[#f5f5f7]" />
+        </div>
+      ) : !showDebtErrorStage && (
+        <motion.div {...containerMotion} className="space-y-6">
+          {/* 6 Dedicated Summary Cards */}
+          <section aria-label="Debt Overview" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5 space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {summaryCards.map((card) => {
+                const Icon = card.icon;
+                return (
+                  <div
+                    key={card.id}
+                    className="rounded-2xl bg-white border border-black/[0.06] p-4 sm:p-5 flex flex-col justify-between gap-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#6e6e73]">{card.label}</span>
+                      <Icon className={`w-4 h-4 shrink-0 ${card.iconTone}`} aria-hidden="true" />
+                    </div>
+                    <div className="space-y-1">
                       <div
-                        className={`h-full rounded-full transition-all ${
-                          debt.direction === 'receive' ? 'bg-[#1f7a4c]' : 'bg-[#0071e3]'
-                        }`}
-                        style={{ width: `${progressPercentage}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-[#86868b] font-mono tabular-nums">
-                      <span>
-                        {debt.direction === 'receive' ? 'Received' : 'Paid'}: {formatCurrency(totalPaid, data.settings.currency)}
-                      </span>
-                      <span>{progressPercentage}%</span>
+                        className={`text-2xl sm:text-[26px] font-semibold font-mono tabular-nums tracking-[-0.025em] leading-tight ${card.valueTone}`}
+                      >
+                        {card.value}
+                      </div>
+                      <p className="text-xs text-[#6e6e73] leading-snug">{card.sublabel}</p>
                     </div>
                   </div>
+                );
+              })}
+            </div>
+          </section>
 
-                  {debt.notes && (
-                    <p className="text-xs text-[#6e6e73] leading-relaxed">{debt.notes}</p>
-                  )}
+          {/* Primary Switcher: Money to Receive / Money to Pay / Date-wise History */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <SegmentedControl
+              ariaLabel="Debt section views"
+              size="md"
+              value={activeTab}
+              onChange={setActiveTab}
+              options={[
+                { id: 'receive', label: `Money to Receive (${summary.periodReceivableCount})` },
+                { id: 'pay', label: `Money to Pay (${summary.periodPayableCount})` },
+                { id: 'history', label: `Date-wise History (${periodHistoryEntries.length})` }
+              ]}
+            />
 
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    {!debt.isArchived && remainingBalance > 0 && !isOffline ? (
-                      <button
-                        type="button"
-                        onClick={() => openDetailsModal(item)}
-                        className="min-h-[40px] px-3 rounded-xl bg-[#e8f2ff] hover:bg-[#dcebff] text-[#0071e3] text-xs font-semibold transition-colors cursor-pointer"
-                      >
-                        {debt.direction === 'receive' ? 'Record Collection' : 'Record Repayment'}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => openDetailsModal(item)}
-                        className="min-h-[40px] px-3 rounded-xl bg-[#f5f5f7] hover:bg-[#e8e8ed] text-[#1d1d1f] text-xs font-medium transition-colors cursor-pointer"
-                      >
-                        View History
-                      </button>
-                    )}
-
-                    <div className="flex items-center gap-0.5">
-                      <ActionIconButton
-                        icon={Edit3}
-                        label="Edit debt"
-                        variant="edit"
-                        disabled={isOffline}
-                        onClick={() => openEditModal(item)}
-                      />
-                      <ActionIconButton
-                        icon={debt.isArchived ? ArchiveRestore : Archive}
-                        label={debt.isArchived ? 'Restore debt' : 'Archive debt'}
-                        variant="neutral"
-                        disabled={isOffline}
-                        onClick={() => handleToggleArchive(debt)}
-                      />
-                      <ActionIconButton
-                        icon={Trash2}
-                        label="Delete debt"
-                        variant="delete"
-                        disabled={isOffline}
-                        onClick={() => {
-                          setDeleteDebtError(null);
-                          setDeleteDebtTarget(item);
-                        }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {activeTab !== 'history' && (
+              <div className="flex items-center gap-2">
+                <SegmentedControl
+                  ariaLabel="Archive filter"
+                  size="sm"
+                  value={archiveMode}
+                  onChange={setArchiveMode}
+                  options={[
+                    { id: 'active', label: 'Active' },
+                    { id: 'archived', label: `Archived (${summary.archivedCount})` }
+                  ]}
+                />
+              </div>
+            )}
           </div>
 
-          {/* Desktop Table */}
-          <div className="hidden md:block bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-[#fbfbfd] border-b border-black/[0.06] text-[11px] font-medium text-[#6e6e73]">
-                  <th className="py-3 px-4">{isReceiveSection ? 'Borrower / Person' : 'Lender / Person'}</th>
-                  <th className="py-3 px-4">Dates</th>
-                  <th className="py-3 px-4 text-right">Original</th>
-                  <th className="py-3 px-4 text-right">{isReceiveSection ? 'Received' : 'Paid'}</th>
-                  <th className="py-3 px-4 text-right">Remaining</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
-                {visibleDebts.map((item) => {
-                  const { debt, originalAmount, totalPaid, remainingBalance, progressPercentage, status, isOverdue } = item;
-                  const dType = resolveDebtType(debt);
-                  return (
-                    <tr key={debt.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
-                      <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => openDetailsModal(item)}
-                          className="font-medium text-[#1d1d1f] hover:text-[#0071e3] text-left cursor-pointer block transition-colors"
-                        >
-                          {debt.personName}
-                        </button>
-                        <span className="text-[11px] font-medium text-[#0071e3] block mt-0.5">
-                          {getDebtTypeLabel(debt)}
-                          {(dType === 'item_debt' || dType === 'credit_purchase') && debt.itemTitle
-                            ? ` · ${debt.itemTitle}`
-                            : ''}
-                        </span>
-                        {debt.notes && (
-                          <span className="text-xs text-[#6e6e73] block mt-0.5 line-clamp-1">
-                            {debt.notes}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#6e6e73] tabular-nums">
-                        <div>{formatHumanDate(debt.date)}</div>
-                        {debt.dueDate && (
-                          <div className={isOverdue ? 'text-[#c92a2a]' : 'text-[#86868b]'}>
-                            Due {formatHumanDate(debt.dueDate)}{isOverdue ? ' · Overdue' : ''}
+          <FilterBar
+            searchValue={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchPlaceholder={
+              activeTab === 'history'
+                ? 'Search person, item, payment method, or notes…'
+                : isReceiveSection
+                  ? 'Search borrower name or notes…'
+                  : 'Search lender name or notes…'
+            }
+            searchAriaLabel="Search debt records"
+            filters={
+              activeTab === 'history' ? (
+                <select
+                  value={historyKindFilter}
+                  onChange={(e) => setHistoryKindFilter(e.target.value as HistoryKindFilter)}
+                  aria-label="Filter history by entry type"
+                  className={`${SELECT_CLASS} sm:w-52`}
+                >
+                  <option value="all">All Debt &amp; Repayment Events</option>
+                  <option value="debt_given">Debt Given</option>
+                  <option value="debt_taken">Debt Taken</option>
+                  <option value="repayment_received">Repayments Received</option>
+                  <option value="repayment_made">Repayments Made</option>
+                </select>
+              ) : (
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as StatusFilterMode)}
+                  aria-label="Filter by debt status"
+                  className={`${SELECT_CLASS} sm:w-44`}
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Partially Paid">Partially Paid</option>
+                  <option value="Paid">Paid</option>
+                </select>
+              )
+            }
+          />
+
+          {/* DATE-WISE DEBT & REPAYMENT HISTORY TAB */}
+          {activeTab === 'history' ? (
+            filteredHistoryEntries.length === 0 ? (
+              <EmptyState
+                icon={ListOrdered}
+                iconName="debt"
+                title={
+                  isPeriodFiltered && allHistoryEntries.length > 0
+                    ? `No debt or repayment events in ${activePeriodLabel}`
+                    : 'No debt or repayment history yet'
+                }
+                description={
+                  isPeriodFiltered || searchQuery || historyKindFilter !== 'all'
+                    ? 'Adjust the month, date range, search query, or event filter to view matching activity.'
+                    : 'Add a receivable or payable debt to see chronological debt originations and repayments here.'
+                }
+                actionLabel="Add Debt"
+                actionDisabled={isOffline}
+                actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
+                onAction={() => openCreateModal('receive')}
+              />
+            ) : (
+              <>
+                {/* Mobile History Cards */}
+                <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
+                  {visibleHistoryEntries.map((entry) => {
+                    const parentItem = resolvedDebtById.get(entry.debtId);
+                    const isRepayment = Boolean(entry.repaymentId);
+                    return (
+                      <div key={entry.id} className="p-4 space-y-2">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <span className={`text-[11px] font-medium block ${getHistoryKindTone(entry.kind)}`}>
+                              {getHistoryKindLabel(entry.kind)}
+                              {entry.isArchived ? ' · Archived' : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => parentItem && openDetailsModal(parentItem)}
+                              className="font-medium text-sm text-[#1d1d1f] hover:text-[#0071e3] text-left truncate block mt-0.5 cursor-pointer"
+                            >
+                              {entry.personName}
+                              {entry.itemTitle ? ` · ${entry.itemTitle}` : ''}
+                            </button>
+                            <span className="text-xs text-[#6e6e73] font-mono tabular-nums block mt-0.5">
+                              {formatHumanDate(entry.date)}
+                              {entry.paymentMethod ? ` · ${entry.paymentMethod}` : ''}
+                            </span>
                           </div>
+                          <div className="text-right shrink-0">
+                            <span
+                              className={`font-mono font-semibold text-sm tabular-nums block ${
+                                entry.kind === 'repayment_received' || entry.kind === 'debt_given'
+                                  ? 'text-[#1f7a4c] dark:text-emerald-400'
+                                  : 'text-[#c92a2a] dark:text-red-400'
+                              }`}
+                            >
+                              {formatCurrency(entry.amount, currency)}
+                            </span>
+                            <span className="text-[11px] text-[#86868b] font-mono tabular-nums block">
+                              {isRepayment
+                                ? `Bal ${formatCurrency(entry.remainingDebtBalance, currency)}`
+                                : `Orig · Rem ${formatCurrency(entry.remainingDebtBalance, currency)}`}
+                            </span>
+                          </div>
+                        </div>
+                        {entry.notes && (
+                          <p className="text-xs text-[#6e6e73] leading-relaxed">{entry.notes}</p>
                         )}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[#1d1d1f]">
-                        {formatCurrency(originalAmount, data.settings.currency)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[#6e6e73]">
-                        {formatCurrency(totalPaid, data.settings.currency)}
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-mono font-semibold tabular-nums ${
-                          remainingBalance === 0
-                            ? 'text-[#6e6e73]'
-                            : debt.direction === 'receive'
-                              ? 'text-[#1f7a4c]'
-                              : 'text-[#c92a2a]'
-                        }`}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop History Table */}
+                <SectionCard
+                  title="Date-wise Debt & Repayment History"
+                  subtitle={`Chronological debt originations and actual repayment records · ${activePeriodLabel}`}
+                  padding="none"
+                  className="hidden md:block overflow-hidden"
+                >
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#fbfbfd] border-b border-black/[0.06] text-[11px] font-medium text-[#6e6e73]">
+                        <th className="py-3 px-4">Date</th>
+                        <th className="py-3 px-4">Event</th>
+                        <th className="py-3 px-4">Counterparty &amp; Details</th>
+                        <th className="py-3 px-4 text-right">Amount</th>
+                        <th className="py-3 px-4 text-right">Debt Original</th>
+                        <th className="py-3 px-4 text-right">Current Balance</th>
+                        <th className="py-3 px-4 text-right">Inspect</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
+                      {visibleHistoryEntries.map((entry) => {
+                        const parentItem = resolvedDebtById.get(entry.debtId);
+                        return (
+                          <tr key={entry.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
+                            <td className="py-3 px-4 font-mono text-xs font-medium text-[#1d1d1f] tabular-nums whitespace-nowrap">
+                              {formatHumanDate(entry.date)}
+                            </td>
+                            <td className={`py-3 px-4 font-medium whitespace-nowrap ${getHistoryKindTone(entry.kind)}`}>
+                              {getHistoryKindLabel(entry.kind)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <button
+                                type="button"
+                                onClick={() => parentItem && openDetailsModal(parentItem)}
+                                className="font-medium text-[#1d1d1f] hover:text-[#0071e3] text-left cursor-pointer block transition-colors"
+                              >
+                                {entry.personName}
+                                {entry.itemTitle ? ` · ${entry.itemTitle}` : ''}
+                              </button>
+                              <span className="text-xs text-[#6e6e73] block mt-0.5">
+                                {entry.direction === 'receive' ? 'Receivable' : 'Payable'}
+                                {entry.paymentMethod ? ` · ${entry.paymentMethod}` : ''}
+                                {entry.isArchived ? ' · Archived' : ''}
+                                {entry.notes ? ` · ${entry.notes}` : ''}
+                              </span>
+                            </td>
+                            <td
+                              className={`py-3 px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                                entry.kind === 'repayment_received' || entry.kind === 'debt_given'
+                                  ? 'text-[#1f7a4c] dark:text-emerald-400'
+                                  : 'text-[#c92a2a] dark:text-red-400'
+                              }`}
+                            >
+                              {formatCurrency(entry.amount, currency)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono text-xs text-[#6e6e73] tabular-nums whitespace-nowrap">
+                              {formatCurrency(entry.originalDebtAmount, currency)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono text-xs font-medium text-[#1d1d1f] tabular-nums whitespace-nowrap">
+                              {formatCurrency(entry.remainingDebtBalance, currency)}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              {parentItem && (
+                                <ActionIconButton
+                                  icon={Eye}
+                                  label={`View debt details for ${entry.personName}`}
+                                  variant="neutral"
+                                  onClick={() => openDetailsModal(parentItem)}
+                                />
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </SectionCard>
+
+                {filteredHistoryEntries.length > visibleHistoryEntries.length && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
+                    <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                      Showing {visibleHistoryEntries.length} of {filteredHistoryEntries.length} history events
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((limit) => limit + 50)}
+                        className={SECONDARY_BUTTON_CLASS}
                       >
-                        {formatCurrency(remainingBalance, data.settings.currency)}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="space-y-1 min-w-[110px]">
-                          <div className="text-xs font-medium text-[#1d1d1f]">
-                            {status}
-                            {debt.isArchived ? ' · Archived' : ''}
+                        Show 50 more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit(filteredHistoryEntries.length)}
+                        className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
+                      >
+                        Show all
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          ) : (
+            /* MONEY TO RECEIVE / MONEY TO PAY OBLIGATIONS TAB */
+            filteredDebts.length === 0 ? (
+              <EmptyState
+                icon={isReceiveSection ? ArrowDownLeft : ArrowUpRight}
+                iconName="debt"
+                title={
+                  isPeriodFiltered && data.debts.length > 0
+                    ? `No debts recorded in ${activePeriodLabel}`
+                    : archiveMode === 'archived'
+                      ? `No archived ${isReceiveSection ? 'receivable' : 'payable'} debts`
+                      : isReceiveSection
+                        ? 'No Money to Receive recorded'
+                        : 'No Money to Pay recorded'
+                }
+                description={
+                  isPeriodFiltered || searchQuery || statusFilter !== 'all'
+                    ? 'No debt records match your active date, search, or status filter.'
+                    : isReceiveSection
+                      ? 'Track money lent (creates Debt Expense now & Debt Collection Income later) or items owed to you.'
+                      : 'Track cash borrowed (adds Income & Available Money) or item purchases separately from spending.'
+                }
+                actionLabel={archiveMode === 'archived' ? undefined : isReceiveSection ? 'Add Receivable' : 'Add Payable'}
+                actionDisabled={isOffline}
+                actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
+                onAction={archiveMode === 'archived' ? undefined : () => openCreateModal(activeDirection)}
+              />
+            ) : (
+              <>
+                {/* Mobile Card List */}
+                <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
+                  {visibleDebts.map((item) => {
+                    const { debt, originalAmount, totalPaid, remainingBalance, progressPercentage, status, isOverdue } = item;
+                    const dType = resolveDebtType(debt);
+                    return (
+                      <div key={debt.id} className="p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <span className="font-medium text-sm text-[#1d1d1f] block truncate">
+                              {debt.personName}
+                            </span>
+                            <span className="text-[11px] font-medium text-[#0071e3] dark:text-sky-400 block truncate mt-0.5">
+                              {getDebtTypeLabel(debt)}
+                              {(dType === 'item_debt' || dType === 'credit_purchase') && debt.itemTitle
+                                ? ` · ${debt.itemTitle}`
+                                : ''}
+                            </span>
+                            <span className="text-xs text-[#6e6e73] block mt-0.5">
+                              {status} · {formatHumanDate(debt.date)}
+                              {debt.dueDate ? ` · Due ${formatHumanDate(debt.dueDate)}` : ''}
+                              {isOverdue ? ' · Overdue' : ''}
+                            </span>
                           </div>
+                          <div className="text-right shrink-0">
+                            <span
+                              className={`font-mono font-semibold text-sm block tabular-nums ${
+                                remainingBalance === 0
+                                  ? 'text-[#6e6e73]'
+                                  : debt.direction === 'receive'
+                                    ? 'text-[#1f7a4c] dark:text-emerald-400'
+                                    : 'text-[#c92a2a] dark:text-red-400'
+                              }`}
+                            >
+                              {formatCurrency(remainingBalance, currency)}
+                            </span>
+                            <span className="text-[11px] text-[#86868b] font-mono tabular-nums block">
+                              of {formatCurrency(originalAmount, currency)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
                           <div className="h-1.5 w-full rounded-full bg-[#f5f5f7] overflow-hidden">
                             <div
-                              className={`h-full rounded-full ${
+                              className={`h-full rounded-full transition-all ${
                                 debt.direction === 'receive' ? 'bg-[#1f7a4c]' : 'bg-[#0071e3]'
                               }`}
                               style={{ width: `${progressPercentage}%` }}
                             />
                           </div>
+                          <div className="flex items-center justify-between text-[11px] text-[#86868b] font-mono tabular-nums">
+                            <span>
+                              {debt.direction === 'receive' ? 'Received' : 'Paid'}: {formatCurrency(totalPaid, currency)}
+                            </span>
+                            <span>{progressPercentage}%</span>
+                          </div>
                         </div>
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          {!debt.isArchived && remainingBalance > 0 && (
+
+                        {debt.notes && (
+                          <p className="text-xs text-[#6e6e73] leading-relaxed">{debt.notes}</p>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          {!debt.isArchived && remainingBalance > 0 && !isOffline ? (
                             <button
                               type="button"
-                              disabled={isOffline}
-                              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
                               onClick={() => openDetailsModal(item)}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#e8f2ff] hover:bg-[#dcebff] text-[#0071e3] text-xs font-semibold transition-colors cursor-pointer mr-1 disabled:opacity-45 disabled:cursor-not-allowed"
+                              className="min-h-[40px] px-3 rounded-xl bg-[#e8f2ff] hover:bg-[#dcebff] text-[#0071e3] text-xs font-semibold transition-colors cursor-pointer"
                             >
-                              {debt.direction === 'receive' ? 'Collect' : 'Pay'}
+                              {debt.direction === 'receive' ? 'Record Collection' : 'Record Repayment'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openDetailsModal(item)}
+                              className="min-h-[40px] px-3 rounded-xl bg-[#f5f5f7] hover:bg-[#e8e8ed] text-[#1d1d1f] text-xs font-medium transition-colors cursor-pointer"
+                            >
+                              View History
                             </button>
                           )}
-                          <ActionIconButton
-                            icon={Eye}
-                            label="View debt details"
-                            variant="neutral"
-                            onClick={() => openDetailsModal(item)}
-                          />
-                          <ActionIconButton
-                            icon={Edit3}
-                            label="Edit debt"
-                            variant="edit"
-                            disabled={isOffline}
-                            onClick={() => openEditModal(item)}
-                          />
-                          <ActionIconButton
-                            icon={debt.isArchived ? ArchiveRestore : Archive}
-                            label={debt.isArchived ? 'Restore debt' : 'Archive debt'}
-                            variant="neutral"
-                            disabled={isOffline}
-                            onClick={() => handleToggleArchive(debt)}
-                          />
-                          <ActionIconButton
-                            icon={Trash2}
-                            label="Delete debt"
-                            variant="delete"
-                            disabled={isOffline}
-                            onClick={() => {
-                              setDeleteDebtError(null);
-                              setDeleteDebtTarget(item);
-                            }}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
 
-          {filteredDebts.length > visibleDebts.length && (
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
-              <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
-                Showing {visibleDebts.length} of {filteredDebts.length} debt records
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setVisibleLimit(limit => limit + 50)}
-                  className={SECONDARY_BUTTON_CLASS}
+                          <div className="flex items-center gap-0.5">
+                            <ActionIconButton
+                              icon={Edit3}
+                              label="Edit debt"
+                              variant="edit"
+                              disabled={isOffline}
+                              onClick={() => openEditModal(item)}
+                            />
+                            <ActionIconButton
+                              icon={debt.isArchived ? ArchiveRestore : Archive}
+                              label={debt.isArchived ? 'Restore debt' : 'Archive debt'}
+                              variant="neutral"
+                              disabled={isOffline}
+                              onClick={() => handleToggleArchive(debt)}
+                            />
+                            <ActionIconButton
+                              icon={Trash2}
+                              label="Delete debt"
+                              variant="delete"
+                              disabled={isOffline}
+                              onClick={() => {
+                                setDeleteDebtError(null);
+                                setDeleteDebtTarget(item);
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table */}
+                <SectionCard
+                  title={isReceiveSection ? 'Receivable Obligations' : 'Payable Obligations'}
+                  subtitle="Original debt principal, settled repayments, and live remaining balance."
+                  padding="none"
+                  className="hidden md:block overflow-hidden"
                 >
-                  Show 50 more
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVisibleLimit(filteredDebts.length)}
-                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
-                >
-                  Show all
-                </button>
-              </div>
-            </div>
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#fbfbfd] border-b border-black/[0.06] text-[11px] font-medium text-[#6e6e73]">
+                        <th className="py-3 px-4">{isReceiveSection ? 'Borrower / Person' : 'Lender / Person'}</th>
+                        <th className="py-3 px-4">Dates</th>
+                        <th className="py-3 px-4 text-right">Original</th>
+                        <th className="py-3 px-4 text-right">{isReceiveSection ? 'Received' : 'Paid'}</th>
+                        <th className="py-3 px-4 text-right">Remaining</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
+                      {visibleDebts.map((item) => {
+                        const { debt, originalAmount, totalPaid, remainingBalance, progressPercentage, status, isOverdue } = item;
+                        const dType = resolveDebtType(debt);
+                        return (
+                          <tr key={debt.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
+                            <td className="py-3 px-4">
+                              <button
+                                type="button"
+                                onClick={() => openDetailsModal(item)}
+                                className="font-medium text-[#1d1d1f] hover:text-[#0071e3] text-left cursor-pointer block transition-colors"
+                              >
+                                {debt.personName}
+                              </button>
+                              <span className="text-[11px] font-medium text-[#0071e3] dark:text-sky-400 block mt-0.5">
+                                {getDebtTypeLabel(debt)}
+                                {(dType === 'item_debt' || dType === 'credit_purchase') && debt.itemTitle
+                                  ? ` · ${debt.itemTitle}`
+                                  : ''}
+                              </span>
+                              {debt.notes && (
+                                <span className="text-xs text-[#6e6e73] block mt-0.5 line-clamp-1">
+                                  {debt.notes}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-[#6e6e73] tabular-nums">
+                              <div>{formatHumanDate(debt.date)}</div>
+                              {debt.dueDate && (
+                                <div className={isOverdue ? 'text-[#c92a2a] dark:text-red-400' : 'text-[#86868b]'}>
+                                  Due {formatHumanDate(debt.dueDate)}{isOverdue ? ' · Overdue' : ''}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums text-[#1d1d1f]">
+                              {formatCurrency(originalAmount, currency)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums text-[#6e6e73]">
+                              {formatCurrency(totalPaid, currency)}
+                            </td>
+                            <td
+                              className={`py-3 px-4 text-right font-mono font-semibold tabular-nums ${
+                                remainingBalance === 0
+                                  ? 'text-[#6e6e73]'
+                                  : debt.direction === 'receive'
+                                    ? 'text-[#1f7a4c] dark:text-emerald-400'
+                                    : 'text-[#c92a2a] dark:text-red-400'
+                              }`}
+                            >
+                              {formatCurrency(remainingBalance, currency)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="space-y-1 min-w-[110px]">
+                                <div className="text-xs font-medium text-[#1d1d1f]">
+                                  {status}
+                                  {debt.isArchived ? ' · Archived' : ''}
+                                </div>
+                                <div className="h-1.5 w-full rounded-full bg-[#f5f5f7] overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      debt.direction === 'receive' ? 'bg-[#1f7a4c]' : 'bg-[#0071e3]'
+                                    }`}
+                                    style={{ width: `${progressPercentage}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                {!debt.isArchived && remainingBalance > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={isOffline}
+                                    title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+                                    onClick={() => openDetailsModal(item)}
+                                    className="min-h-[34px] px-2.5 rounded-lg bg-[#e8f2ff] hover:bg-[#dcebff] text-[#0071e3] text-xs font-semibold transition-colors cursor-pointer mr-1 disabled:opacity-45 disabled:cursor-not-allowed"
+                                  >
+                                    {debt.direction === 'receive' ? 'Collect' : 'Pay'}
+                                  </button>
+                                )}
+                                <ActionIconButton
+                                  icon={Eye}
+                                  label="View debt details"
+                                  variant="neutral"
+                                  onClick={() => openDetailsModal(item)}
+                                />
+                                <ActionIconButton
+                                  icon={Edit3}
+                                  label="Edit debt"
+                                  variant="edit"
+                                  disabled={isOffline}
+                                  onClick={() => openEditModal(item)}
+                                />
+                                <ActionIconButton
+                                  icon={debt.isArchived ? ArchiveRestore : Archive}
+                                  label={debt.isArchived ? 'Restore debt' : 'Archive debt'}
+                                  variant="neutral"
+                                  disabled={isOffline}
+                                  onClick={() => handleToggleArchive(debt)}
+                                />
+                                <ActionIconButton
+                                  icon={Trash2}
+                                  label="Delete debt"
+                                  variant="delete"
+                                  disabled={isOffline}
+                                  onClick={() => {
+                                    setDeleteDebtError(null);
+                                    setDeleteDebtTarget(item);
+                                  }}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </SectionCard>
+
+                {filteredDebts.length > visibleDebts.length && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
+                    <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                      Showing {visibleDebts.length} of {filteredDebts.length} debt records
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((limit) => limit + 50)}
+                        className={SECONDARY_BUTTON_CLASS}
+                      >
+                        Show 50 more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit(filteredDebts.length)}
+                        className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
+                      >
+                        Show all
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )
           )}
-        </>
-      )}
-        </>
+        </motion.div>
       )}
 
       {/* Create / Edit Debt Modal */}
@@ -1143,7 +1509,7 @@ export const DebtView: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className={LABEL_CLASS}>Amount ({data.settings.currency}) *</label>
+                    <label className={LABEL_CLASS}>Amount ({currency}) *</label>
                     <input
                       type="number"
                       step="0.01"
@@ -1235,11 +1601,7 @@ export const DebtView: React.FC = () => {
         onClose={() => { if (!isTxSubmitting) setSelectedDebtId(null); }}
         disableClose={isTxSubmitting}
         maxWidth="xl"
-        title={
-          selectedDebtItem
-            ? selectedDebtItem.debt.personName
-            : 'Debt Details'
-        }
+        title={selectedDebtItem ? selectedDebtItem.debt.personName : 'Debt Details'}
         subtitle={
           selectedDebtItem
             ? `${getDebtTypeLabel(selectedDebtItem.debt)}${(resolveDebtType(selectedDebtItem.debt) === 'item_debt' || resolveDebtType(selectedDebtItem.debt) === 'credit_purchase') && selectedDebtItem.debt.itemTitle ? ` (${selectedDebtItem.debt.itemTitle})` : ''} · Status: ${selectedDebtItem.status}${selectedDebtItem.debt.isArchived ? ' · Archived' : ''}`
@@ -1263,15 +1625,15 @@ export const DebtView: React.FC = () => {
               <div>
                 <div className="text-[11px] font-medium text-[#6e6e73]">Original Amount</div>
                 <div className="mt-1 text-sm sm:text-base font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                  {formatCurrency(selectedDebtItem.originalAmount, data.settings.currency)}
+                  {formatCurrency(selectedDebtItem.originalAmount, currency)}
                 </div>
               </div>
               <div>
                 <div className="text-[11px] font-medium text-[#6e6e73]">
                   {selectedDebtItem.debt.direction === 'receive' ? 'Total Received' : 'Total Paid'}
                 </div>
-                <div className="mt-1 text-sm sm:text-base font-semibold font-mono tabular-nums text-[#1f7a4c]">
-                  {formatCurrency(selectedDebtItem.totalPaid, data.settings.currency)}
+                <div className="mt-1 text-sm sm:text-base font-semibold font-mono tabular-nums text-[#1f7a4c] dark:text-emerald-400">
+                  {formatCurrency(selectedDebtItem.totalPaid, currency)}
                 </div>
               </div>
               <div>
@@ -1280,12 +1642,12 @@ export const DebtView: React.FC = () => {
                   className={`mt-1 text-sm sm:text-base font-semibold font-mono tabular-nums ${
                     selectedDebtItem.remainingBalance > 0
                       ? selectedDebtItem.debt.direction === 'receive'
-                        ? 'text-[#0071e3]'
-                        : 'text-[#c92a2a]'
+                        ? 'text-[#0071e3] dark:text-sky-400'
+                        : 'text-[#c92a2a] dark:text-red-400'
                       : 'text-[#6e6e73]'
                   }`}
                 >
-                  {formatCurrency(selectedDebtItem.remainingBalance, data.settings.currency)}
+                  {formatCurrency(selectedDebtItem.remainingBalance, currency)}
                 </div>
               </div>
             </div>
@@ -1329,11 +1691,11 @@ export const DebtView: React.FC = () => {
                       onClick={() => setTxAmount(String(selectedDebtItem.remainingBalance))}
                       className="text-xs font-medium text-[#0071e3] hover:underline cursor-pointer"
                     >
-                      Fill remaining ({formatCurrency(selectedDebtItem.remainingBalance, data.settings.currency)})
+                      Fill remaining ({formatCurrency(selectedDebtItem.remainingBalance, currency)})
                     </button>
                   </div>
 
-                  <div className="p-2.5 text-xs bg-[#e8f2ff]/70 border border-[#0071e3]/15 text-[#004c99] rounded-xl">
+                  <div className="p-2.5 text-xs bg-[#e8f2ff]/70 border border-[#0071e3]/15 text-[#004c99] dark:text-sky-200 rounded-xl">
                     {resolveDebtType(selectedDebtItem.debt) === 'item_debt'
                       ? 'Item debt settlement stays strictly inside the Debt module without creating an Expense or Income.'
                       : selectedDebtItem.debt.direction === 'receive'
@@ -1351,7 +1713,7 @@ export const DebtView: React.FC = () => {
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
-                      <label className={LABEL_CLASS}>Amount ({data.settings.currency}) *</label>
+                      <label className={LABEL_CLASS}>Amount ({currency}) *</label>
                       <input
                         type="number"
                         step="0.01"
@@ -1435,7 +1797,7 @@ export const DebtView: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="font-mono font-semibold text-sm text-[#1d1d1f] tabular-nums">
-                            {formatCurrency(rep.amount, data.settings.currency)}
+                            {formatCurrency(rep.amount, currency)}
                           </span>
                           <span className="text-xs text-[#6e6e73]">
                             · {rep.paymentMethod}

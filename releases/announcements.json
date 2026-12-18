@@ -99,6 +99,17 @@
       "status": "draft",
       "preparedAt": "2026-12-16T01:47:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-17-attendance-debt-redesign",
+      "versionNumber": null,
+      "title": "Redesigned Attendance & Debt Summaries",
+      "description": "Upgraded the Attendance and Debt sections with dedicated summary cards, month and custom date-range filters, separate job and attendance day totals, and chronological date-wise debt and repayment history.",
+      "updateType": "Feature Improved",
+      "changelogDetails": "- Redesigned the Attendance overview with dedicated cards for Jobs Completed, Days Worked, Absent Days, Total Earnings, Salary Paid, and Pending Salary alongside a unified date-wise attendance, calendar, and salary payout breakdown.\n- Added synced month selection alongside existing date-range presets in both Attendance and Debt so every summary card and ledger recalculates accurately for the selected period.\n- Redesigned the Debt overview with clear summary cards distinguishing Total Debt Given, Total Debt Taken, Repayments Received, Repayments Made, Outstanding Receivable, and Outstanding Payable.\n- Added a Date-wise History view in Debt showing chronological originations, collections, repayments, payment methods, original amounts, and remaining balances.",
+      "status": "draft",
+      "preparedAt": "2026-12-17T20:45:00.000Z",
+      "publishedAt": null
     }
   ]
 }

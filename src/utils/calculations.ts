@@ -3,6 +3,7 @@ import {
   AttendanceRecord, 
   AttendanceStatus,
   DateFilterPreset,
+  DebtDirection,
   DebtRecord,
   DebtRepayment,
   DebtStatus,
@@ -11,6 +12,7 @@ import {
   Expense,
   Goal,
   Income,
+  PaymentMethod,
   ResolvedDebtItem,
   SalaryConfig,
   SalaryPayout,
@@ -1062,9 +1064,14 @@ export function resolveDebtsWithRepayments(
   repayments: DebtRepayment[],
   referenceDateStr: string = getTodayString()
 ): ResolvedDebtItem[] {
+  const seenRepaymentIds = new Set<string>();
   const byDebtId = new Map<string, DebtRepayment[]>();
   for (const rep of repayments) {
     if (!rep || !rep.debtId) continue;
+    if (rep.id) {
+      if (seenRepaymentIds.has(rep.id)) continue;
+      seenRepaymentIds.add(rep.id);
+    }
     const list = byDebtId.get(rep.debtId);
     if (list) {
       list.push(rep);
@@ -1157,5 +1164,424 @@ export function calculateDebtSummary(
     archivedCount
   };
 }
+
+export function resolveMonthFilterState(
+  monthStr: string,
+  referenceDate: Date = new Date()
+): { preset: DateFilterPreset | 'all'; customStart: string; customEnd: string } {
+  const trimmed = String(monthStr || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(trimmed)) {
+    return { preset: 'all', customStart: '', customEnd: '' };
+  }
+  const thisMonth = getMonthString(referenceDate);
+  if (trimmed === thisMonth) {
+    return { preset: 'this_month', customStart: '', customEnd: '' };
+  }
+  const prevMonthDate = new Date(referenceDate.getFullYear(), referenceDate.getMonth() - 1, 1);
+  const lastMonth = getMonthString(prevMonthDate);
+  if (trimmed === lastMonth) {
+    return { preset: 'last_month', customStart: '', customEnd: '' };
+  }
+  const bounds = getMonthDateBounds(trimmed);
+  return {
+    preset: 'custom',
+    customStart: bounds.periodStart,
+    customEnd: bounds.periodEnd
+  };
+}
+
+export function getActiveMonthFromDateFilter(
+  preset: DateFilterPreset | 'all',
+  customStart?: string,
+  customEnd?: string,
+  referenceDate: Date = new Date()
+): string {
+  if (preset === 'this_month') {
+    return getMonthString(referenceDate);
+  }
+  if (preset === 'last_month') {
+    return getMonthString(new Date(referenceDate.getFullYear(), referenceDate.getMonth() - 1, 1));
+  }
+  if (
+    preset === 'custom' &&
+    typeof customStart === 'string' &&
+    typeof customEnd === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(customStart) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(customEnd) &&
+    customStart.slice(0, 7) === customEnd.slice(0, 7)
+  ) {
+    const monthStr = customStart.slice(0, 7);
+    const bounds = getMonthDateBounds(monthStr);
+    if (customStart === bounds.periodStart && customEnd === bounds.periodEnd) {
+      return monthStr;
+    }
+  }
+  return '';
+}
+
+export interface AttendanceOverviewSummary {
+  jobsCompleted: number;
+  daysWorked: number;
+  fullDays: number;
+  halfDays: number;
+  absentDays: number;
+  leaveDays: number;
+  holidayDays: number;
+  totalRecordedDays: number;
+  totalEarnings: number;
+  totalSalaryPaid: number;
+  pendingSalary: number;
+  overpaidSalary: number;
+  payoutCount: number;
+  isSalaryConfigured: boolean;
+  hasMultipleJobsPerDay: boolean;
+}
+
+export interface DateWiseAttendanceRow {
+  date: string;
+  primaryRecord: AttendanceRecord;
+  records: AttendanceRecord[];
+  jobsCount: number;
+  status: AttendanceStatus;
+  dayType?: AttendanceDayType;
+  earnedSalary: number;
+  baseSalary: number;
+  addonSalary: number;
+  notes: string;
+}
+
+export function buildDateWiseAttendanceSummary(
+  records: AttendanceRecord[],
+  config: Partial<SalaryConfig> = {}
+): DateWiseAttendanceRow[] {
+  const byDate = new Map<string, AttendanceRecord[]>();
+  for (const record of records) {
+    if (!record || !record.date) continue;
+    const list = byDate.get(record.date);
+    if (list) {
+      list.push(record);
+    } else {
+      byDate.set(record.date, [record]);
+    }
+  }
+
+  const rows: DateWiseAttendanceRow[] = [];
+  for (const [date, group] of byDate.entries()) {
+    const primaryRecord = group[0];
+    const resolved = resolveAttendanceRecordSalary(primaryRecord, config);
+    const jobsCount = group.filter((r) => r.status === 'Present').length;
+    const combinedNotes = group
+      .map((r) => (r.notes || '').trim())
+      .filter(Boolean)
+      .join(' · ');
+
+    rows.push({
+      date,
+      primaryRecord,
+      records: group,
+      jobsCount,
+      status: primaryRecord.status,
+      dayType: primaryRecord.status === 'Present' ? resolved.dayType : undefined,
+      earnedSalary: resolved.earnedSalary,
+      baseSalary: resolved.baseSalary,
+      addonSalary: resolved.addonSalary,
+      notes: combinedNotes
+    });
+  }
+
+  rows.sort((a, b) => b.date.localeCompare(a.date));
+  return rows;
+}
+
+export function calculateAttendanceOverviewSummary(
+  attendanceRecords: AttendanceRecord[],
+  payouts: SalaryPayout[],
+  config: SalaryConfig,
+  preset: DateFilterPreset | 'all' = 'this_month',
+  customStart?: string,
+  customEnd?: string,
+  referenceDate: Date = new Date()
+): AttendanceOverviewSummary {
+  const rawPeriodRecords = filterRecordsByDateRange(
+    attendanceRecords,
+    preset,
+    customStart,
+    customEnd,
+    referenceDate
+  );
+
+  const salarySummary = calculatePeriodSalarySummary(
+    attendanceRecords,
+    payouts,
+    config,
+    preset,
+    customStart,
+    customEnd,
+    referenceDate
+  );
+
+  const periodPayouts = filterRecordsByDateRange(
+    payouts.map((p) => ({ ...p, date: p.periodStart })),
+    preset,
+    customStart,
+    customEnd,
+    referenceDate
+  );
+
+  const presentByDate = new Map<string, number>();
+  let jobsCompleted = 0;
+  for (const rec of rawPeriodRecords) {
+    if (rec && rec.status === 'Present') {
+      jobsCompleted += 1;
+      if (rec.date) {
+        presentByDate.set(rec.date, (presentByDate.get(rec.date) || 0) + 1);
+      }
+    }
+  }
+
+  const hasMultipleJobsPerDay = Array.from(presentByDate.values()).some((count) => count > 1);
+
+  return {
+    jobsCompleted,
+    daysWorked: salarySummary.presentDays,
+    fullDays: salarySummary.fullDays,
+    halfDays: salarySummary.halfDays,
+    absentDays: salarySummary.absentDays,
+    leaveDays: salarySummary.leaveDays,
+    holidayDays: salarySummary.holidayDays,
+    totalRecordedDays: salarySummary.recordCount,
+    totalEarnings: salarySummary.earnedSalary,
+    totalSalaryPaid: salarySummary.salaryReceived,
+    pendingSalary: salarySummary.remainingSalary,
+    overpaidSalary: salarySummary.overpaidAmount,
+    payoutCount: periodPayouts.length,
+    isSalaryConfigured: salarySummary.isConfigured,
+    hasMultipleJobsPerDay
+  };
+}
+
+export interface PeriodDebtSummary {
+  totalDebtGiven: number;
+  totalDebtTaken: number;
+  repaymentsReceived: number;
+  repaymentsMade: number;
+  outstandingReceivable: number;
+  outstandingPayable: number;
+  overallOutstandingReceivable: number;
+  overallOutstandingPayable: number;
+  netPeriodPosition: number;
+  periodReceivableCount: number;
+  periodPayableCount: number;
+  repaymentsReceivedCount: number;
+  repaymentsMadeCount: number;
+  activeReceivableCount: number;
+  activePayableCount: number;
+  archivedCount: number;
+}
+
+export function calculatePeriodDebtSummary(
+  debts: DebtRecord[],
+  repayments: DebtRepayment[],
+  preset: DateFilterPreset | 'all' = 'all',
+  customStart?: string,
+  customEnd?: string,
+  referenceDate: Date = new Date()
+): PeriodDebtSummary {
+  const periodDebts = filterRecordsByDateRange(debts, preset, customStart, customEnd, referenceDate);
+  const periodCalc = calculateDebtSummary(periodDebts, repayments);
+  const allCalc = calculateDebtSummary(debts, repayments);
+
+  const debtById = new Map<string, DebtRecord>();
+  for (const debt of debts) {
+    if (debt && debt.id && !debtById.has(debt.id)) {
+      debtById.set(debt.id, debt);
+    }
+  }
+
+  // Deduplicate repayments by ID and group by debtId so partial/full repayments are capped
+  // strictly at parent debt's originalAmount and never double-counted.
+  const seenRepaymentIds = new Set<string>();
+  const repaymentsByDebtId = new Map<string, DebtRepayment[]>();
+  for (const rep of repayments) {
+    if (!rep || !rep.id || !rep.debtId) continue;
+    if (seenRepaymentIds.has(rep.id)) continue;
+    seenRepaymentIds.add(rep.id);
+    const bucket = repaymentsByDebtId.get(rep.debtId);
+    if (bucket) {
+      bucket.push(rep);
+    } else {
+      repaymentsByDebtId.set(rep.debtId, [rep]);
+    }
+  }
+
+  let repaymentsReceived = 0;
+  let repaymentsMade = 0;
+  let repaymentsReceivedCount = 0;
+  let repaymentsMadeCount = 0;
+
+  for (const [debtId, list] of repaymentsByDebtId.entries()) {
+    const parentDebt = debtById.get(debtId);
+    if (!parentDebt || parentDebt.isArchived) continue;
+
+    const sortedList = [...list].sort((a, b) => {
+      const dateDiff = (a.date || '').localeCompare(b.date || '');
+      if (dateDiff !== 0) return dateDiff;
+      const createdDiff = (a.createdAt || '').localeCompare(b.createdAt || '');
+      if (createdDiff !== 0) return createdDiff;
+      return a.id.localeCompare(b.id);
+    });
+
+    let remainingPrincipal = Number(Math.max(0, Number(parentDebt.originalAmount) || 0).toFixed(2));
+    for (const rep of sortedList) {
+      const rawAmt = Math.max(0, Number(rep.amount) || 0);
+      const effectiveAmt = Number(Math.min(remainingPrincipal, rawAmt).toFixed(2));
+      remainingPrincipal = Number(Math.max(0, remainingPrincipal - effectiveAmt).toFixed(2));
+      if (effectiveAmt <= 0) continue;
+
+      const inPeriod =
+        preset === 'all' ||
+        filterRecordsByDateRange([rep], preset, customStart, customEnd, referenceDate).length > 0;
+      if (!inPeriod) continue;
+
+      // Exclusively use existing DebtRecord.direction field (never labels or numeric signs)
+      if (parentDebt.direction === 'receive') {
+        repaymentsReceived += effectiveAmt;
+        repaymentsReceivedCount += 1;
+      } else if (parentDebt.direction === 'pay') {
+        repaymentsMade += effectiveAmt;
+        repaymentsMadeCount += 1;
+      }
+    }
+  }
+
+  return {
+    totalDebtGiven: periodCalc.totalToReceive,
+    totalDebtTaken: periodCalc.totalToPay,
+    repaymentsReceived: Number(repaymentsReceived.toFixed(2)),
+    repaymentsMade: Number(repaymentsMade.toFixed(2)),
+    outstandingReceivable: periodCalc.outstandingReceivables,
+    outstandingPayable: periodCalc.outstandingPayables,
+    overallOutstandingReceivable: allCalc.outstandingReceivables,
+    overallOutstandingPayable: allCalc.outstandingPayables,
+    netPeriodPosition: Number((periodCalc.outstandingReceivables - periodCalc.outstandingPayables).toFixed(2)),
+    periodReceivableCount: periodCalc.activeReceivableCount,
+    periodPayableCount: periodCalc.activePayableCount,
+    repaymentsReceivedCount,
+    repaymentsMadeCount,
+    activeReceivableCount: allCalc.activeReceivableCount,
+    activePayableCount: allCalc.activePayableCount,
+    archivedCount: allCalc.archivedCount
+  };
+}
+
+export type DebtHistoryEventKind =
+  | 'debt_given'
+  | 'debt_taken'
+  | 'repayment_received'
+  | 'repayment_made';
+
+export interface DateWiseDebtHistoryEntry {
+  id: string;
+  debtId: string;
+  repaymentId?: string;
+  date: string;
+  createdAt?: string;
+  kind: DebtHistoryEventKind;
+  direction: DebtDirection;
+  debtType: DebtType;
+  personName: string;
+  itemTitle?: string;
+  expenseCategory?: string;
+  amount: number;
+  originalDebtAmount: number;
+  remainingDebtBalance: number;
+  paymentMethod?: PaymentMethod;
+  notes?: string;
+  isArchived: boolean;
+}
+
+export function buildDateWiseDebtHistory(
+  debts: DebtRecord[],
+  repayments: DebtRepayment[],
+  referenceDateStr: string = getTodayString()
+): DateWiseDebtHistoryEntry[] {
+  const resolved = resolveDebtsWithRepayments(debts, repayments, referenceDateStr);
+  const resolvedByDebtId = new Map<string, ResolvedDebtItem>();
+  for (const item of resolved) {
+    if (item && item.debt?.id) {
+      resolvedByDebtId.set(item.debt.id, item);
+    }
+  }
+
+  const entries: DateWiseDebtHistoryEntry[] = [];
+
+  for (const item of resolved) {
+    const { debt, originalAmount, remainingBalance } = item;
+    if (!debt || !debt.id) continue;
+    const dType = resolveDebtType(debt);
+    entries.push({
+      id: `origination:${debt.id}`,
+      debtId: debt.id,
+      date: debt.date,
+      createdAt: debt.createdAt,
+      kind: debt.direction === 'receive' ? 'debt_given' : 'debt_taken',
+      direction: debt.direction,
+      debtType: dType,
+      personName: debt.personName,
+      itemTitle: debt.itemTitle,
+      expenseCategory: debt.expenseCategory,
+      amount: originalAmount,
+      originalDebtAmount: originalAmount,
+      remainingDebtBalance: remainingBalance,
+      notes: debt.notes,
+      isArchived: Boolean(debt.isArchived)
+    });
+  }
+
+  const seenRepaymentIds = new Set<string>();
+  for (const rep of repayments) {
+    if (!rep || !rep.id || !rep.debtId) continue;
+    if (seenRepaymentIds.has(rep.id)) continue;
+    seenRepaymentIds.add(rep.id);
+    const parentResolved = resolvedByDebtId.get(rep.debtId);
+    if (!parentResolved) continue;
+    const parentDebt = parentResolved.debt;
+    const dType = resolveDebtType(parentDebt);
+    const safeAmount = Number(Math.max(0, Number(rep.amount) || 0).toFixed(2));
+    entries.push({
+      id: `repayment:${rep.id}`,
+      debtId: parentDebt.id,
+      repaymentId: rep.id,
+      date: rep.date,
+      createdAt: rep.createdAt,
+      kind: parentDebt.direction === 'receive' ? 'repayment_received' : 'repayment_made',
+      direction: parentDebt.direction,
+      debtType: dType,
+      personName: parentDebt.personName,
+      itemTitle: parentDebt.itemTitle,
+      expenseCategory: parentDebt.expenseCategory,
+      amount: safeAmount,
+      originalDebtAmount: parentResolved.originalAmount,
+      remainingDebtBalance: parentResolved.remainingBalance,
+      paymentMethod: rep.paymentMethod,
+      notes: rep.notes,
+      isArchived: Boolean(parentDebt.isArchived)
+    });
+  }
+
+  entries.sort((a, b) => {
+    const dateDiff = (b.date || '').localeCompare(a.date || '');
+    if (dateDiff !== 0) return dateDiff;
+    const createdDiff = (b.createdAt || '').localeCompare(a.createdAt || '');
+    if (createdDiff !== 0) return createdDiff;
+    // On identical date & timestamp, list repayments above originations so settlement reads cleanly
+    if (a.repaymentId && !b.repaymentId) return -1;
+    if (!a.repaymentId && b.repaymentId) return 1;
+    return b.id.localeCompare(a.id);
+  });
+
+  return entries;
+}
+
 
 

@@ -1,5 +1,21 @@
-import React, { useState, useMemo, useRef, useId } from 'react';
-import { CalendarCheck, History, Plus, ChevronLeft, ChevronRight, Trash2, Edit3, AlertCircle, WifiOff } from 'lucide-react';
+import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Banknote,
+  Briefcase,
+  CalendarCheck,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Edit3,
+  History,
+  Plus,
+  Trash2,
+  UserX,
+  Wallet,
+  WifiOff
+} from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
 import {
@@ -9,14 +25,19 @@ import {
   SelectableAttendanceStatus
 } from '../../types';
 import {
-  calculateAttendanceStatsForRecords,
+  buildDateWiseAttendanceSummary,
+  calculateAttendanceOverviewSummary,
   calculateDailyEarnedSalary,
   filterRecordsByDateRange,
+  getActiveMonthFromDateFilter,
   isSalaryConfigured,
   resolveAttendanceDayType,
-  resolveAttendanceRecordSalary
+  resolveAttendanceRecordSalary,
+  resolveMonthFilterState
 } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getIstTodayString } from '../../utils/formatters';
+import { MOTION_EASINGS, MOTION_TIMINGS } from '../../utils/motion';
+import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
@@ -26,9 +47,9 @@ import {
   formatSectionPeriodLabel
 } from '../common/SectionDateFilterBar';
 import { SectionActivityLogModal } from '../activity/SectionActivityLogModal';
-import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   ActionIconButton,
+  FilterBar,
   INPUT_CLASS,
   LABEL_CLASS,
   MONO_INPUT_CLASS,
@@ -42,16 +63,18 @@ import {
 } from '../ui';
 
 const STATUS_TEXT_TONE: Record<AttendanceStatus, string> = {
-  Present: 'text-[#1f7a4c]',
-  Absent: 'text-[#c92a2a]',
-  Leave: 'text-[#a16207]',
-  Holiday: 'text-[#0071e3]'
+  Present: 'text-[#1f7a4c] dark:text-emerald-400',
+  Absent: 'text-[#c92a2a] dark:text-red-400',
+  Leave: 'text-[#a16207] dark:text-amber-400',
+  Holiday: 'text-[#0071e3] dark:text-sky-400'
 };
 
 const DAY_TYPE_OPTIONS: { id: AttendanceDayType; label: string }[] = [
   { id: 'full_day', label: 'Full Day' },
   { id: 'half_day', label: 'Half Day' }
 ];
+
+type AttendanceStatusFilter = 'all' | AttendanceStatus;
 
 function formatAttendanceStatusLabel(rec: AttendanceRecord): string {
   if (rec.status === 'Present') {
@@ -66,6 +89,7 @@ function formatAttendanceStatusLabel(rec: AttendanceRecord): string {
 export const WorkView: React.FC = () => {
   const { isOffline } = useConnectivity();
   const data = useXOSData();
+  const prefersReducedMotion = useReducedMotion();
   const salaryConfig = data.settings.salaryConfig;
   const currency = data.settings.currency;
   const salaryConfigured = isSalaryConfigured(salaryConfig);
@@ -77,12 +101,18 @@ export const WorkView: React.FC = () => {
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
 
+  const [statusFilter, setStatusFilter] = useState<AttendanceStatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [visibleLimit, setVisibleLimit] = useState(50);
+
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
 
   const baseFormId = useId();
+  const monthInputId = useId();
   const [modalSeq, setModalSeq] = useState(0);
   const attendanceFormId = `${baseFormId}-attendance-${modalSeq}`;
 
@@ -97,15 +127,24 @@ export const WorkView: React.FC = () => {
   const [dayType, setDayType] = useState<AttendanceDayType>('full_day');
   const [addonSalary, setAddonSalary] = useState('0');
   const [notes, setNotes] = useState('');
+  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
+
+  useEffect(() => {
+    setVisibleLimit(50);
+  }, [datePreset, customStart, customEnd, statusFilter, deferredSearchQuery]);
 
   const monthName = new Date(currentYear, currentMonth, 1).toLocaleDateString('en-US', {
     month: 'long',
     year: 'numeric'
   });
 
+  const activeMonthInput = useMemo(
+    () => getActiveMonthFromDateFilter(datePreset, customStart, customEnd),
+    [datePreset, customStart, customEnd]
+  );
+
   const handleDatePresetChange = (nextPreset: SectionDatePreset) => {
     setDatePreset(nextPreset);
-    setVisibleLimit(50);
     const todayYear = Number(todayStr.slice(0, 4));
     const todayMonthIdx = Number(todayStr.slice(5, 7)) - 1;
     if (nextPreset === 'today' || nextPreset === 'this_month') {
@@ -118,32 +157,77 @@ export const WorkView: React.FC = () => {
     }
   };
 
+  const handleMonthInputChange = (monthStr: string) => {
+    const resolved = resolveMonthFilterState(monthStr);
+    setDatePreset(resolved.preset);
+    setCustomStart(resolved.customStart);
+    setCustomEnd(resolved.customEnd);
+    if (/^\d{4}-\d{2}$/.test(monthStr)) {
+      const y = Number(monthStr.slice(0, 4));
+      const m = Number(monthStr.slice(5, 7)) - 1;
+      if (Number.isFinite(y) && Number.isFinite(m) && m >= 0 && m <= 11) {
+        setCurrentYear(y);
+        setCurrentMonth(m);
+      }
+    }
+  };
+
   const periodAttendance = useMemo(
     () => filterRecordsByDateRange(data.attendance, datePreset, customStart, customEnd),
     [data.attendance, datePreset, customStart, customEnd]
   );
 
-  const periodStats = useMemo(
-    () => calculateAttendanceStatsForRecords(periodAttendance),
-    [periodAttendance]
+  const overview = useMemo(
+    () =>
+      calculateAttendanceOverviewSummary(
+        data.attendance,
+        data.salaryPayouts,
+        salaryConfig,
+        datePreset,
+        customStart,
+        customEnd
+      ),
+    [data.attendance, data.salaryPayouts, salaryConfig, datePreset, customStart, customEnd]
+  );
+
+  const periodPayouts = useMemo(
+    () =>
+      filterRecordsByDateRange(
+        data.salaryPayouts.map((p) => ({ ...p, date: p.periodStart })),
+        datePreset,
+        customStart,
+        customEnd
+      ).sort((a, b) => (b.paidAt || b.periodStart).localeCompare(a.paidAt || a.periodStart)),
+    [data.salaryPayouts, datePreset, customStart, customEnd]
+  );
+
+  const dateWiseRows = useMemo(
+    () => buildDateWiseAttendanceSummary(periodAttendance, salaryConfig),
+    [periodAttendance, salaryConfig]
+  );
+
+  const filteredDateWiseRows = useMemo(() => {
+    const q = deferredSearchQuery.trim().toLowerCase();
+    return dateWiseRows.filter((row) => {
+      if (statusFilter !== 'all' && row.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${row.date} ${row.status} ${row.dayType || ''} ${row.notes}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [dateWiseRows, statusFilter, deferredSearchQuery]);
+
+  const visibleRows = useMemo(
+    () => filteredDateWiseRows.slice(0, visibleLimit),
+    [filteredDateWiseRows, visibleLimit]
   );
 
   const activePeriodLabel = formatSectionPeriodLabel(datePreset, customStart, customEnd);
 
   const attendanceByDate = useMemo(
-    () => new Map(data.attendance.map(r => [r.date, r])),
+    () => new Map(data.attendance.map((r) => [r.date, r])),
     [data.attendance]
-  );
-
-  const sortedAttendance = useMemo(
-    () => [...periodAttendance].sort((a, b) => b.date.localeCompare(a.date)),
-    [periodAttendance]
-  );
-
-  const [visibleLimit, setVisibleLimit] = useState(50);
-  const visibleAttendance = useMemo(
-    () => sortedAttendance.slice(0, visibleLimit),
-    [sortedAttendance, visibleLimit]
   );
 
   const applyRecordToForm = (existing: AttendanceRecord | null, targetDate: string) => {
@@ -152,7 +236,11 @@ export const WorkView: React.FC = () => {
     if (existing) {
       setStatus(existing.status === 'Leave' ? 'Absent' : existing.status);
       setDayType(resolveAttendanceDayType(existing));
-      setAddonSalary(existing.addonSalary !== undefined && existing.addonSalary !== null ? String(existing.addonSalary) : '0');
+      setAddonSalary(
+        existing.addonSalary !== undefined && existing.addonSalary !== null
+          ? String(existing.addonSalary)
+          : '0'
+      );
       setNotes(existing.notes || '');
     } else {
       setStatus('Present');
@@ -173,7 +261,7 @@ export const WorkView: React.FC = () => {
     setFormError(null);
     setIsSubmitting(false);
     applyRecordToForm(attendanceByDate.get(dStr) || null, dStr);
-    setModalSeq(seq => seq + 1);
+    setModalSeq((seq) => seq + 1);
     setIsModalOpen(true);
   };
 
@@ -280,13 +368,104 @@ export const WorkView: React.FC = () => {
 
   const todayRecord = attendanceByDate.get(todayStr);
 
-  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
+  const attendanceLoadError = getSectionFetchError(data.fetchErrors, [
+    'attendance_records',
+    'salary_payouts',
+    'salary_configs'
+  ]);
+  const showAttendanceErrorStage = Boolean(
+    attendanceLoadError && data.attendance.length === 0 && data.salaryPayouts.length === 0
+  );
+  const showInitialSkeleton =
+    data.isHydrating && !data.hasHydrated && data.attendance.length === 0 && !attendanceLoadError;
+
+  const summaryCards = [
+    {
+      id: 'jobs',
+      label: 'Jobs Completed',
+      value: overview.jobsCompleted,
+      icon: Briefcase,
+      iconTone: 'text-[#0071e3] dark:text-sky-400',
+      valueTone: 'text-[#1d1d1f]',
+      sublabel: overview.hasMultipleJobsPerDay
+        ? `Across ${overview.daysWorked} unique worked ${overview.daysWorked === 1 ? 'day' : 'days'}`
+        : `Completed work logs across ${overview.daysWorked} ${overview.daysWorked === 1 ? 'day' : 'days'}`
+    },
+    {
+      id: 'days',
+      label: 'Days Worked',
+      value: overview.daysWorked,
+      icon: CalendarCheck,
+      iconTone: 'text-[#1f7a4c] dark:text-emerald-400',
+      valueTone: 'text-[#1d1d1f]',
+      sublabel: `${overview.fullDays} Full · ${overview.halfDays} Half day${overview.halfDays === 1 ? '' : 's'}`
+    },
+    {
+      id: 'absent',
+      label: 'Absent Days',
+      value: overview.absentDays,
+      icon: UserX,
+      iconTone: 'text-[#c92a2a] dark:text-red-400',
+      valueTone: overview.absentDays > 0 ? 'text-[#c92a2a] dark:text-red-400' : 'text-[#1d1d1f]',
+      sublabel: `${overview.holidayDays} Holiday${overview.holidayDays === 1 ? '' : 's'}${overview.leaveDays > 0 ? ` · ${overview.leaveDays} Legacy Leave` : ''}`
+    },
+    {
+      id: 'earnings',
+      label: 'Total Earnings',
+      value: formatCurrency(overview.totalEarnings, currency),
+      icon: Wallet,
+      iconTone: 'text-[#1f7a4c] dark:text-emerald-400',
+      valueTone: overview.totalEarnings > 0 ? 'text-[#1f7a4c] dark:text-emerald-400' : 'text-[#1d1d1f]',
+      sublabel: salaryConfigured
+        ? `Rate ${formatCurrency(salaryConfig.dailyBaseSalary ?? 0, currency)}/day · ${activePeriodLabel}`
+        : 'Set Daily Salary in Settings → Finance'
+    },
+    {
+      id: 'paid',
+      label: 'Salary Paid',
+      value: formatCurrency(overview.totalSalaryPaid, currency),
+      icon: Banknote,
+      iconTone: 'text-[#0071e3] dark:text-sky-400',
+      valueTone: 'text-[#1d1d1f]',
+      sublabel: `${overview.payoutCount} payout ${overview.payoutCount === 1 ? 'record' : 'records'} in period`
+    },
+    {
+      id: 'pending',
+      label: 'Pending Salary',
+      value: formatCurrency(overview.pendingSalary, currency),
+      icon: Clock,
+      iconTone:
+        overview.pendingSalary > 0
+          ? 'text-[#a16207] dark:text-amber-400'
+          : 'text-[#1f7a4c] dark:text-emerald-400',
+      valueTone:
+        overview.pendingSalary > 0
+          ? 'text-[#0071e3] dark:text-sky-400'
+          : overview.totalEarnings > 0
+            ? 'text-[#1f7a4c] dark:text-emerald-400'
+            : 'text-[#1d1d1f]',
+      sublabel:
+        overview.overpaidSalary > 0
+          ? `Overpaid by ${formatCurrency(overview.overpaidSalary, currency)}`
+          : overview.pendingSalary === 0 && overview.totalEarnings > 0
+            ? 'Settled for selected period'
+            : `Earned minus paid · ${activePeriodLabel}`
+    }
+  ] as const;
+
+  const containerMotion = prefersReducedMotion
+    ? {}
+    : {
+        initial: { opacity: 0, y: 6 },
+        animate: { opacity: 1, y: 0 },
+        transition: { duration: MOTION_TIMINGS.base, ease: MOTION_EASINGS.fluid }
+      };
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Work & Attendance"
-        description="Mark daily attendance as Present (Full Day or Half Day), Absent, or Holiday."
+        description="Track daily attendance, completed shifts, earnings, salary paid, and pending balance across any period."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -318,13 +497,26 @@ export const WorkView: React.FC = () => {
         customEnd={customEnd}
         onCustomStartChange={(val) => {
           setCustomStart(val);
-          setVisibleLimit(50);
         }}
         onCustomEndChange={(val) => {
           setCustomEnd(val);
-          setVisibleLimit(50);
         }}
         ariaLabel="Filter attendance by date"
+        rightSlot={
+          <div className="flex items-center gap-2">
+            <label htmlFor={monthInputId} className="text-[11px] font-medium text-[#6e6e73] hidden sm:inline">
+              Month
+            </label>
+            <input
+              id={monthInputId}
+              type="month"
+              value={activeMonthInput}
+              onChange={(e) => handleMonthInputChange(e.target.value)}
+              aria-label="Filter attendance by specific month"
+              className="min-h-[36px] px-2.5 py-1 text-xs font-mono font-medium text-[#1d1d1f] bg-white border border-black/[0.12] rounded-xl focus:outline-none focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/15"
+            />
+          </div>
+        }
       />
 
       {pageError && (
@@ -343,354 +535,447 @@ export const WorkView: React.FC = () => {
         </div>
       )}
 
-      {(() => {
-        const attendanceLoadError = getSectionFetchError(data.fetchErrors, ['attendance_records']);
-        const showAttendanceErrorStage = Boolean(attendanceLoadError && data.attendance.length === 0);
-        if (!attendanceLoadError) return null;
-        if (showAttendanceErrorStage) {
-          return (
-            <SectionErrorState
-              title="Could not load attendance"
-              message={attendanceLoadError}
-              onRetry={data.retryFetchData}
-            />
-          );
-        }
-        return (
-          <SectionErrorState
-            variant="banner"
-            title="Could not refresh attendance"
-            message={attendanceLoadError}
-            onRetry={data.retryFetchData}
-          />
-        );
-      })()}
-
-      {!(getSectionFetchError(data.fetchErrors, ['attendance_records']) && data.attendance.length === 0) && (
-      <>
-      {/* Today & Period Counters Stage */}
-      <section aria-label="Attendance Summary" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-          <div className="lg:col-span-4 rounded-2xl p-5 bg-white border border-black/[0.06] flex flex-col justify-between gap-3">
-            <div className="space-y-1.5">
-              <span className="block text-[11px] font-medium text-[#6e6e73]">
-                Today · <span className="font-mono tabular-nums">{todayStr}</span>
-              </span>
-              {todayRecord ? (
-                <>
-                  <div className={`text-xl font-semibold tracking-tight ${STATUS_TEXT_TONE[todayRecord.status]}`}>
-                    {formatAttendanceStatusLabel(todayRecord)}
-                  </div>
-                  <p className="text-xs text-[#6e6e73] font-mono tabular-nums">
-                    Earned: {formatCurrency(resolveAttendanceRecordSalary(todayRecord, salaryConfig).earnedSalary, currency)}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <div className="text-lg font-semibold text-[#1d1d1f]">Not marked</div>
-                  <p className="text-xs text-[#6e6e73]">Mark today as Present, Absent, or Holiday.</p>
-                </>
-              )}
-            </div>
-
-            <button
-              onClick={() => openLogModalForDate(todayStr)}
-              type="button"
-              disabled={isOffline}
-              title={isOffline ? 'You are currently offline. You can view only.' : undefined}
-              className="w-full min-h-[40px] py-2 px-3.5 bg-[#1d1d1f] hover:bg-black text-white text-xs font-medium rounded-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {todayRecord ? 'Edit Today' : 'Mark Today'}
-            </button>
-          </div>
-
-          <div className="lg:col-span-8 rounded-2xl bg-white border border-black/[0.06] grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-black/[0.06] overflow-hidden">
-            <div className="p-4 sm:p-5 flex flex-col justify-between gap-1">
-              <span className="text-xs font-medium text-[#6e6e73]">Full Days</span>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                {periodStats.fullDays}
-              </div>
-              <span className="text-[11px] text-[#86868b]">100% daily salary</span>
-            </div>
-
-            <div className="p-4 sm:p-5 flex flex-col justify-between gap-1">
-              <span className="text-xs font-medium text-[#6e6e73]">Half Days</span>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                {periodStats.halfDays}
-              </div>
-              <span className="text-[11px] text-[#86868b]">50% daily salary</span>
-            </div>
-
-            <div className="p-4 sm:p-5 flex flex-col justify-between gap-1">
-              <span className="text-xs font-medium text-[#6e6e73]">Absent</span>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                {periodStats.absentDays}
-              </div>
-              <span className="text-[11px] text-[#86868b]">
-                {periodStats.leaveDays > 0 ? `+ ${periodStats.leaveDays} legacy leave` : 'Unpaid absent days'}
-              </span>
-            </div>
-
-            <div className="p-4 sm:p-5 flex flex-col justify-between gap-1">
-              <span className="text-xs font-medium text-[#6e6e73]">Holidays</span>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[#1d1d1f]">
-                {periodStats.holidayDays}
-              </div>
-              <span className="text-[11px] text-[#86868b] truncate">{activePeriodLabel}</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Monthly Attendance Calendar */}
-      <SectionCard
-        title={`${monthName} Calendar`}
-        action={
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={handlePrevMonth}
-              type="button"
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-black/[0.08] bg-white hover:bg-[#f5f5f7] transition-colors text-[#1d1d1f] cursor-pointer"
-              aria-label="Previous month"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="text-xs font-medium text-[#1d1d1f] font-mono px-2 tabular-nums hidden sm:inline">
-              {monthName}
-            </span>
-            <button
-              onClick={handleNextMonth}
-              type="button"
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-black/[0.08] bg-white hover:bg-[#f5f5f7] transition-colors text-[#1d1d1f] cursor-pointer"
-              aria-label="Next month"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        }
-      >
-        <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-medium text-[#86868b] mb-2">
-          {dayLabels.map(label => (
-            <div key={label}>{label}</div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
-          {calendarCells.map((dStr, idx) => {
-            if (!dStr) {
-              return <div key={`blank_${idx}`} className="h-12 sm:h-16 bg-[#fbfbfd] rounded-xl" />;
-            }
-
-            const dayNum = parseInt(dStr.split('-')[2], 10);
-            const rec = attendanceByDate.get(dStr);
-            const isToday = dStr === todayStr;
-            const isFuture = dStr > todayStr;
-
-            const calendarLabel = rec
-              ? rec.status === 'Present'
-                ? resolveAttendanceDayType(rec) === 'half_day'
-                  ? 'Half Day'
-                  : 'Full Day'
-                : rec.status
-              : '';
-
-            return (
-              <button
-                key={dStr}
-                onClick={() => openLogModalForDate(dStr)}
-                disabled={isFuture || isOffline}
-                title={isOffline ? 'You are currently offline. You can view only.' : undefined}
-                type="button"
-                className={`h-12 sm:h-16 p-1.5 sm:p-2 rounded-xl border text-left flex flex-col justify-between transition-colors ${
-                  isFuture
-                    ? 'border-black/[0.04] bg-[#fbfbfd] text-[#d2d2d7] cursor-not-allowed'
-                    : isOffline
-                      ? 'border-black/[0.07] bg-white cursor-not-allowed opacity-85'
-                      : isToday
-                        ? 'ring-2 ring-[#0071e3] border-[#0071e3] bg-[#e8f2ff]/60 cursor-pointer'
-                        : 'border-black/[0.07] hover:border-black/20 hover:bg-[#f5f5f7]/60 bg-white cursor-pointer'
-                }`}
-              >
-                <div className="flex items-center justify-between w-full">
-                  <span className={`text-[11px] sm:text-xs font-semibold font-mono tabular-nums ${isToday ? 'text-[#0071e3]' : isFuture ? 'text-[#86868b]' : 'text-[#1d1d1f]'}`}>
-                    {dayNum}
-                  </span>
-                </div>
-
-                {rec ? (
-                  <span className={`text-[9px] sm:text-[10px] font-medium block truncate ${STATUS_TEXT_TONE[rec.status]}`}>
-                    {calendarLabel}
-                  </span>
-                ) : (
-                  <span className="hidden sm:block text-[10px] text-[#86868b] opacity-0 hover:opacity-100">
-                    + Log
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </SectionCard>
-
-      {/* Attendance Log */}
-      {sortedAttendance.length === 0 ? (
-        <EmptyState
-          icon={CalendarCheck}
-          iconName="attendance"
-          title={data.attendance.length > 0 ? 'No attendance records in this period' : 'No attendance records yet'}
-          description={
-            data.attendance.length > 0
-              ? `No attendance entries found for ${activePeriodLabel}. Switch the date filter or mark a day.`
-              : 'Mark daily attendance as Present (Full Day or Half Day), Absent, or Holiday to track your monthly salary.'
-          }
-          actionLabel="Mark Today's Attendance"
-          onAction={() => openLogModalForDate(todayStr)}
-          actionDisabled={isOffline}
-          actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
+      {attendanceLoadError && showAttendanceErrorStage && (
+        <SectionErrorState
+          title="Could not load attendance"
+          message={attendanceLoadError}
+          onRetry={data.retryFetchData}
         />
-      ) : (
-        <>
-          {/* Mobile List */}
-          <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
-            {visibleAttendance.map((rec) => {
-              const resolved = resolveAttendanceRecordSalary(rec, salaryConfig);
-              return (
-                <div key={rec.id} className="cv-auto p-4 space-y-2">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="font-mono font-medium text-sm text-[#1d1d1f] tabular-nums">
-                      {formatHumanDate(rec.date)}
-                    </span>
-                    <span className={`text-xs font-medium ${STATUS_TEXT_TONE[rec.status]}`}>
-                      {formatAttendanceStatusLabel(rec)}
-                    </span>
-                  </div>
+      )}
 
-                  <div className="flex items-center justify-between text-xs text-[#6e6e73] font-mono tabular-nums">
-                    <span>
-                      {rec.status === 'Present'
-                        ? resolved.dayType === 'half_day'
-                          ? '50% daily pay'
-                          : '100% daily pay'
-                        : 'Unpaid day'}
-                    </span>
-                    <span className="font-semibold text-[#1d1d1f]">
-                      {formatCurrency(resolved.earnedSalary, currency)}
-                    </span>
-                  </div>
+      {attendanceLoadError && !showAttendanceErrorStage && (
+        <SectionErrorState
+          variant="banner"
+          title="Could not refresh attendance"
+          message={attendanceLoadError}
+          onRetry={data.retryFetchData}
+        />
+      )}
 
-                  {rec.notes && (
-                    <p className="text-xs text-[#6e6e73] leading-relaxed">{rec.notes}</p>
-                  )}
-
-                  <div className="flex items-center justify-end gap-1 -mr-1 pt-1">
-                    <ActionIconButton
-                      icon={Edit3}
-                      label="Edit attendance"
-                      variant="edit"
-                      disabled={isOffline}
-                      onClick={() => openLogModalForDate(rec.date)}
-                    />
-                    <ActionIconButton
-                      icon={Trash2}
-                      label="Delete attendance"
-                      variant="delete"
-                      disabled={isOffline}
-                      onClick={() => handleDelete(rec.id)}
-                    />
-                  </div>
-                </div>
-              );
-            })}
+      {showInitialSkeleton ? (
+        <div className="space-y-4 animate-pulse" aria-busy="true" aria-label="Loading attendance data">
+          <div className="h-24 rounded-2xl bg-[#f5f5f7]" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-28 rounded-2xl bg-[#f5f5f7]" />
+            ))}
           </div>
+          <div className="h-64 rounded-2xl bg-[#f5f5f7]" />
+        </div>
+      ) : !showAttendanceErrorStage && (
+        <motion.div {...containerMotion} className="space-y-6">
+          {/* Today Spotlight + 6 Dedicated Summary Cards */}
+          <section aria-label="Attendance Summary" className="rounded-3xl bg-[#f5f5f7] p-4 sm:p-5 space-y-4">
+            <div className="rounded-2xl bg-white border border-black/[0.06] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <span className="block text-[11px] font-medium text-[#6e6e73]">
+                  Today · <span className="font-mono tabular-nums">{formatHumanDate(todayStr)}</span>
+                </span>
+                {todayRecord ? (
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <span className={`text-lg font-semibold tracking-tight ${STATUS_TEXT_TONE[todayRecord.status]}`}>
+                      {formatAttendanceStatusLabel(todayRecord)}
+                    </span>
+                    <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                      Earned {formatCurrency(resolveAttendanceRecordSalary(todayRecord, salaryConfig).earnedSalary, currency)}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <span className="text-base font-semibold text-[#1d1d1f]">Not marked yet</span>
+                    <span className="text-xs text-[#6e6e73]">
+                      Log today as Present (Full or Half Day), Absent, or Holiday.
+                    </span>
+                  </div>
+                )}
+              </div>
 
-          {/* Desktop Table */}
-          <SectionCard title="Attendance Log" padding="none" className="hidden md:block overflow-hidden">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-[#fbfbfd] border-b border-black/[0.06] text-[11px] font-medium text-[#6e6e73]">
-                  <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Day Type</th>
-                  <th className="py-3 px-4 text-right">Earned</th>
-                  <th className="py-3 px-4">Notes</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
-                {visibleAttendance.map((rec) => {
-                  const resolved = resolveAttendanceRecordSalary(rec, salaryConfig);
-                  return (
-                    <tr key={rec.id} className="hover:bg-[#f5f5f7]/60 transition-colors">
-                      <td className="py-3 px-4 font-mono font-medium text-[#1d1d1f] tabular-nums">
-                        {formatHumanDate(rec.date)}
-                      </td>
-                      <td className={`py-3 px-4 font-medium ${STATUS_TEXT_TONE[rec.status]}`}>
-                        {rec.status === 'Leave' ? 'Leave (Legacy)' : rec.status}
-                      </td>
-                      <td className="py-3 px-4 text-[#6e6e73]">
-                        {rec.status === 'Present'
-                          ? resolved.dayType === 'half_day'
-                            ? 'Half Day'
-                            : 'Full Day'
-                          : '—'}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-semibold text-[#1d1d1f] tabular-nums">
-                        {formatCurrency(resolved.earnedSalary, currency)}
-                      </td>
-                      <td className="py-3 px-4 text-[#6e6e73]">
-                        {rec.notes || '—'}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center justify-end gap-0.5">
+              <button
+                onClick={() => openLogModalForDate(todayStr)}
+                type="button"
+                disabled={isOffline}
+                title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+                className={`${PRIMARY_BUTTON_CLASS} self-start sm:self-center`}
+              >
+                {todayRecord ? 'Edit Today' : 'Mark Today'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {summaryCards.map((card) => {
+                const Icon = card.icon;
+                return (
+                  <div
+                    key={card.id}
+                    className="rounded-2xl bg-white border border-black/[0.06] p-4 sm:p-5 flex flex-col justify-between gap-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#6e6e73]">{card.label}</span>
+                      <Icon className={`w-4 h-4 shrink-0 ${card.iconTone}`} aria-hidden="true" />
+                    </div>
+                    <div className="space-y-1">
+                      <div
+                        className={`text-2xl sm:text-[26px] font-semibold font-mono tabular-nums tracking-[-0.025em] leading-tight ${card.valueTone}`}
+                      >
+                        {card.value}
+                      </div>
+                      <p className="text-xs text-[#6e6e73] leading-snug">{card.sublabel}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Period Salary Payout Breakdown (Read-Only Linkage from Salary Payouts) */}
+          {periodPayouts.length > 0 && (
+            <SectionCard
+              title={`Salary Payouts · ${activePeriodLabel}`}
+              subtitle="Recorded payouts applied toward Salary Paid and Pending Salary for this period."
+              surface="grouped"
+            >
+              <div className="divide-y divide-black/[0.06]">
+                {periodPayouts.map((payout) => (
+                  <div
+                    key={payout.id}
+                    className="py-2.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium text-[#1d1d1f] font-mono tabular-nums">
+                        {formatHumanDate(payout.periodStart)} – {formatHumanDate(payout.periodEnd)}
+                      </span>
+                      <span className="text-[#6e6e73] block sm:inline sm:ml-2">
+                        · Paid {formatHumanDate(payout.paidAt)}
+                        {payout.notes ? ` · ${payout.notes}` : ''}
+                      </span>
+                    </div>
+                    <span className="font-mono font-semibold text-[#1f7a4c] dark:text-emerald-400 tabular-nums">
+                      {formatCurrency(payout.amountPaid, currency)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </SectionCard>
+          )}
+
+          {/* Monthly Attendance Calendar */}
+          <SectionCard
+            title={`${monthName} Calendar`}
+            subtitle="Tap any past or current date to view or update attendance and earnings."
+            action={
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={handlePrevMonth}
+                  type="button"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-black/[0.08] bg-white hover:bg-[#f5f5f7] transition-colors text-[#1d1d1f] cursor-pointer"
+                  aria-label="Previous month"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="text-xs font-medium text-[#1d1d1f] font-mono px-2 tabular-nums hidden sm:inline">
+                  {monthName}
+                </span>
+                <button
+                  onClick={handleNextMonth}
+                  type="button"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-black/[0.08] bg-white hover:bg-[#f5f5f7] transition-colors text-[#1d1d1f] cursor-pointer"
+                  aria-label="Next month"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            }
+          >
+            <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-medium text-[#86868b] mb-2">
+              {dayLabels.map((label) => (
+                <div key={label}>{label}</div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+              {calendarCells.map((dStr, idx) => {
+                if (!dStr) {
+                  return <div key={`blank_${idx}`} className="h-12 sm:h-16 bg-[#fbfbfd] rounded-xl" />;
+                }
+
+                const dayNum = parseInt(dStr.split('-')[2], 10);
+                const rec = attendanceByDate.get(dStr);
+                const isToday = dStr === todayStr;
+                const isFuture = dStr > todayStr;
+
+                const calendarLabel = rec
+                  ? rec.status === 'Present'
+                    ? resolveAttendanceDayType(rec) === 'half_day'
+                      ? 'Half Day'
+                      : 'Full Day'
+                    : rec.status
+                  : '';
+
+                const earnedOnDay = rec
+                  ? resolveAttendanceRecordSalary(rec, salaryConfig).earnedSalary
+                  : 0;
+
+                return (
+                  <button
+                    key={dStr}
+                    onClick={() => openLogModalForDate(dStr)}
+                    disabled={isFuture || isOffline}
+                    title={isOffline ? 'You are currently offline. You can view only.' : undefined}
+                    type="button"
+                    className={`h-12 sm:h-16 p-1.5 sm:p-2 rounded-xl border text-left flex flex-col justify-between transition-colors ${
+                      isFuture
+                        ? 'border-black/[0.04] bg-[#fbfbfd] text-[#d2d2d7] cursor-not-allowed'
+                        : isOffline
+                          ? 'border-black/[0.07] bg-white cursor-not-allowed opacity-85'
+                          : isToday
+                            ? 'ring-2 ring-[#0071e3] border-[#0071e3] bg-[#e8f2ff]/60 cursor-pointer'
+                            : 'border-black/[0.07] hover:border-black/20 hover:bg-[#f5f5f7]/60 bg-white cursor-pointer'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between w-full gap-1">
+                      <span
+                        className={`text-[11px] sm:text-xs font-semibold font-mono tabular-nums ${
+                          isToday ? 'text-[#0071e3]' : isFuture ? 'text-[#86868b]' : 'text-[#1d1d1f]'
+                        }`}
+                      >
+                        {dayNum}
+                      </span>
+                      {rec && earnedOnDay > 0 && (
+                        <span className="hidden lg:inline text-[10px] font-mono tabular-nums text-[#6e6e73] truncate">
+                          {formatCurrency(earnedOnDay, currency)}
+                        </span>
+                      )}
+                    </div>
+
+                    {rec ? (
+                      <span className={`text-[9px] sm:text-[10px] font-medium block truncate ${STATUS_TEXT_TONE[rec.status]}`}>
+                        {calendarLabel}
+                      </span>
+                    ) : (
+                      <span className="hidden sm:block text-[10px] text-[#86868b] opacity-0 hover:opacity-100">
+                        + Log
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </SectionCard>
+
+          {/* Date-Wise Jobs, Attendance & Earnings */}
+          <div className="space-y-4">
+            <FilterBar
+              leading={
+                <div>
+                  <h3 className="text-[15px] font-semibold text-[#1d1d1f]">
+                    Date-wise Attendance &amp; Earnings
+                  </h3>
+                  <p className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                    {filteredDateWiseRows.length} {filteredDateWiseRows.length === 1 ? 'day' : 'days'} · {activePeriodLabel}
+                  </p>
+                </div>
+              }
+              searchValue={searchQuery}
+              onSearchChange={setSearchQuery}
+              searchPlaceholder="Search notes or date…"
+              searchAriaLabel="Search attendance records"
+              filters={
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as AttendanceStatusFilter)}
+                  aria-label="Filter by attendance status"
+                  className={`${SELECT_CLASS} sm:w-44`}
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="Present">Present</option>
+                  <option value="Absent">Absent</option>
+                  <option value="Holiday">Holiday</option>
+                  <option value="Leave">Leave (Legacy)</option>
+                </select>
+              }
+            />
+
+            {filteredDateWiseRows.length === 0 ? (
+              <EmptyState
+                icon={CalendarCheck}
+                iconName="attendance"
+                title={
+                  data.attendance.length > 0
+                    ? 'No attendance records in this period'
+                    : 'No attendance records yet'
+                }
+                description={
+                  data.attendance.length > 0
+                    ? `No attendance entries found for ${activePeriodLabel}. Switch the date filter or mark a day.`
+                    : 'Mark daily attendance as Present (Full Day or Half Day), Absent, or Holiday to track work days and salary earnings.'
+                }
+                actionLabel="Mark Today's Attendance"
+                onAction={() => openLogModalForDate(todayStr)}
+                actionDisabled={isOffline}
+                actionTitle={isOffline ? 'You are currently offline. You can view only.' : undefined}
+              />
+            ) : (
+              <>
+                {/* Mobile Card List */}
+                <div className="md:hidden divide-y divide-black/[0.06] bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
+                  {visibleRows.map((row) => {
+                    const rec = row.primaryRecord;
+                    return (
+                      <div key={row.date} className="cv-auto p-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-medium text-sm text-[#1d1d1f] tabular-nums block">
+                              {formatHumanDate(row.date)}
+                            </span>
+                            <span className={`text-xs font-medium block mt-0.5 ${STATUS_TEXT_TONE[row.status]}`}>
+                              {formatAttendanceStatusLabel(rec)}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="font-mono font-semibold text-sm text-[#1d1d1f] tabular-nums block">
+                              {formatCurrency(row.earnedSalary, currency)}
+                            </span>
+                            <span className="text-[11px] text-[#6e6e73] font-mono tabular-nums block">
+                              {row.jobsCount} {row.jobsCount === 1 ? 'job' : 'jobs'} · {row.status === 'Present' ? '1 worked day' : '0 worked days'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {row.status === 'Present' && row.addonSalary > 0 && (
+                          <div className="text-[11px] text-[#6e6e73] font-mono tabular-nums">
+                            Base {formatCurrency(row.baseSalary, currency)} + Add-on {formatCurrency(row.addonSalary, currency)}
+                          </div>
+                        )}
+
+                        {row.notes && (
+                          <p className="text-xs text-[#6e6e73] leading-relaxed">{row.notes}</p>
+                        )}
+
+                        <div className="flex items-center justify-end gap-1 -mr-1 pt-1">
                           <ActionIconButton
                             icon={Edit3}
-                            label="Edit attendance"
+                            label={`Edit attendance for ${row.date}`}
                             variant="edit"
                             disabled={isOffline}
-                            onClick={() => openLogModalForDate(rec.date)}
+                            onClick={() => openLogModalForDate(row.date)}
                           />
                           <ActionIconButton
                             icon={Trash2}
-                            label="Delete attendance"
+                            label={`Delete attendance for ${row.date}`}
                             variant="delete"
                             disabled={isOffline}
                             onClick={() => handleDelete(rec.id)}
                           />
                         </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </SectionCard>
+                      </div>
+                    );
+                  })}
+                </div>
 
-          {sortedAttendance.length > visibleAttendance.length && (
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
-              <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
-                Showing {visibleAttendance.length} of {sortedAttendance.length} attendance records
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setVisibleLimit(limit => limit + 50)}
-                  className={SECONDARY_BUTTON_CLASS}
+                {/* Desktop Table */}
+                <SectionCard
+                  title="Date-wise Log"
+                  padding="none"
+                  className="hidden md:block overflow-hidden"
                 >
-                  Show 50 more
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVisibleLimit(sortedAttendance.length)}
-                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
-                >
-                  Show all
-                </button>
-              </div>
-            </div>
-          )}
-        </>
-      )}
-        </>
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#fbfbfd] border-b border-black/[0.06] text-[11px] font-medium text-[#6e6e73]">
+                        <th className="py-3 px-4">Date</th>
+                        <th className="py-3 px-4">Attendance</th>
+                        <th className="py-3 px-4">Day Type</th>
+                        <th className="py-3 px-4 text-right">Jobs</th>
+                        <th className="py-3 px-4 text-right">Earned</th>
+                        <th className="py-3 px-4">Notes</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-black/[0.06] text-[13px] text-[#1d1d1f]">
+                      {visibleRows.map((row) => {
+                        const rec = row.primaryRecord;
+                        return (
+                          <tr key={row.date} className="hover:bg-[#f5f5f7]/60 transition-colors">
+                            <td className="py-3 px-4 font-mono font-medium text-[#1d1d1f] tabular-nums whitespace-nowrap">
+                              {formatHumanDate(row.date)}
+                            </td>
+                            <td className={`py-3 px-4 font-medium ${STATUS_TEXT_TONE[row.status]}`}>
+                              {row.status === 'Leave' ? 'Leave (Legacy)' : row.status}
+                            </td>
+                            <td className="py-3 px-4 text-[#6e6e73] whitespace-nowrap">
+                              {row.status === 'Present'
+                                ? row.dayType === 'half_day'
+                                  ? 'Half Day'
+                                  : 'Full Day'
+                                : '—'}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums text-[#6e6e73] whitespace-nowrap">
+                              {row.jobsCount}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                              <span className="font-semibold text-[#1d1d1f]">
+                                {formatCurrency(row.earnedSalary, currency)}
+                              </span>
+                              {row.status === 'Present' && row.addonSalary > 0 && (
+                                <span className="block text-[11px] text-[#6e6e73]">
+                                  incl. +{formatCurrency(row.addonSalary, currency)} add-on
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-[#6e6e73]">
+                              {row.notes || '—'}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <div className="inline-flex items-center justify-end gap-0.5">
+                                <ActionIconButton
+                                  icon={Edit3}
+                                  label={`Edit attendance for ${row.date}`}
+                                  variant="edit"
+                                  disabled={isOffline}
+                                  onClick={() => openLogModalForDate(row.date)}
+                                />
+                                <ActionIconButton
+                                  icon={Trash2}
+                                  label={`Delete attendance for ${row.date}`}
+                                  variant="delete"
+                                  disabled={isOffline}
+                                  onClick={() => handleDelete(rec.id)}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </SectionCard>
+
+                {filteredDateWiseRows.length > visibleRows.length && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#fbfbfd] border border-black/[0.06]">
+                    <span className="text-xs text-[#6e6e73] font-mono tabular-nums">
+                      Showing {visibleRows.length} of {filteredDateWiseRows.length} attendance days
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((limit) => limit + 50)}
+                        className={SECONDARY_BUTTON_CLASS}
+                      >
+                        Show 50 more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit(filteredDateWiseRows.length)}
+                        className="min-h-[40px] px-3 py-2 text-xs font-medium text-[#0071e3] hover:bg-[#e8f2ff] rounded-xl transition-colors cursor-pointer"
+                      >
+                        Show all
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </motion.div>
       )}
 
       {/* Modal Attendance Logger */}
