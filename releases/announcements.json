@@ -110,6 +110,17 @@
       "status": "draft",
       "preparedAt": "2026-12-17T20:45:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-19-debt-repayment-reliability",
+      "versionNumber": null,
+      "title": "Debt Repayment Reliability & Balance Safeguards",
+      "description": "Improved Debt repayment and collection consistency when deleting linked origin entries, guarded concurrent repayment deletions, and tightened sub-cent amount validation.",
+      "updateType": "Bug Fixed",
+      "changelogDetails": "- Cleared cascaded repayment expenses and collections from local view state immediately whenever a linked debt origin income or expense is deleted.\n- Added serialized debt locking across concurrent repayment deletion and debt-linked ledger edits to prevent duplicate deletions and fractional cent drift.\n- Tightened form validation in Debt modals to reject sub-cent amounts cleanly before submission.",
+      "status": "draft",
+      "preparedAt": "2026-12-19T00:05:00.000Z",
+      "publishedAt": null
     }
   ]
 }

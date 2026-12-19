@@ -314,6 +314,58 @@ async function withDebtLock<T>(debtId: string, task: () => Promise<T>): Promise<
   }
 }
 
+function resolveLinkedDebtId(record?: { debtOriginId?: string; debtRepaymentId?: string }): string | undefined {
+  if (!record) return undefined;
+  if (record.debtOriginId) return record.debtOriginId;
+  if (record.debtRepaymentId) {
+    return memoryState.debtRepayments.find(r => r.id === record.debtRepaymentId)?.debtId;
+  }
+  return undefined;
+}
+
+async function withOptionalDebtLock<T>(debtId: string | undefined, task: () => Promise<T>): Promise<T> {
+  return debtId ? withDebtLock(debtId, task) : task();
+}
+
+function sumDebtPaidCents(debtId: string, excludeRepaymentId?: string): number {
+  return memoryState.debtRepayments
+    .filter(r => r.debtId === debtId && r.id !== excludeRepaymentId)
+    .reduce((sum, r) => sum + Math.round((Number(r.amount) || 0) * 100), 0);
+}
+
+function purgeDeletedDebtFromMemory(debtId: string, existingDebt?: DebtRecord): void {
+  const debt = existingDebt || memoryState.debts.find(d => d.id === debtId);
+  const removedReps = memoryState.debtRepayments.filter(r => r.debtId === debtId);
+  const removedRepIds = new Set(removedReps.map(r => r.id));
+  const removedExpenseIds = new Set(
+    removedReps.map(r => r.linkedExpenseId).filter((v): v is string => Boolean(v))
+  );
+  if (debt?.originExpenseId) {
+    removedExpenseIds.add(debt.originExpenseId);
+  }
+  const removedIncomeIds = new Set(
+    removedReps.map(r => r.linkedIncomeId).filter((v): v is string => Boolean(v))
+  );
+  if (debt?.originIncomeId) {
+    removedIncomeIds.add(debt.originIncomeId);
+  }
+
+  memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.debtId !== debtId);
+  memoryState.expenses = memoryState.expenses.filter(
+    e =>
+      !removedExpenseIds.has(e.id) &&
+      e.debtOriginId !== debtId &&
+      (!e.debtRepaymentId || !removedRepIds.has(e.debtRepaymentId))
+  );
+  memoryState.incomes = memoryState.incomes.filter(
+    i =>
+      !removedIncomeIds.has(i.id) &&
+      i.debtOriginId !== debtId &&
+      (!i.debtRepaymentId || !removedRepIds.has(i.debtRepaymentId))
+  );
+  memoryState.debts = memoryState.debts.filter(d => d.id !== debtId);
+}
+
 const EXPENSE_DASHBOARD_COLUMNS =
   'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, source_note_id, debt_repayment_id, debt_origin_id, created_at';
 const EXPENSE_DASHBOARD_LEGACY_COLUMNS =
@@ -3285,67 +3337,67 @@ export const repository = {
     const roundedAmount =
       updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : undefined;
 
-    const existing = memoryState.expenses.find(e => e.id === id);
+    const initialExisting = memoryState.expenses.find(e => e.id === id);
+    const linkedDebtId = resolveLinkedDebtId(initialExisting);
 
-    if ('debtRepaymentId' in updates && updates.debtRepaymentId !== existing?.debtRepaymentId) {
-      throw new Error('Cannot manually attach or detach a debt repayment link.');
-    }
+    return withOptionalDebtLock(linkedDebtId, async () => {
+      const existing = memoryState.expenses.find(e => e.id === id);
 
-    if ('debtOriginId' in updates && updates.debtOriginId !== existing?.debtOriginId) {
-      throw new Error('Cannot manually attach or detach a debt origin link.');
-    }
-
-    if (
-      existing?.debtRepaymentId &&
-      updates.category !== undefined &&
-      updates.category.trim() !== 'Debt'
-    ) {
-      throw new Error('Debt-linked expense category must remain Debt.');
-    }
-
-    if (existing?.debtOriginId && updates.category !== undefined) {
-      const trimmedCategory = updates.category.trim();
-      const originDebt = memoryState.debts.find(d => d.id === existing.debtOriginId);
-      const originType = originDebt ? resolveDebtType(originDebt) : undefined;
-      const isMoneyLentOrigin =
-        originType === 'money_lent' || (!originType && existing.category === 'Debt');
-
-      if (!trimmedCategory) {
-        throw new Error('Expense category is required.');
+      if ('debtRepaymentId' in updates && updates.debtRepaymentId !== existing?.debtRepaymentId) {
+        throw new Error('Cannot manually attach or detach a debt repayment link.');
       }
-      if (isMoneyLentOrigin) {
-        if (trimmedCategory !== 'Debt') {
-          throw new Error('Money Lent expense category must remain Debt.');
+
+      if ('debtOriginId' in updates && updates.debtOriginId !== existing?.debtOriginId) {
+        throw new Error('Cannot manually attach or detach a debt origin link.');
+      }
+
+      if (
+        existing?.debtRepaymentId &&
+        updates.category !== undefined &&
+        updates.category.trim() !== 'Debt'
+      ) {
+        throw new Error('Debt-linked expense category must remain Debt.');
+      }
+
+      if (existing?.debtOriginId && updates.category !== undefined) {
+        const trimmedCategory = updates.category.trim();
+        const originDebt = memoryState.debts.find(d => d.id === existing.debtOriginId);
+        const originType = originDebt ? resolveDebtType(originDebt) : undefined;
+        const isMoneyLentOrigin =
+          originType === 'money_lent' || (!originType && existing.category === 'Debt');
+
+        if (!trimmedCategory) {
+          throw new Error('Expense category is required.');
         }
-      } else if (trimmedCategory.toLowerCase() === 'debt') {
-        throw new Error('Credit Purchase expense category cannot be Debt; choose the actual item expense category.');
-      }
-    }
-
-    // Pre-validate Debt balance ceiling in both modes when editing a debt-linked expense
-    if (existing?.debtRepaymentId && updates.amount !== undefined) {
-      const linkedRep = memoryState.debtRepayments.find(r => r.id === existing.debtRepaymentId);
-      const parentDebt = linkedRep ? memoryState.debts.find(d => d.id === linkedRep.debtId) : undefined;
-      if (linkedRep && parentDebt) {
-        const otherPaid = memoryState.debtRepayments
-          .filter(r => r.debtId === parentDebt.id && r.id !== linkedRep.id)
-          .reduce((sum, r) => sum + r.amount, 0);
-        const nextTotalCents = Math.round((otherPaid + updates.amount) * 100);
-        const origCents = Math.round(parentDebt.originalAmount * 100);
-        if (nextTotalCents > origCents) {
-          throw new Error('Updated expense amount exceeds the remaining balance of the linked debt.');
+        if (isMoneyLentOrigin) {
+          if (trimmedCategory !== 'Debt') {
+            throw new Error('Money Lent expense category must remain Debt.');
+          }
+        } else if (trimmedCategory.toLowerCase() === 'debt') {
+          throw new Error('Credit Purchase expense category cannot be Debt; choose the actual item expense category.');
         }
       }
-    }
 
-    if (existing?.debtOriginId && updates.amount !== undefined) {
-      const alreadyPaid = memoryState.debtRepayments
-        .filter(r => r.debtId === existing.debtOriginId)
-        .reduce((sum, r) => sum + r.amount, 0);
-      if (Math.round(updates.amount * 100) < Math.round(alreadyPaid * 100)) {
-        throw new Error('Amount cannot be lower than the amount already repaid on the linked debt.');
+      // Pre-validate Debt balance ceiling in both modes when editing a debt-linked expense
+      if (existing?.debtRepaymentId && roundedAmount !== undefined) {
+        const linkedRep = memoryState.debtRepayments.find(r => r.id === existing.debtRepaymentId);
+        const parentDebt = linkedRep ? memoryState.debts.find(d => d.id === linkedRep.debtId) : undefined;
+        if (linkedRep && parentDebt) {
+          const otherPaidCents = sumDebtPaidCents(parentDebt.id, linkedRep.id);
+          const nextTotalCents = otherPaidCents + Math.round(roundedAmount * 100);
+          const origCents = Math.round((Number(parentDebt.originalAmount) || 0) * 100);
+          if (nextTotalCents > origCents) {
+            throw new Error('Updated expense amount exceeds the remaining balance of the linked debt.');
+          }
+        }
       }
-    }
+
+      if (existing?.debtOriginId && roundedAmount !== undefined) {
+        const alreadyPaidCents = sumDebtPaidCents(existing.debtOriginId);
+        if (Math.round(roundedAmount * 100) < alreadyPaidCents) {
+          throw new Error('Amount cannot be lower than the amount already repaid on the linked debt.');
+        }
+      }
 
     let resolvedRecurrencePayload: {
       is_recurring?: boolean;
@@ -3470,7 +3522,7 @@ export const repository = {
     if (existing?.debtRepaymentId) {
       const targetRep = memoryState.debtRepayments.find(r => r.id === existing.debtRepaymentId);
       if (targetRep) {
-        const nextAmount = updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : targetRep.amount;
+        const nextAmount = roundedAmount !== undefined ? roundedAmount : targetRep.amount;
         const nextDate = updates.date !== undefined ? updates.date : targetRep.date;
         const nextMethod = updates.paymentMethod !== undefined ? updates.paymentMethod : targetRep.paymentMethod;
         const nextNotes = updates.notes !== undefined ? updates.notes : targetRep.notes;
@@ -3479,9 +3531,7 @@ export const repository = {
             ? { ...r, amount: nextAmount, date: nextDate, paymentMethod: nextMethod, notes: nextNotes }
             : r
         );
-        const totalPaid = memoryState.debtRepayments
-          .filter(r => r.debtId === targetRep.debtId)
-          .reduce((sum, r) => sum + r.amount, 0);
+        const totalPaid = Number((sumDebtPaidCents(targetRep.debtId) / 100).toFixed(2));
         memoryState.debts = memoryState.debts.map(d =>
           d.id === targetRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
         );
@@ -3489,12 +3539,10 @@ export const repository = {
     }
     if (existing?.debtOriginId) {
       const originDebtId = existing.debtOriginId;
-      const totalPaid = memoryState.debtRepayments
-        .filter(r => r.debtId === originDebtId)
-        .reduce((sum, r) => sum + r.amount, 0);
+      const totalPaid = Number((sumDebtPaidCents(originDebtId) / 100).toFixed(2));
       memoryState.debts = memoryState.debts.map(d => {
         if (d.id !== originDebtId) return d;
-        const nextAmount = updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : d.originalAmount;
+        const nextAmount = roundedAmount !== undefined ? roundedAmount : d.originalAmount;
         const dType = resolveDebtType(d);
         if (dType === 'money_lent') {
           return {
@@ -3518,97 +3566,95 @@ export const repository = {
     }
     invalidateDashboardPeriodCache(true);
     notifyListeners();
+    });
   },
 
   async deleteExpense(id: string): Promise<void> {
-    const existing = memoryState.expenses.find(e => e.id === id);
-    const ctx = await requirePersistenceContext();
+    const initialExisting = memoryState.expenses.find(e => e.id === id);
+    const linkedDebtId = resolveLinkedDebtId(initialExisting);
 
-    if (ctx.mode === 'supabase') {
-      let { data, error } = await ctx.client
-        .from('expenses')
-        .delete()
-        .eq('id', id)
-        .eq('user_id', ctx.user.id)
-        .select('id, debt_repayment_id, debt_origin_id');
+    return withOptionalDebtLock(linkedDebtId, async () => {
+      const existing = memoryState.expenses.find(e => e.id === id);
+      const ctx = await requirePersistenceContext();
 
-      if (isMissingColumnError(error, 'debt_origin_id')) {
-        const retry = await ctx.client
+      if (ctx.mode === 'supabase') {
+        let { data, error } = await ctx.client
           .from('expenses')
           .delete()
           .eq('id', id)
           .eq('user_id', ctx.user.id)
-          .select('id, debt_repayment_id');
-        data = retry.data as any;
-        error = retry.error;
-      }
+          .select('id, debt_repayment_id, debt_origin_id');
 
-      if (error) {
-        throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete expense.'));
-      }
-      if (!data || data.length === 0) {
-        throw new Error('Expense record not found or could not be deleted.');
-      }
-
-      const deletedRepaymentId =
-        typeof data[0]?.debt_repayment_id === 'string' && data[0].debt_repayment_id.trim()
-          ? data[0].debt_repayment_id.trim()
-          : existing?.debtRepaymentId;
-
-      const deletedOriginDebtId =
-        typeof data[0]?.debt_origin_id === 'string' && data[0].debt_origin_id.trim()
-          ? data[0].debt_origin_id.trim()
-          : existing?.debtOriginId;
-
-      if (deletedRepaymentId) {
-        const linkedRep = memoryState.debtRepayments.find(r => r.id === deletedRepaymentId);
-        memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.id !== deletedRepaymentId);
-        if (linkedRep) {
-          const { data: debtRow } = await ctx.client
-            .from('debts')
-            .select('*')
-            .eq('id', linkedRep.debtId)
+        if (isMissingColumnError(error, 'debt_origin_id')) {
+          const retry = await ctx.client
+            .from('expenses')
+            .delete()
+            .eq('id', id)
             .eq('user_id', ctx.user.id)
-            .maybeSingle();
-          if (debtRow) {
-            const mappedDebt = mapDebtRow(debtRow);
-            memoryState.debts = memoryState.debts.map(d => (d.id === mappedDebt.id ? mappedDebt : d));
+            .select('id, debt_repayment_id');
+          data = retry.data as any;
+          error = retry.error;
+        }
+
+        if (error) {
+          throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete expense.'));
+        }
+        if (!data || data.length === 0) {
+          throw new Error('Expense record not found or could not be deleted.');
+        }
+
+        const deletedRepaymentId =
+          typeof data[0]?.debt_repayment_id === 'string' && data[0].debt_repayment_id.trim()
+            ? data[0].debt_repayment_id.trim()
+            : existing?.debtRepaymentId;
+
+        const deletedOriginDebtId =
+          typeof data[0]?.debt_origin_id === 'string' && data[0].debt_origin_id.trim()
+            ? data[0].debt_origin_id.trim()
+            : existing?.debtOriginId;
+
+        if (deletedRepaymentId) {
+          const linkedRep = memoryState.debtRepayments.find(r => r.id === deletedRepaymentId);
+          memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.id !== deletedRepaymentId);
+          if (linkedRep) {
+            const { data: debtRow } = await ctx.client
+              .from('debts')
+              .select('*')
+              .eq('id', linkedRep.debtId)
+              .eq('user_id', ctx.user.id)
+              .maybeSingle();
+            if (debtRow) {
+              const mappedDebt = mapDebtRow(debtRow);
+              memoryState.debts = memoryState.debts.map(d => (d.id === mappedDebt.id ? mappedDebt : d));
+            }
           }
         }
-      }
 
-      if (deletedOriginDebtId) {
-        memoryState.debtRepayments = memoryState.debtRepayments.filter(
-          r => r.debtId !== deletedOriginDebtId
-        );
-        memoryState.debts = memoryState.debts.filter(d => d.id !== deletedOriginDebtId);
-      }
-    } else {
-      if (existing?.debtRepaymentId) {
-        const linkedRep = memoryState.debtRepayments.find(r => r.id === existing.debtRepaymentId);
-        memoryState.debtRepayments = memoryState.debtRepayments.filter(
-          r => r.id !== existing.debtRepaymentId
-        );
-        if (linkedRep) {
-          const totalPaid = memoryState.debtRepayments
-            .filter(r => r.debtId === linkedRep.debtId)
-            .reduce((sum, r) => sum + r.amount, 0);
-          memoryState.debts = memoryState.debts.map(d =>
-            d.id === linkedRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
+        if (deletedOriginDebtId) {
+          purgeDeletedDebtFromMemory(deletedOriginDebtId);
+        }
+      } else {
+        if (existing?.debtRepaymentId) {
+          const linkedRep = memoryState.debtRepayments.find(r => r.id === existing.debtRepaymentId);
+          memoryState.debtRepayments = memoryState.debtRepayments.filter(
+            r => r.id !== existing.debtRepaymentId
           );
+          if (linkedRep) {
+            const totalPaid = Number((sumDebtPaidCents(linkedRep.debtId) / 100).toFixed(2));
+            memoryState.debts = memoryState.debts.map(d =>
+              d.id === linkedRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
+            );
+          }
+        }
+        if (existing?.debtOriginId) {
+          purgeDeletedDebtFromMemory(existing.debtOriginId);
         }
       }
-      if (existing?.debtOriginId) {
-        memoryState.debtRepayments = memoryState.debtRepayments.filter(
-          r => r.debtId !== existing.debtOriginId
-        );
-        memoryState.debts = memoryState.debts.filter(d => d.id !== existing.debtOriginId);
-      }
-    }
 
-    memoryState.expenses = memoryState.expenses.filter(e => e.id !== id);
-    invalidateDashboardPeriodCache(true);
-    notifyListeners();
+      memoryState.expenses = memoryState.expenses.filter(e => e.id !== id);
+      invalidateDashboardPeriodCache(true);
+      notifyListeners();
+    });
   },
 
   // INCOMES (Backed by public.incomes)
@@ -3784,60 +3830,60 @@ export const repository = {
     const roundedAmount =
       updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : undefined;
 
-    const existingIncome = memoryState.incomes.find(i => i.id === id);
+    const initialExistingIncome = memoryState.incomes.find(i => i.id === id);
+    const linkedDebtId = resolveLinkedDebtId(initialExistingIncome);
 
-    if ('debtRepaymentId' in updates && updates.debtRepaymentId !== existingIncome?.debtRepaymentId) {
-      throw new Error('Cannot manually attach or detach a debt repayment link.');
-    }
+    return withOptionalDebtLock(linkedDebtId, async () => {
+      const existingIncome = memoryState.incomes.find(i => i.id === id);
 
-    if ('debtOriginId' in updates && updates.debtOriginId !== existingIncome?.debtOriginId) {
-      throw new Error('Cannot manually attach or detach a debt origin link.');
-    }
+      if ('debtRepaymentId' in updates && updates.debtRepaymentId !== existingIncome?.debtRepaymentId) {
+        throw new Error('Cannot manually attach or detach a debt repayment link.');
+      }
 
-    if (
-      existingIncome?.debtRepaymentId &&
-      updates.source !== undefined &&
-      updates.source.trim() !== 'Debt Collection'
-    ) {
-      throw new Error('Debt-linked income source must remain Debt Collection.');
-    }
-    if (
-      existingIncome?.debtOriginId &&
-      updates.source !== undefined &&
-      updates.source.trim() !== 'Debt Borrowed'
-    ) {
-      throw new Error('Cash Borrowed income source must remain Debt Borrowed.');
-    }
-    if (
-      existingIncome?.salaryPayoutId &&
-      memoryState.salaryPayouts.some(p => p.id === existingIncome.salaryPayoutId)
-    ) {
-      throw new Error('This income entry is synced with a Salary Payout. Update or replace the payout in the Salary module instead.');
-    }
+      if ('debtOriginId' in updates && updates.debtOriginId !== existingIncome?.debtOriginId) {
+        throw new Error('Cannot manually attach or detach a debt origin link.');
+      }
 
-    if (existingIncome?.debtRepaymentId && updates.amount !== undefined) {
-      const linkedRep = memoryState.debtRepayments.find(r => r.id === existingIncome.debtRepaymentId);
-      const parentDebt = linkedRep ? memoryState.debts.find(d => d.id === linkedRep.debtId) : undefined;
-      if (linkedRep && parentDebt) {
-        const otherPaid = memoryState.debtRepayments
-          .filter(r => r.debtId === parentDebt.id && r.id !== linkedRep.id)
-          .reduce((sum, r) => sum + r.amount, 0);
-        const nextTotalCents = Math.round((otherPaid + updates.amount) * 100);
-        const origCents = Math.round(parentDebt.originalAmount * 100);
-        if (nextTotalCents > origCents) {
-          throw new Error('Updated income amount exceeds the remaining balance of the linked debt.');
+      if (
+        existingIncome?.debtRepaymentId &&
+        updates.source !== undefined &&
+        updates.source.trim() !== 'Debt Collection'
+      ) {
+        throw new Error('Debt-linked income source must remain Debt Collection.');
+      }
+      if (
+        existingIncome?.debtOriginId &&
+        updates.source !== undefined &&
+        updates.source.trim() !== 'Debt Borrowed'
+      ) {
+        throw new Error('Cash Borrowed income source must remain Debt Borrowed.');
+      }
+      if (
+        existingIncome?.salaryPayoutId &&
+        memoryState.salaryPayouts.some(p => p.id === existingIncome.salaryPayoutId)
+      ) {
+        throw new Error('This income entry is synced with a Salary Payout. Update or replace the payout in the Salary module instead.');
+      }
+
+      if (existingIncome?.debtRepaymentId && roundedAmount !== undefined) {
+        const linkedRep = memoryState.debtRepayments.find(r => r.id === existingIncome.debtRepaymentId);
+        const parentDebt = linkedRep ? memoryState.debts.find(d => d.id === linkedRep.debtId) : undefined;
+        if (linkedRep && parentDebt) {
+          const otherPaidCents = sumDebtPaidCents(parentDebt.id, linkedRep.id);
+          const nextTotalCents = otherPaidCents + Math.round(roundedAmount * 100);
+          const origCents = Math.round((Number(parentDebt.originalAmount) || 0) * 100);
+          if (nextTotalCents > origCents) {
+            throw new Error('Updated income amount exceeds the remaining balance of the linked debt.');
+          }
         }
       }
-    }
 
-    if (existingIncome?.debtOriginId && updates.amount !== undefined) {
-      const alreadyPaid = memoryState.debtRepayments
-        .filter(r => r.debtId === existingIncome.debtOriginId)
-        .reduce((sum, r) => sum + r.amount, 0);
-      if (Math.round(updates.amount * 100) < Math.round(alreadyPaid * 100)) {
-        throw new Error('Amount cannot be lower than the amount already repaid on the linked debt.');
+      if (existingIncome?.debtOriginId && roundedAmount !== undefined) {
+        const alreadyPaidCents = sumDebtPaidCents(existingIncome.debtOriginId);
+        if (Math.round(roundedAmount * 100) < alreadyPaidCents) {
+          throw new Error('Amount cannot be lower than the amount already repaid on the linked debt.');
+        }
       }
-    }
 
     const ctx = await requirePersistenceContext();
 
@@ -3918,15 +3964,13 @@ export const repository = {
     if (existingIncome?.debtRepaymentId) {
       const targetRep = memoryState.debtRepayments.find(r => r.id === existingIncome.debtRepaymentId);
       if (targetRep) {
-        const nextAmount = updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : targetRep.amount;
+        const nextAmount = roundedAmount !== undefined ? roundedAmount : targetRep.amount;
         const nextDate = updates.date !== undefined ? updates.date : targetRep.date;
         const nextNotes = updates.notes !== undefined ? updates.notes : targetRep.notes;
         memoryState.debtRepayments = memoryState.debtRepayments.map(r =>
           r.id === targetRep.id ? { ...r, amount: nextAmount, date: nextDate, notes: nextNotes } : r
         );
-        const totalPaid = memoryState.debtRepayments
-          .filter(r => r.debtId === targetRep.debtId)
-          .reduce((sum, r) => sum + r.amount, 0);
+        const totalPaid = Number((sumDebtPaidCents(targetRep.debtId) / 100).toFixed(2));
         memoryState.debts = memoryState.debts.map(d =>
           d.id === targetRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
         );
@@ -3934,12 +3978,10 @@ export const repository = {
     }
     if (existingIncome?.debtOriginId) {
       const originDebtId = existingIncome.debtOriginId;
-      const totalPaid = memoryState.debtRepayments
-        .filter(r => r.debtId === originDebtId)
-        .reduce((sum, r) => sum + r.amount, 0);
+      const totalPaid = Number((sumDebtPaidCents(originDebtId) / 100).toFixed(2));
       memoryState.debts = memoryState.debts.map(d => {
         if (d.id !== originDebtId) return d;
-        const nextAmount = updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : d.originalAmount;
+        const nextAmount = roundedAmount !== undefined ? roundedAmount : d.originalAmount;
         return {
           ...d,
           originalAmount: nextAmount,
@@ -3951,104 +3993,102 @@ export const repository = {
     }
     invalidateDashboardPeriodCache(true);
     notifyListeners();
+    });
   },
 
   async deleteIncome(id: string): Promise<void> {
-    const existingIncome = memoryState.incomes.find(i => i.id === id);
-    if (
-      existingIncome?.salaryPayoutId &&
-      memoryState.salaryPayouts.some(p => p.id === existingIncome.salaryPayoutId)
-    ) {
-      throw new Error('This income entry is synced with a Salary Payout. Delete the payout in the Salary module instead.');
-    }
+    const initialExistingIncome = memoryState.incomes.find(i => i.id === id);
+    const linkedDebtId = resolveLinkedDebtId(initialExistingIncome);
 
-    const ctx = await requirePersistenceContext();
+    return withOptionalDebtLock(linkedDebtId, async () => {
+      const existingIncome = memoryState.incomes.find(i => i.id === id);
+      if (
+        existingIncome?.salaryPayoutId &&
+        memoryState.salaryPayouts.some(p => p.id === existingIncome.salaryPayoutId)
+      ) {
+        throw new Error('This income entry is synced with a Salary Payout. Delete the payout in the Salary module instead.');
+      }
 
-    if (ctx.mode === 'supabase') {
-      let { data, error } = await ctx.client
-        .from('incomes')
-        .delete()
-        .eq('id', id)
-        .eq('user_id', ctx.user.id)
-        .select('id, debt_repayment_id, debt_origin_id');
+      const ctx = await requirePersistenceContext();
 
-      if (isMissingColumnError(error, 'debt_origin_id')) {
-        const retry = await ctx.client
+      if (ctx.mode === 'supabase') {
+        let { data, error } = await ctx.client
           .from('incomes')
           .delete()
           .eq('id', id)
           .eq('user_id', ctx.user.id)
-          .select('id, debt_repayment_id');
-        data = retry.data as any;
-        error = retry.error;
-      }
+          .select('id, debt_repayment_id, debt_origin_id');
 
-      if (error) {
-        throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete income.'));
-      }
-      if (!data || data.length === 0) {
-        throw new Error('Income record not found or could not be deleted.');
-      }
-
-      const deletedRepaymentId =
-        typeof data[0]?.debt_repayment_id === 'string' && data[0].debt_repayment_id.trim()
-          ? data[0].debt_repayment_id.trim()
-          : existingIncome?.debtRepaymentId;
-
-      const deletedOriginDebtId =
-        typeof data[0]?.debt_origin_id === 'string' && data[0].debt_origin_id.trim()
-          ? data[0].debt_origin_id.trim()
-          : existingIncome?.debtOriginId;
-
-      if (deletedRepaymentId) {
-        const linkedRep = memoryState.debtRepayments.find(r => r.id === deletedRepaymentId);
-        memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.id !== deletedRepaymentId);
-        if (linkedRep) {
-          const { data: debtRow } = await ctx.client
-            .from('debts')
-            .select('*')
-            .eq('id', linkedRep.debtId)
+        if (isMissingColumnError(error, 'debt_origin_id')) {
+          const retry = await ctx.client
+            .from('incomes')
+            .delete()
+            .eq('id', id)
             .eq('user_id', ctx.user.id)
-            .maybeSingle();
-          if (debtRow) {
-            const mappedDebt = mapDebtRow(debtRow);
-            memoryState.debts = memoryState.debts.map(d => (d.id === mappedDebt.id ? mappedDebt : d));
+            .select('id, debt_repayment_id');
+          data = retry.data as any;
+          error = retry.error;
+        }
+
+        if (error) {
+          throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete income.'));
+        }
+        if (!data || data.length === 0) {
+          throw new Error('Income record not found or could not be deleted.');
+        }
+
+        const deletedRepaymentId =
+          typeof data[0]?.debt_repayment_id === 'string' && data[0].debt_repayment_id.trim()
+            ? data[0].debt_repayment_id.trim()
+            : existingIncome?.debtRepaymentId;
+
+        const deletedOriginDebtId =
+          typeof data[0]?.debt_origin_id === 'string' && data[0].debt_origin_id.trim()
+            ? data[0].debt_origin_id.trim()
+            : existingIncome?.debtOriginId;
+
+        if (deletedRepaymentId) {
+          const linkedRep = memoryState.debtRepayments.find(r => r.id === deletedRepaymentId);
+          memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.id !== deletedRepaymentId);
+          if (linkedRep) {
+            const { data: debtRow } = await ctx.client
+              .from('debts')
+              .select('*')
+              .eq('id', linkedRep.debtId)
+              .eq('user_id', ctx.user.id)
+              .maybeSingle();
+            if (debtRow) {
+              const mappedDebt = mapDebtRow(debtRow);
+              memoryState.debts = memoryState.debts.map(d => (d.id === mappedDebt.id ? mappedDebt : d));
+            }
           }
         }
-      }
 
-      if (deletedOriginDebtId) {
-        memoryState.debtRepayments = memoryState.debtRepayments.filter(
-          r => r.debtId !== deletedOriginDebtId
-        );
-        memoryState.debts = memoryState.debts.filter(d => d.id !== deletedOriginDebtId);
-      }
-    } else {
-      if (existingIncome?.debtRepaymentId) {
-        const linkedRep = memoryState.debtRepayments.find(r => r.id === existingIncome.debtRepaymentId);
-        memoryState.debtRepayments = memoryState.debtRepayments.filter(
-          r => r.id !== existingIncome.debtRepaymentId
-        );
-        if (linkedRep) {
-          const totalPaid = memoryState.debtRepayments
-            .filter(r => r.debtId === linkedRep.debtId)
-            .reduce((sum, r) => sum + r.amount, 0);
-          memoryState.debts = memoryState.debts.map(d =>
-            d.id === linkedRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
+        if (deletedOriginDebtId) {
+          purgeDeletedDebtFromMemory(deletedOriginDebtId);
+        }
+      } else {
+        if (existingIncome?.debtRepaymentId) {
+          const linkedRep = memoryState.debtRepayments.find(r => r.id === existingIncome.debtRepaymentId);
+          memoryState.debtRepayments = memoryState.debtRepayments.filter(
+            r => r.id !== existingIncome.debtRepaymentId
           );
+          if (linkedRep) {
+            const totalPaid = Number((sumDebtPaidCents(linkedRep.debtId) / 100).toFixed(2));
+            memoryState.debts = memoryState.debts.map(d =>
+              d.id === linkedRep.debtId ? { ...d, status: deriveDebtStatus(d.originalAmount, totalPaid) } : d
+            );
+          }
+        }
+        if (existingIncome?.debtOriginId) {
+          purgeDeletedDebtFromMemory(existingIncome.debtOriginId);
         }
       }
-      if (existingIncome?.debtOriginId) {
-        memoryState.debtRepayments = memoryState.debtRepayments.filter(
-          r => r.debtId !== existingIncome.debtOriginId
-        );
-        memoryState.debts = memoryState.debts.filter(d => d.id !== existingIncome.debtOriginId);
-      }
-    }
 
-    memoryState.incomes = memoryState.incomes.filter(i => i.id !== id);
-    invalidateDashboardPeriodCache(true);
-    notifyListeners();
+      memoryState.incomes = memoryState.incomes.filter(i => i.id !== id);
+      invalidateDashboardPeriodCache(true);
+      notifyListeners();
+    });
   },
 
   // ATTENDANCE (Backed by public.attendance_records)
@@ -5208,11 +5248,6 @@ export const repository = {
   },
 
   async updateDebt(id: string, updates: UpdateDebtInput): Promise<DebtRecord> {
-    const existing = memoryState.debts.find(d => d.id === id);
-    if (!existing) {
-      throw new Error('Debt record not found.');
-    }
-
     if (updates.personName !== undefined && !updates.personName.trim()) {
       throw new Error('Person or lender/borrower name is required.');
     }
@@ -5223,36 +5258,43 @@ export const repository = {
       throw new Error('Please provide a valid due date.');
     }
 
-    const linkedReps = memoryState.debtRepayments.filter(r => r.debtId === id);
-    const totalPaid = linkedReps.reduce((sum, r) => sum + r.amount, 0);
-
-    if (updates.originalAmount !== undefined) {
-      if (!Number.isFinite(updates.originalAmount) || Math.round(updates.originalAmount * 100) <= 0) {
-        throw new Error('Debt amount must be greater than zero.');
+    return withDebtLock(id, async () => {
+      const existing = memoryState.debts.find(d => d.id === id);
+      if (!existing) {
+        throw new Error('Debt record not found.');
       }
-      if (Math.round(updates.originalAmount * 100) < Math.round(totalPaid * 100)) {
-        throw new Error('Debt amount cannot be reduced below the amount already paid or received.');
+
+      const linkedReps = memoryState.debtRepayments.filter(r => r.debtId === id);
+      const totalPaidCents = sumDebtPaidCents(id);
+      const totalPaid = Number((totalPaidCents / 100).toFixed(2));
+
+      if (updates.originalAmount !== undefined) {
+        if (!Number.isFinite(updates.originalAmount) || Math.round(updates.originalAmount * 100) <= 0) {
+          throw new Error('Debt amount must be greater than zero.');
+        }
+        if (Math.round(updates.originalAmount * 100) < totalPaidCents) {
+          throw new Error('Debt amount cannot be reduced below the amount already paid or received.');
+        }
       }
-    }
 
-    if (updates.direction !== undefined && updates.direction !== existing.direction && linkedReps.length > 0) {
-      throw new Error('Cannot change direction after repayments or collections have already been recorded.');
-    }
+      if (updates.direction !== undefined && updates.direction !== existing.direction && linkedReps.length > 0) {
+        throw new Error('Cannot change direction after repayments or collections have already been recorded.');
+      }
 
-    const existingType = resolveDebtType(existing);
-    if (
-      updates.direction !== undefined &&
-      updates.direction !== existing.direction &&
-      (existingType === 'cash_borrowed' || existingType === 'money_lent' || existingType === 'credit_purchase')
-    ) {
-      throw new Error('Cannot change direction for linked Money or Credit Purchase records.');
-    }
+      const existingType = resolveDebtType(existing);
+      if (
+        updates.direction !== undefined &&
+        updates.direction !== existing.direction &&
+        (existingType === 'cash_borrowed' || existingType === 'money_lent' || existingType === 'credit_purchase')
+      ) {
+        throw new Error('Cannot change direction for linked Money or Credit Purchase records.');
+      }
 
-    const nextAmount =
-      updates.originalAmount !== undefined
-        ? Number(updates.originalAmount.toFixed(2))
-        : existing.originalAmount;
-    const nextStatus = deriveDebtStatus(nextAmount, totalPaid);
+      const nextAmount =
+        updates.originalAmount !== undefined
+          ? Number(updates.originalAmount.toFixed(2))
+          : existing.originalAmount;
+      const nextStatus = deriveDebtStatus(nextAmount, totalPaid);
     const nextPersonName = updates.personName !== undefined ? updates.personName.trim() : existing.personName;
     const nextItemTitle =
       existingType === 'item_debt'
@@ -5421,8 +5463,9 @@ export const repository = {
       );
       invalidateDashboardPeriodCache(true);
     }
-    notifyListeners();
-    return updatedDebt;
+      notifyListeners();
+      return updatedDebt;
+    });
   },
 
   async archiveDebt(id: string): Promise<void> {
@@ -5515,35 +5558,7 @@ export const repository = {
         }
       }
 
-      const removedReps = memoryState.debtRepayments.filter(r => r.debtId === id);
-      const removedRepIds = new Set(removedReps.map(r => r.id));
-      const removedExpenseIds = new Set(
-        removedReps.map(r => r.linkedExpenseId).filter((v): v is string => Boolean(v))
-      );
-      if (existing.originExpenseId) {
-        removedExpenseIds.add(existing.originExpenseId);
-      }
-      const removedIncomeIds = new Set(
-        removedReps.map(r => r.linkedIncomeId).filter((v): v is string => Boolean(v))
-      );
-      if (existing.originIncomeId) {
-        removedIncomeIds.add(existing.originIncomeId);
-      }
-
-      memoryState.debtRepayments = memoryState.debtRepayments.filter(r => r.debtId !== id);
-      memoryState.expenses = memoryState.expenses.filter(
-        e =>
-          !removedExpenseIds.has(e.id) &&
-          e.debtOriginId !== id &&
-          (!e.debtRepaymentId || !removedRepIds.has(e.debtRepaymentId))
-      );
-      memoryState.incomes = memoryState.incomes.filter(
-        i =>
-          !removedIncomeIds.has(i.id) &&
-          i.debtOriginId !== id &&
-          (!i.debtRepaymentId || !removedRepIds.has(i.debtRepaymentId))
-      );
-      memoryState.debts = memoryState.debts.filter(d => d.id !== id);
+      purgeDeletedDebtFromMemory(id, existing);
       invalidateDashboardPeriodCache(true);
       notifyListeners();
     });
@@ -5604,10 +5619,9 @@ export const repository = {
         }
       }
 
-      const existingPaid = memoryState.debtRepayments
-        .filter(r => r.debtId === targetDebt.id)
-        .reduce((sum, r) => sum + r.amount, 0);
-      const remainingCents = Math.round((targetDebt.originalAmount - existingPaid) * 100);
+      const existingPaidCents = sumDebtPaidCents(targetDebt.id);
+      const originalCents = Math.round((Number(targetDebt.originalAmount) || 0) * 100);
+      const remainingCents = originalCents - existingPaidCents;
       const txCents = Math.round(roundedAmount * 100);
 
       if (txCents > remainingCents) {
@@ -5735,7 +5749,7 @@ export const repository = {
         createdAt: getTodayString()
       };
 
-      const nextPaid = Number((existingPaid + roundedAmount).toFixed(2));
+      const nextPaid = Number(((existingPaidCents + txCents) / 100).toFixed(2));
       const updatedDebt: DebtRecord = {
         ...targetDebt,
         status: deriveDebtStatus(targetDebt.originalAmount, nextPaid),
@@ -5758,12 +5772,17 @@ export const repository = {
   },
 
   async deleteDebtRepayment(repaymentId: string): Promise<void> {
-    const targetRep = memoryState.debtRepayments.find(r => r.id === repaymentId);
-    if (!targetRep) {
+    const initialTargetRep = memoryState.debtRepayments.find(r => r.id === repaymentId);
+    if (!initialTargetRep) {
       throw new Error('Debt transaction not found.');
     }
 
-    return withDebtLock(targetRep.debtId, async () => {
+    return withDebtLock(initialTargetRep.debtId, async () => {
+      const targetRep = memoryState.debtRepayments.find(r => r.id === repaymentId);
+      if (!targetRep) {
+        throw new Error('Debt transaction not found.');
+      }
+
       const ctx = await requirePersistenceContext();
 
       if (ctx.mode === 'supabase') {
@@ -5814,9 +5833,7 @@ export const repository = {
         i => i.id !== targetRep.linkedIncomeId && i.debtRepaymentId !== repaymentId
       );
 
-      const remainingPaid = memoryState.debtRepayments
-        .filter(r => r.debtId === targetRep.debtId)
-        .reduce((sum, r) => sum + r.amount, 0);
+      const remainingPaid = Number((sumDebtPaidCents(targetRep.debtId) / 100).toFixed(2));
       memoryState.debts = memoryState.debts.map(d =>
         d.id === targetRep.debtId
           ? { ...d, status: deriveDebtStatus(d.originalAmount, remainingPaid) }

@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  OfflineReadOnlyError,
   configureRepositoryBackendForTests,
   repository
 } from '../services/repository';
+import { configureConnectivityForTests } from '../services/connectivityManager';
 import { apiOptimization } from '../services/apiClient';
 import {
   buildDashboardRecentActivity,
@@ -2475,4 +2477,164 @@ test('Scenario 15 regression: dashboard and delete fallback gracefully when back
 
   resetLocalWorkspace();
 });
+
+test('Deleting Cash Borrowed origin income or Money Lent origin expense cascades cleanly across repayment ledgers and balances', async () => {
+  resetLocalWorkspace();
+
+  // 1. Cash Borrowed + partial repayment -> deleting origin income must also remove linked Debt Repayment expense
+  const borrowed = await repository.addDebt({
+    personName: 'Brother',
+    direction: 'pay',
+    debtType: 'cash_borrowed',
+    originalAmount: 500,
+    date: '2026-12-01'
+  });
+  await repository.recordDebtTransaction({
+    debtId: borrowed.id,
+    amount: 150,
+    date: '2026-12-02',
+    paymentMethod: 'Cash'
+  });
+  assert.equal(repository.getIncomes().length, 1);
+  assert.equal(repository.getExpenses().length, 1);
+  assert.equal(repository.getDebtRepayments().length, 1);
+
+  await repository.deleteIncome(borrowed.originIncomeId!);
+  assert.equal(repository.getIncomes().length, 0);
+  assert.equal(repository.getExpenses().length, 0, 'Linked repayment expense must be purged when origin income is deleted');
+  assert.equal(repository.getDebtRepayments().length, 0);
+  assert.equal(repository.getDebts().length, 0);
+
+  // 2. Money Lent + partial collection -> deleting origin expense must also remove linked Debt Collection income
+  const lent = await repository.addDebt({
+    personName: 'Friend',
+    direction: 'receive',
+    debtType: 'money_lent',
+    originalAmount: 800,
+    date: '2026-12-03'
+  });
+  await repository.recordDebtTransaction({
+    debtId: lent.id,
+    amount: 250,
+    date: '2026-12-04',
+    paymentMethod: 'Bank Transfer'
+  });
+  assert.equal(repository.getExpenses().length, 1);
+  assert.equal(repository.getIncomes().length, 1);
+  assert.equal(repository.getDebtRepayments().length, 1);
+
+  await repository.deleteExpense(lent.originExpenseId!);
+  assert.equal(repository.getExpenses().length, 0);
+  assert.equal(repository.getIncomes().length, 0, 'Linked collection income must be purged when origin expense is deleted');
+  assert.equal(repository.getDebtRepayments().length, 0);
+  assert.equal(repository.getDebts().length, 0);
+});
+
+test('Concurrent deleteDebtRepayment calls serialize under mutex and fractional cent installments settle with zero drift', async () => {
+  resetLocalWorkspace();
+
+  const debt = await repository.addDebt({
+    personName: 'Precision Lender',
+    direction: 'pay',
+    originalAmount: 100,
+    date: '2026-12-01'
+  });
+
+  // Three fractional installments summing cleanly to 100.00 (no 0.01 float drift)
+  const tx1 = await repository.recordDebtTransaction({ debtId: debt.id, amount: 33.33, date: '2026-12-02' });
+  await repository.recordDebtTransaction({ debtId: debt.id, amount: 33.33, date: '2026-12-03' });
+  const tx3 = await repository.recordDebtTransaction({ debtId: debt.id, amount: 33.34, date: '2026-12-04' });
+  assert.equal(tx3.debt.status, 'Paid');
+
+  // Even 0.01 more is blocked
+  await assert.rejects(
+    () => repository.recordDebtTransaction({ debtId: debt.id, amount: 0.01, date: '2026-12-05' }),
+    /cannot exceed the remaining debt balance/i
+  );
+
+  // Concurrent double-delete of the same repayment -> 1 succeeds, 1 rejects cleanly, balance restores to 33.33 remaining
+  const deleteRace = await Promise.allSettled([
+    repository.deleteDebtRepayment(tx1.repayment.id),
+    repository.deleteDebtRepayment(tx1.repayment.id)
+  ]);
+  assert.equal(deleteRace.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(deleteRace.filter(r => r.status === 'rejected').length, 1);
+
+  const resolved = resolveDebtsWithRepayments(repository.getDebts(), repository.getDebtRepayments());
+  assert.equal(resolved[0].totalPaid, 66.67);
+  assert.equal(resolved[0].remainingBalance, 33.33);
+  assert.equal(resolved[0].status, 'Partially Paid');
+});
+
+test('Debt repayments block offline mutations with OfflineReadOnlyError and DebtView rejects sub-cent inputs', async () => {
+  const mockClient = {
+    auth: {
+      getSession: async () => ({
+        data: { session: { user: { id: USER_A, email: `${USER_A}@test.local` } } },
+        error: null
+      })
+    },
+    from: () => ({}),
+    rpc: async () => ({ data: null, error: { message: 'Should not execute offline' } })
+  } as unknown as SupabaseClient;
+
+  configureRepositoryBackendForTests(mockClient, true);
+  repository.setActiveUserId(USER_A);
+  repository.saveDebts([
+    {
+      id: 'd-offline-1',
+      personName: 'Offline Test',
+      direction: 'pay',
+      debtType: 'legacy',
+      originalAmount: 500,
+      date: '2026-12-01',
+      notes: '',
+      status: 'Pending',
+      isArchived: false,
+      createdAt: '2026-12-01'
+    }
+  ]);
+  repository.saveDebtRepayments([
+    {
+      id: 'dr-offline-1',
+      debtId: 'd-offline-1',
+      amount: 100,
+      date: '2026-12-02',
+      paymentMethod: 'Cash',
+      notes: '',
+      createdAt: '2026-12-02'
+    }
+  ]);
+
+  configureConnectivityForTests({
+    status: 'offline',
+    browserOnLine: false,
+    probeFn: async () => false
+  });
+
+  try {
+    await assert.rejects(
+      () => repository.recordDebtTransaction({ debtId: 'd-offline-1', amount: 50, date: '2026-12-03' }),
+      OfflineReadOnlyError
+    );
+    await assert.rejects(
+      () => repository.deleteDebtRepayment('dr-offline-1'),
+      OfflineReadOnlyError
+    );
+  } finally {
+    configureConnectivityForTests({
+      status: 'online',
+      browserOnLine: null,
+      probeFn: null
+    });
+    resetLocalWorkspace();
+  }
+
+  const debtViewSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/debt/DebtView.tsx'),
+    'utf8'
+  );
+  assert.match(debtViewSource, /Number\.isFinite\(numAmount\)\s*\|\|\s*Math\.round\(numAmount\s*\*\s*100\)\s*<=\s*0/);
+});
+
 

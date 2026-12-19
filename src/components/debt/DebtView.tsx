@@ -390,7 +390,7 @@ export const DebtView: React.FC = () => {
     }
 
     const numAmount = parseFloat(amount);
-    if (!amount || isNaN(numAmount) || numAmount <= 0) {
+    if (!amount || !Number.isFinite(numAmount) || Math.round(numAmount * 100) <= 0) {
       setDebtFormError('Debt amount must be greater than zero.');
       return;
     }
@@ -499,7 +499,7 @@ export const DebtView: React.FC = () => {
     }
 
     const numAmount = parseFloat(txAmount);
-    if (!txAmount || isNaN(numAmount) || numAmount <= 0) {
+    if (!txAmount || !Number.isFinite(numAmount) || Math.round(numAmount * 100) <= 0) {
       setTxError('Transaction amount must be greater than zero.');
       return;
     }
@@ -1598,7 +1598,12 @@ export const DebtView: React.FC = () => {
       {/* Debt Details & Repayment/Collection Modal */}
       <Modal
         isOpen={selectedDebtItem !== null}
-        onClose={() => { if (!isTxSubmitting) setSelectedDebtId(null); }}
+        onClose={() => {
+          if (!isTxSubmitting) {
+            setSelectedDebtId(null);
+            setTxError(null);
+          }
+        }}
         disableClose={isTxSubmitting}
         maxWidth="xl"
         title={selectedDebtItem ? selectedDebtItem.debt.personName : 'Debt Details'}
@@ -1611,7 +1616,12 @@ export const DebtView: React.FC = () => {
           <button
             type="button"
             disabled={isTxSubmitting}
-            onClick={() => { if (!isTxSubmitting) setSelectedDebtId(null); }}
+            onClick={() => {
+              if (!isTxSubmitting) {
+                setSelectedDebtId(null);
+                setTxError(null);
+              }
+            }}
             className={SECONDARY_BUTTON_CLASS}
           >
             Close
@@ -1688,7 +1698,10 @@ export const DebtView: React.FC = () => {
                     </h4>
                     <button
                       type="button"
-                      onClick={() => setTxAmount(String(selectedDebtItem.remainingBalance))}
+                      onClick={() => {
+                        setTxAmount(String(selectedDebtItem.remainingBalance));
+                        if (txError) setTxError(null);
+                      }}
                       className="text-xs font-medium text-[#0071e3] hover:underline cursor-pointer"
                     >
                       Fill remaining ({formatCurrency(selectedDebtItem.remainingBalance, currency)})
@@ -1722,7 +1735,10 @@ export const DebtView: React.FC = () => {
                         required
                         placeholder="0.00"
                         value={txAmount}
-                        onChange={(e) => setTxAmount(e.target.value)}
+                        onChange={(e) => {
+                          setTxAmount(e.target.value);
+                          if (txError) setTxError(null);
+                        }}
                         className={MONO_INPUT_CLASS}
                       />
                     </div>
