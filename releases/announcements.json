@@ -121,6 +121,17 @@
       "status": "draft",
       "preparedAt": "2026-12-19T00:05:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-19-voice-quota-diagnostics",
+      "versionNumber": null,
+      "title": "Voice AI Service Diagnostics & Reliability",
+      "description": "Improved server-side AI quota dependency error handling and automated Voice pipeline verification across Malayalam and English transcription, assistant responses, and audio playback.",
+      "updateType": "Feature Improved",
+      "changelogDetails": "- Improved server-side diagnostics when AI daily quota checks fail or encounter missing database dependencies while preserving fail-closed access protection.\n- Added full automated end-to-end verification across Voice transcription, assistant reasoning, Gemini speech synthesis, and quota limits for both Malayalam and English.",
+      "status": "draft",
+      "preparedAt": "2026-12-19T08:23:00.000Z",
+      "publishedAt": null
     }
   ]
 }

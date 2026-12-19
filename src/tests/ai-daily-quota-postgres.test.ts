@@ -14,6 +14,13 @@ import {
   enforceAiRateLimit,
   resetAiRateLimitBucketsForTests
 } from '../../api/_lib/httpSecurity.js';
+import { TTS_MODEL } from '../../api/_lib/gemini.js';
+import {
+  encodeBytesToBase64,
+  validateAndPrepareTtsAudio,
+  wrapRawPcmAsWav
+} from '../services/ai/voiceUtils.js';
+import { VoiceController, VoiceStateSnapshot } from '../services/ai/voiceController.js';
 
 const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const USER_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -194,6 +201,69 @@ test('AI Daily Quota PostgreSQL RLS & Atomic SECURITY DEFINER RPC Suite', async 
         ),
       /Invalid AI endpoint identifier/i
     );
+
+    await assert.rejects(
+      () =>
+        asRoleUser(db, 'authenticated', null, () =>
+          db.query('SELECT * FROM public.xos_consume_ai_daily_quota($1)', ['assistant'])
+        ),
+      /Authentication required/i
+    );
+  });
+
+  await t.test('Verifies RLS, fixed search_path, single overload, cross-user read isolation, and idempotent migration re-apply', async () => {
+    const crossUserRows = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ user_id: string }>(
+        'SELECT user_id FROM public.ai_daily_usage WHERE user_id = $1',
+        [USER_B]
+      )
+    );
+    assert.strictEqual(crossUserRows.rows.length, 0);
+
+    const meta = await db.query<{
+      rls_enabled: boolean;
+      overload_count: string;
+      security_definer: boolean;
+      proconfig: string[] | null;
+      public_exec: boolean;
+      anon_exec: boolean;
+      auth_exec: boolean;
+    }>(`
+      SELECT
+        c.relrowsecurity AS rls_enabled,
+        (SELECT COUNT(*)::text FROM pg_proc p2 JOIN pg_namespace n2 ON n2.oid = p2.pronamespace WHERE n2.nspname = 'public' AND p2.proname = 'xos_consume_ai_daily_quota') AS overload_count,
+        p.prosecdef AS security_definer,
+        p.proconfig,
+        has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
+        has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_exec,
+        has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_exec
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_proc p ON p.pronamespace = n.oid AND p.proname = 'xos_consume_ai_daily_quota'
+      WHERE n.nspname = 'public' AND c.relname = 'ai_daily_usage'
+    `);
+    assert.strictEqual(meta.rows[0]?.rls_enabled, true);
+    assert.strictEqual(meta.rows[0]?.overload_count, '1');
+    assert.strictEqual(meta.rows[0]?.security_definer, true);
+    assert.ok(meta.rows[0]?.proconfig?.some(cfg => cfg.startsWith('search_path=')));
+    assert.strictEqual(meta.rows[0]?.public_exec, false);
+    assert.strictEqual(meta.rows[0]?.anon_exec, false);
+    assert.strictEqual(meta.rows[0]?.auth_exec, true);
+
+    // Null p_endpoint default works and migration script re-runs idempotently
+    const migrationSql = fs.readFileSync(
+      path.join(process.cwd(), 'supabase/migrations/20261210_ai_daily_quota.sql'),
+      'utf8'
+    );
+    await db.exec(migrationSql);
+
+    const nullEndpoint = await asRoleUser(db, 'authenticated', USER_B, () =>
+      db.query<{ allowed: boolean; used_count: number }>(
+        'SELECT allowed, used_count FROM public.xos_consume_ai_daily_quota(NULL)'
+      )
+    );
+    assert.strictEqual(nullEndpoint.rows[0]?.allowed, true);
+    assert.strictEqual(nullEndpoint.rows[0]?.used_count, 2);
   });
 });
 
@@ -343,5 +413,353 @@ test('AI Endpoints Daily Quota Enforcement & Per-Minute Rate Limit Preservation'
       globalHeaders.find((h: any) => h.key === 'Content-Security-Policy')?.value || '';
     assert.ok(csp.includes("script-src 'self' https://challenges.cloudflare.com"));
     assert.ok(csp.includes('frame-src https://challenges.cloudflare.com'));
+  });
+});
+
+test('End-to-End Voice Flow with PGlite Quota Backend (Missing RPC Fail-Closed, Malayalam, English & Exhaustion)', async (t) => {
+  const originalEnv = process.env;
+  let db!: PGlite;
+
+  t.beforeEach(async () => {
+    process.env = { ...originalEnv };
+    clearAuthVerificationCacheForTests();
+    resetAiRateLimitBucketsForTests();
+    process.env.NODE_ENV = 'production';
+    process.env.SUPABASE_URL = 'https://example.supabase.co';
+    process.env.SUPABASE_ANON_KEY = 'anon-key';
+    process.env.GROQ_API_KEY = 'test-groq-key';
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+    db = await bootstrapQuotaPostgres();
+  });
+
+  t.afterEach(() => {
+    process.env = originalEnv;
+    clearAuthVerificationCacheForTests();
+    resetAiRateLimitBucketsForTests();
+  });
+
+  const authFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ id: USER_A }), { status: 200 });
+
+  const makeValidWavB64 = () => {
+    const pcm = new Uint8Array(512);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = (i * 13) % 251;
+    return encodeBytesToBase64(wrapRawPcmAsWav(pcm, 16000));
+  };
+
+  const makePgliteQuotaFetch = (userId: string): typeof fetch => {
+    return async (_url, init) => {
+      const bodyObj = JSON.parse(String(init?.body || '{}')) as { p_endpoint?: string };
+      const res = await asRoleUser(db, 'authenticated', userId, () =>
+        db.query<{
+          allowed: boolean;
+          used_count: number;
+          remaining_count: number;
+          daily_limit: number;
+          reset_at: string;
+        }>('SELECT * FROM public.xos_consume_ai_daily_quota($1)', [bodyObj.p_endpoint ?? null])
+      );
+      return new Response(JSON.stringify(res.rows), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    };
+  };
+
+  await t.test('Fails closed with 503 before migration (404 PGRST202) without calling Groq or Gemini', async () => {
+    let providerCalls = 0;
+    const missingRpcFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          code: 'PGRST202',
+          message: 'Could not find the function public.xos_consume_ai_daily_quota(p_endpoint) in the schema cache'
+        }),
+        { status: 404, headers: { 'content-type': 'application/json' } }
+      );
+
+    const wavB64 = makeValidWavB64();
+    const txRes = await handleTranscribeRequest(
+      { audioBase64: wavB64, mimeType: 'audio/wav', preferredLanguage: 'ml-IN' },
+      'Bearer tok-e2e-missing',
+      {
+        fetchImpl: authFetch,
+        quotaFetchImpl: missingRpcFetch,
+        groqFetchImpl: async () => {
+          providerCalls += 1;
+          return new Response('{}', { status: 200 });
+        }
+      }
+    );
+    const speakRes = await handleSpeakRequest(
+      { text: 'ഈ മാസം ചെലവ് ₹4,500 ആണ്.' },
+      'Bearer tok-e2e-missing',
+      {
+        fetchImpl: authFetch,
+        quotaFetchImpl: missingRpcFetch,
+        createClient: () => ({
+          models: {
+            async generateContent() {
+              providerCalls += 1;
+              return {};
+            }
+          }
+        })
+      }
+    );
+
+    assert.strictEqual(txRes.status, 503);
+    assert.strictEqual(txRes.body.category, 'server_error');
+    assert.strictEqual(speakRes.status, 503);
+    assert.strictEqual(speakRes.body.category, 'server_error');
+    assert.strictEqual(providerCalls, 0);
+  });
+
+  await t.test('Completes Malayalam & English Voice E2E (transcribe -> assistant -> speak -> playback) and enforces #101 block', async () => {
+    const quotaFetch = makePgliteQuotaFetch(USER_A);
+    const wavB64 = makeValidWavB64();
+    const rawL16PcmB64 = encodeBytesToBase64(new Uint8Array(256).fill(19));
+
+    const groqFetch: typeof fetch = async (_url, init) => {
+      if (init?.body instanceof FormData) {
+        const lang = init.body.get('language');
+        if (lang === 'ml') {
+          return new Response(
+            JSON.stringify({
+              text: 'ഈ മാസം ചെലവ് എത്രയാണ്?',
+              language: 'malayalam',
+              segments: [{ no_speech_prob: 0.04 }]
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        // Simulate Groq 503 outage on en-IN to verify Gemini transcription fallback as well
+        return new Response(
+          JSON.stringify({ error: { message: 'Temporary upstream outage' } }),
+          { status: 503, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      const parsedChat = JSON.parse(String(init?.body || '{}')) as {
+        messages?: Array<{ content?: string }>;
+      };
+      const userContent = parsedChat.messages?.[parsedChat.messages.length - 1]?.content || '';
+      const isMalayalam = /[\u0D00-\u0D7F]/.test(userContent);
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: isMalayalam
+                  ? 'ഈ മാസം ആകെ ചെലവ് ₹4,500 ആണ്.'
+                  : 'Your total expenses this month are ₹4,500.'
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+
+    const geminiFactory = () => ({
+      models: {
+        async generateContent(args: { model?: string }) {
+          if (args.model === TTS_MODEL) {
+            return {
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        inlineData: {
+                          data: rawL16PcmB64,
+                          mimeType: 'audio/L16;codec=pcm;rate=24000'
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            };
+          }
+          return { text: 'How much did I spend this month?' };
+        }
+      }
+    });
+
+    // 1. Malayalam E2E: transcribe -> assistant -> speak -> VoiceController playback
+    let snap!: VoiceStateSnapshot;
+    const audioEl = {
+      src: '',
+      currentTime: 0,
+      paused: true,
+      ended: false,
+      preload: 'auto',
+      onended: null as (() => void) | null,
+      onpause: null as (() => void) | null,
+      onplaying: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+      load() {},
+      async play() {
+        this.paused = false;
+        this.ended = false;
+        this.onplaying?.();
+      },
+      pause() {
+        this.paused = true;
+        this.onpause?.();
+      }
+    };
+
+    const mlCtrl = new VoiceController({
+      initialLanguage: 'ml-IN',
+      onStateChange: (s) => {
+        snap = s;
+      },
+      onTranscriptCompleted: () => undefined,
+      adapters: {
+        createAudioContext: () => null,
+        createAudioElement: () => audioEl,
+        createObjectUrl: () => 'blob:e2e-ml-audio',
+        revokeObjectUrl: () => undefined,
+        getSpeechSynthesis: () => null,
+        synthesizeSpeech: async ({ text, languageHint }) => {
+          const res = await handleSpeakRequest(
+            { text, languageHint },
+            'Bearer tok-e2e-ok',
+            {
+              fetchImpl: authFetch,
+              quotaFetchImpl: quotaFetch,
+              createClient: geminiFactory
+            }
+          );
+          assert.strictEqual(res.status, 200);
+          return {
+            audioBase64: String(res.body.audioBase64),
+            mimeType: String(res.body.mimeType)
+          };
+        }
+      }
+    });
+
+    const mlTx = await handleTranscribeRequest(
+      { audioBase64: wavB64, mimeType: 'audio/wav', preferredLanguage: 'ml-IN' },
+      'Bearer tok-e2e-ok',
+      {
+        fetchImpl: authFetch,
+        quotaFetchImpl: quotaFetch,
+        groqFetchImpl: groqFetch,
+        createClient: geminiFactory
+      }
+    );
+    assert.strictEqual(mlTx.status, 200);
+    assert.strictEqual(mlTx.body.provider, 'groq');
+    assert.strictEqual(mlTx.body.transcript, 'ഈ മാസം ചെലവ് എത്രയാണ്?');
+
+    const mlAssistant = await handleAssistantRequest(
+      {
+        message: String(mlTx.body.transcript),
+        preferredLanguage: 'ml-IN',
+        groundedContext: { workspace: { currency: 'INR' } }
+      },
+      'Bearer tok-e2e-ok',
+      {
+        fetchImpl: authFetch,
+        quotaFetchImpl: quotaFetch,
+        groqFetchImpl: groqFetch,
+        createClient: geminiFactory
+      }
+    );
+    assert.strictEqual(mlAssistant.status, 200);
+    assert.strictEqual(mlAssistant.body.detectedLanguage, 'ml');
+
+    await mlCtrl.speakResponse(
+      String(mlAssistant.body.reply),
+      'msg-ml-1',
+      mlAssistant.body.detectedLanguage as 'ml' | 'en' | 'mixed',
+      true
+    );
+    assert.strictEqual(snap.playbackPhase, 'playing');
+    assert.strictEqual(snap.speakingMessageId, 'msg-ml-1');
+    audioEl.ended = true;
+    audioEl.onended?.();
+    assert.strictEqual(snap.playbackPhase, 'completed');
+
+    // 2. English E2E (including Gemini transcribe fallback + WAV TTS validation)
+    const enTx = await handleTranscribeRequest(
+      { audioBase64: wavB64, mimeType: 'audio/wav', preferredLanguage: 'en-IN' },
+      'Bearer tok-e2e-ok',
+      {
+        fetchImpl: authFetch,
+        quotaFetchImpl: quotaFetch,
+        groqFetchImpl: groqFetch,
+        createClient: geminiFactory
+      }
+    );
+    assert.strictEqual(enTx.status, 200);
+    assert.strictEqual(enTx.body.provider, 'gemini');
+    assert.strictEqual(enTx.body.fallbackUsed, true);
+    assert.strictEqual(enTx.body.transcript, 'How much did I spend this month?');
+
+    const enAssistant = await handleAssistantRequest(
+      {
+        message: String(enTx.body.transcript),
+        preferredLanguage: 'en-IN',
+        groundedContext: { workspace: { currency: 'INR' } }
+      },
+      'Bearer tok-e2e-ok',
+      {
+        fetchImpl: authFetch,
+        quotaFetchImpl: quotaFetch,
+        groqFetchImpl: groqFetch,
+        createClient: geminiFactory
+      }
+    );
+    assert.strictEqual(enAssistant.status, 200);
+    assert.strictEqual(enAssistant.body.detectedLanguage, 'en');
+
+    const enSpeak = await handleSpeakRequest(
+      { text: String(enAssistant.body.reply), languageHint: 'en' },
+      'Bearer tok-e2e-ok',
+      {
+        fetchImpl: authFetch,
+        quotaFetchImpl: quotaFetch,
+        createClient: geminiFactory
+      }
+    );
+    assert.strictEqual(enSpeak.status, 200);
+    const preparedWav = validateAndPrepareTtsAudio(
+      String(enSpeak.body.audioBase64),
+      String(enSpeak.body.mimeType)
+    );
+    assert.ok(preparedWav !== null);
+    assert.strictEqual(preparedWav.mimeType, 'audio/wav');
+
+    // Verify 6 requests were atomically recorded in PGlite (3 Malayalam + 3 English)
+    const countCheck = await asRoleUser(db, 'authenticated', USER_A, () =>
+      db.query<{ request_count: number }>('SELECT request_count FROM public.ai_daily_usage')
+    );
+    assert.strictEqual(countCheck.rows[0]?.request_count, 6);
+
+    // Exhaust remaining 94 calls -> 100 total -> #101 rejected by real Postgres RPC
+    for (let i = 7; i <= 100; i++) {
+      await asRoleUser(db, 'authenticated', USER_A, () =>
+        db.query('SELECT * FROM public.xos_consume_ai_daily_quota($1)', ['assistant'])
+      );
+    }
+
+    const blockedTx = await handleTranscribeRequest(
+      { audioBase64: wavB64, mimeType: 'audio/wav', preferredLanguage: 'en-IN' },
+      'Bearer tok-e2e-ok',
+      { fetchImpl: authFetch, quotaFetchImpl: quotaFetch, groqFetchImpl: groqFetch }
+    );
+    const blockedSpeak = await handleSpeakRequest(
+      { text: 'Over limit check', languageHint: 'en' },
+      'Bearer tok-e2e-ok',
+      { fetchImpl: authFetch, quotaFetchImpl: quotaFetch, createClient: geminiFactory }
+    );
+    assert.strictEqual(blockedTx.status, 429);
+    assert.strictEqual(blockedTx.body.code, 'daily_quota_exceeded');
+    assert.strictEqual(blockedSpeak.status, 429);
+    assert.strictEqual(blockedSpeak.body.code, 'daily_quota_exceeded');
+    mlCtrl.destroy();
   });
 });

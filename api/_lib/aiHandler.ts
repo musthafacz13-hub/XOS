@@ -353,11 +353,22 @@ export interface AiDailyQuotaCheckResult {
   status?: number;
   category?: AiErrorCategory;
   code?: string;
+  providerErrorCode?: string;
   reason?: string;
   usedCount?: number;
   remainingCount?: number;
   dailyLimit?: number;
   resetAt?: string;
+}
+
+function sanitizePostgrestErrorCode(rawCode: unknown, httpStatus: number): string {
+  if (typeof rawCode === 'string') {
+    const trimmed = rawCode.trim().toUpperCase();
+    if (/^[A-Z0-9_]{2,32}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return `HTTP_${httpStatus}`;
 }
 
 export async function consumeAiDailyQuota(
@@ -395,11 +406,23 @@ export async function consumeAiDailyQuota(
     });
 
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) {
+      let errJson: { code?: unknown } | null = null;
+      try {
+        const rawErrText = await response.text();
+        if (rawErrText.trim().startsWith('{')) {
+          errJson = JSON.parse(rawErrText) as { code?: unknown };
+        }
+      } catch {
+        errJson = null;
+      }
+
+      const providerErrorCode = sanitizePostgrestErrorCode(errJson?.code, response.status);
+      if (response.status === 401 || response.status === 403 || providerErrorCode === '42501') {
         return {
           allowed: false,
           status: 401,
           category: 'auth_required',
+          providerErrorCode,
           reason: 'Your session has expired. Please sign in again.'
         };
       }
@@ -407,6 +430,7 @@ export async function consumeAiDailyQuota(
         allowed: false,
         status: 503,
         category: 'server_error',
+        providerErrorCode,
         reason: 'AI service is temporarily unavailable. Please try again.'
       };
     }
@@ -437,6 +461,7 @@ export async function consumeAiDailyQuota(
         allowed: false,
         status: 503,
         category: 'server_error',
+        providerErrorCode: 'QUOTA_RPC_MALFORMED',
         reason: 'AI service is temporarily unavailable. Please try again.'
       };
     }
@@ -472,6 +497,7 @@ export async function consumeAiDailyQuota(
       allowed: false,
       status: timedOut ? 504 : 503,
       category: timedOut ? 'timeout' : 'server_error',
+      providerErrorCode: timedOut ? 'QUOTA_RPC_TIMEOUT' : 'QUOTA_RPC_NETWORK_ERROR',
       reason: timedOut
         ? 'AI is taking longer than expected. Please try again.'
         : 'AI service is temporarily unavailable. Please try again.'
@@ -1079,15 +1105,16 @@ async function prepareAssistantRequest(
     const totalDurationMs = Date.now() - startTime;
     const status = quotaCheck.status ?? 429;
     const category = quotaCheck.category ?? 'rate_limited';
-    logDiagnostic('warn', {
-      event: 'ai_daily_quota_blocked',
+    logDiagnostic(status === 429 ? 'warn' : 'error', {
+      event: status === 429 ? 'ai_daily_quota_blocked' : 'ai_daily_quota_check_failed',
       requestId,
       endpoint,
       stage: 'validation',
       authDurationMs: authCheck.authDurationMs,
       totalDurationMs,
       status,
-      errorCategory: category
+      errorCategory: category,
+      ...(quotaCheck.providerErrorCode ? { providerErrorCode: quotaCheck.providerErrorCode } : {})
     });
     return {
       kind: 'immediate',
@@ -2266,15 +2293,16 @@ export async function handleTranscribeRequest(
     const totalDurationMs = Date.now() - startTime;
     const status = quotaCheck.status ?? 429;
     const category = quotaCheck.category ?? 'rate_limited';
-    logDiagnostic('warn', {
-      event: 'ai_daily_quota_blocked',
+    logDiagnostic(status === 429 ? 'warn' : 'error', {
+      event: status === 429 ? 'ai_daily_quota_blocked' : 'ai_daily_quota_check_failed',
       requestId,
       endpoint,
       stage: 'validation',
       authDurationMs: authCheck.authDurationMs,
       totalDurationMs,
       status,
-      errorCategory: category
+      errorCategory: category,
+      ...(quotaCheck.providerErrorCode ? { providerErrorCode: quotaCheck.providerErrorCode } : {})
     });
     return {
       status,
@@ -2570,15 +2598,16 @@ export async function handleSpeakRequest(
     const totalDurationMs = Date.now() - startTime;
     const status = quotaCheck.status ?? 429;
     const category = quotaCheck.category ?? 'rate_limited';
-    logDiagnostic('warn', {
-      event: 'ai_daily_quota_blocked',
+    logDiagnostic(status === 429 ? 'warn' : 'error', {
+      event: status === 429 ? 'ai_daily_quota_blocked' : 'ai_daily_quota_check_failed',
       requestId,
       endpoint,
       stage: 'validation',
       authDurationMs: authCheck.authDurationMs,
       totalDurationMs,
       status,
-      errorCategory: category
+      errorCategory: category,
+      ...(quotaCheck.providerErrorCode ? { providerErrorCode: quotaCheck.providerErrorCode } : {})
     });
     return {
       status,
