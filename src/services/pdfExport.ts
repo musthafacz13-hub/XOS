@@ -11,6 +11,7 @@ import {
   Goal,
   DebtRecord,
   DebtRepayment,
+  AccountTransfer,
   DateFilterPreset,
   CurrencyCode
 } from '../types';
@@ -50,6 +51,7 @@ export interface PDFExportData {
   goals: Goal[];
   debts?: DebtRecord[];
   debtRepayments?: DebtRepayment[];
+  accountTransfers?: AccountTransfer[];
 }
 
 // Color tokens: pure white surface, crisp black ink, subtle grey secondary text & hairlines
@@ -119,6 +121,7 @@ export async function generateXOSReportPDF(
   } = options;
   const debtsList = Array.isArray(data.debts) ? data.debts : [];
   const debtRepaymentsList = Array.isArray(data.debtRepayments) ? data.debtRepayments : [];
+  const accountTransfersList = Array.isArray(data.accountTransfers) ? data.accountTransfers : [];
   const includeDebt = options.includeDebt ?? debtsList.length > 0;
 
   const JsPDFClass = (jsPDF as any).default || jsPDF;
@@ -159,6 +162,9 @@ export async function generateXOSReportPDF(
   const filteredDebtRepayments = filterByDate
     ? debtRepaymentsList.filter(rep => isDateInRange(rep.date, startDate, endDate))
     : debtRepaymentsList;
+  const filteredAccountTransfers = filterByDate
+    ? accountTransfersList.filter(tx => isDateInRange(tx.date, startDate, endDate))
+    : accountTransfersList;
 
   const resolvedGoals = resolveGoalsWithSavings(data.goals, data.savingsGoals);
   const archivedSavingsIds = new Set(
@@ -174,20 +180,24 @@ export async function generateXOSReportPDF(
     ).values()
   );
 
-  // Use authoritative financial totals so Credit Purchases don't inflate immediate cash outflow
-  // and direct repayments on Cash Borrowed / Credit Purchases reduce Available Balance / Net Cash Flow.
+  // Use authoritative financial totals so Credit Card / Credit Purchases don't inflate immediate cash outflow
+  // and direct repayments / transfers reduce the matching liquid account cleanly.
   const financialTotals = calculateFinancialTotals(
     filteredIncomes,
     filteredExpenses,
     uniqueSavingsGoals,
     filteredSavingsTransactions,
-    { debts: debtsList, debtRepayments: filteredDebtRepayments }
+    {
+      debts: debtsList,
+      debtRepayments: filteredDebtRepayments,
+      accountTransfers: filteredAccountTransfers
+    }
   );
   const totalIncome = financialTotals.totalIncome;
   const totalExpenses = financialTotals.totalExpenses;
   const netCashFlow = financialTotals.netCashFlow;
   const totalSavings = financialTotals.currentSavingsBalance;
-  const netPosition = financialTotals.availableBalance + totalSavings;
+  const netPosition = financialTotals.netPosition;
 
   const autoTableFn = (autoTable as unknown as { default?: typeof autoTable }).default || autoTable;
 

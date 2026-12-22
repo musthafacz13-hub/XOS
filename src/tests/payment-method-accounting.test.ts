@@ -12,6 +12,8 @@ import {
 } from '../utils/calculations';
 import { repository } from '../services/repository';
 import { CreateIncomeProposalSchema } from '../services/ai/transactionSchemas';
+import { generateXOSReportPDF } from '../services/pdfExport';
+import { DEFAULT_USER_SETTINGS } from '../data/initialData';
 import { AccountTransfer, DebtRecord, DebtRepayment, Expense, Income, SavingsGoal, SavingsTransaction } from '../types';
 
 const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -769,4 +771,65 @@ test('Scenario 12 & 13 (PostgreSQL PGlite): migration preserves legacy NULLs, bl
   } finally {
     await db.close();
   }
+});
+
+test('Scenario 14: Digital Wallet Income & Expense isolate strictly to digitalWallet and PDF Export reconciles accountTransfers', async () => {
+  const incomes = [
+    makeIncome({ amount: 2400, paymentMethod: 'Digital Wallet' }),
+    makeIncome({ amount: 1000, paymentMethod: 'Cash' })
+  ];
+  const expenses = [
+    makeExpense({ amount: 650, paymentMethod: 'Digital Wallet' }),
+    makeExpense({ amount: 900, paymentMethod: 'Credit Card' })
+  ];
+  const transfers = [
+    makeTransfer({ fromAccount: 'digital_wallet', toAccount: 'credit_card', amount: 400 })
+  ];
+
+  const totals = calculateFinancialTotals(incomes, expenses, [], [], {
+    accountTransfers: transfers
+  });
+
+  // Cash: 1000; Bank: 0; Digital Wallet: 2400 - 650 - 400 = 1350; CC Outstanding: 900 - 400 = 500
+  assert.equal(totals.accountBalances.cash, 1000);
+  assert.equal(totals.accountBalances.bank, 0);
+  assert.equal(totals.accountBalances.digitalWallet, 1350);
+  assert.equal(totals.accountBalances.creditCardOutstanding, 500);
+  assert.equal(totals.availableBalance, 2350);
+  assert.equal(totals.creditCardRepaymentOutflow, 400);
+  assert.equal(totals.totalExpenses, 1550);
+  assert.equal(totals.netPosition, 1850); // 2350 available - 500 unpaid CC
+  assertReconciliationInvariants(totals);
+
+  // Editing an existing unassigned income's title must preserve undefined paymentMethod
+  repository.clearAllData();
+  const legacyInc = await repository.addIncome({
+    title: 'Legacy Bonus',
+    amount: 500,
+    source: 'Salary',
+    date: '2026-12-01'
+  });
+  assert.equal(legacyInc.paymentMethod, undefined);
+  await repository.updateIncome(legacyInc.id, { title: 'Legacy Bonus (Updated)' });
+  assert.equal(repository.getIncomes()[0].paymentMethod, undefined);
+
+  // PDF Export renders Net Position 1,850 (2,350 liquid - 500 unpaid Credit Card after 400 transfer)
+  const pdfBlob = await generateXOSReportPDF(
+    {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
+      incomes,
+      expenses,
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals: [],
+      savingsTransactions: [],
+      goals: [],
+      accountTransfers: transfers
+    },
+    { datePreset: 'all' }
+  );
+  const pdfText = new TextDecoder('latin1').decode(new Uint8Array(await pdfBlob.arrayBuffer()));
+  assert.ok(pdfText.includes('$1,850'), 'PDF Net Position must equal $1,850 after CC outstanding and transfer');
+
+  repository.clearAllData();
 });
