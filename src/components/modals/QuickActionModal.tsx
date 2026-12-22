@@ -5,6 +5,8 @@ import { useXOSData } from '../../hooks/useXOSData';
 import {
   AttendanceDayType,
   ExpenseCategory,
+  INCOME_PAYMENT_METHODS,
+  IncomePaymentMethod,
   IncomeSource,
   PaymentMethod,
   SelectableAttendanceStatus
@@ -63,6 +65,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const [incomeSource, setIncomeSource] = useState<IncomeSource>(() => data.settings.customIncomeSources[0] || 'Other');
   const [incomeDate, setIncomeDate] = useState(getTodayString());
   const [incomeTime, setIncomeTime] = useState(() => new Date().toTimeString().slice(0, 5));
+  const [incomePaymentMethod, setIncomePaymentMethod] = useState<IncomePaymentMethod>('Cash');
   const [incomeNotes, setIncomeNotes] = useState('');
 
   // Attendance State
@@ -143,6 +146,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
       setIncomeSource(incomeSources[0] || 'Other');
       setIncomeDate(nowToday);
       setIncomeTime(nowTime);
+      setIncomePaymentMethod('Cash');
       setIncomeNotes('');
       setAttDate(getIstTodayString());
       setAttStatus('Present');
@@ -253,6 +257,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
         source: incomeSource,
         date: incomeDate,
         time: incomeTime,
+        paymentMethod: incomePaymentMethod,
         notes: incomeNotes.trim()
       });
       onClose();
@@ -574,16 +579,30 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className={LABEL_CLASS}>Notes</label>
-              <input
-                type="text"
-                maxLength={500}
-                placeholder="Additional details"
-                value={incomeNotes}
-                onChange={(e) => setIncomeNotes(e.target.value)}
-                className={INPUT_CLASS}
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className={LABEL_CLASS}>Payment Method</label>
+                <select
+                  value={incomePaymentMethod}
+                  onChange={(e) => setIncomePaymentMethod(e.target.value as IncomePaymentMethod)}
+                  className={SELECT_CLASS}
+                >
+                  {INCOME_PAYMENT_METHODS.map((pm) => (
+                    <option key={pm} value={pm}>{pm}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={LABEL_CLASS}>Notes</label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  placeholder="Additional details"
+                  value={incomeNotes}
+                  onChange={(e) => setIncomeNotes(e.target.value)}
+                  className={INPUT_CLASS}
+                />
+              </div>
             </div>
 
             <div className="pt-3 flex justify-end gap-2 border-t border-black/[0.06]">

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  AccountTransfer,
   AttendanceDayType,
   AttendanceRecord,
   AttendanceStatus,
@@ -16,11 +17,13 @@ import {
   DebtType,
   Expense,
   ExpenseCategory,
+  FinancialAccountKey,
   Goal,
   GoalPriority,
   GoalStatus,
   Income,
   IncomeSource,
+  LiquidAccountKey,
   PaymentMethod,
   RecordDebtTransactionInput,
   RecurrenceFrequency,
@@ -44,7 +47,15 @@ import {
   normalizeDbTime,
   utcTimestampToLocalDate
 } from '../utils/formatters';
-import { calculateDailyEarnedSalary, deriveDebtStatus, resolveAttendanceDayType, resolveDebtType } from '../utils/calculations';
+import {
+  calculateDailyEarnedSalary,
+  calculateFinancialTotals,
+  deriveDebtStatus,
+  isCreditCardPaymentMethod,
+  resolveAttendanceDayType,
+  resolveDebtType,
+  sanitizeIncomePaymentMethod
+} from '../utils/calculations';
 import { isSafeExternalUrl, sanitizeDatabaseErrorMessage } from '../utils/authValidation';
 import { DashboardDateFilterPreset, resolveDashboardQueryBounds } from '../utils/dateRangeFilter';
 import { supabase, isSupabaseConfigured } from './supabase';
@@ -150,6 +161,7 @@ interface InMemoryState {
   salaryPayouts: SalaryPayout[];
   debts: DebtRecord[];
   debtRepayments: DebtRepayment[];
+  accountTransfers: AccountTransfer[];
   fetchErrors: FetchTableError[];
 }
 
@@ -175,6 +187,7 @@ const memoryState: InMemoryState = {
   salaryPayouts: [],
   debts: [],
   debtRepayments: [],
+  accountTransfers: [],
   fetchErrors: []
 };
 
@@ -218,6 +231,7 @@ const getCachedSavingsTransactions = createCachedArrayGetter(() => memoryState.s
 const getCachedSalaryPayouts = createCachedArrayGetter(() => memoryState.salaryPayouts);
 const getCachedDebts = createCachedArrayGetter(() => memoryState.debts);
 const getCachedDebtRepayments = createCachedArrayGetter(() => memoryState.debtRepayments);
+const getCachedAccountTransfers = createCachedArrayGetter(() => memoryState.accountTransfers);
 
 const SUPABASE_BACKEND_STATUS = {
   isBackendConfigured: true,
@@ -248,7 +262,8 @@ function markCoreRefsSynced() {
     savingsTransactions: memoryState.savingsTransactions,
     salaryPayouts: memoryState.salaryPayouts,
     debts: memoryState.debts,
-    debtRepayments: memoryState.debtRepayments
+    debtRepayments: memoryState.debtRepayments,
+    accountTransfers: memoryState.accountTransfers
   };
 }
 
@@ -264,7 +279,8 @@ function haveCoreRefsChanged(): boolean {
     lastSyncedCoreRefs.savingsTransactions !== memoryState.savingsTransactions ||
     lastSyncedCoreRefs.salaryPayouts !== memoryState.salaryPayouts ||
     lastSyncedCoreRefs.debts !== memoryState.debts ||
-    lastSyncedCoreRefs.debtRepayments !== memoryState.debtRepayments
+    lastSyncedCoreRefs.debtRepayments !== memoryState.debtRepayments ||
+    lastSyncedCoreRefs.accountTransfers !== memoryState.accountTransfers
   );
 }
 
@@ -371,9 +387,26 @@ const EXPENSE_DASHBOARD_COLUMNS =
 const EXPENSE_DASHBOARD_LEGACY_COLUMNS =
   'id, user_id, title, amount, category, expense_date, expense_time, payment_method, notes, is_recurring, recurrence_frequency, recurrence_end_date, source_note_id, debt_repayment_id, created_at';
 const INCOME_DASHBOARD_COLUMNS =
+  'id, user_id, title, amount, source, income_date, income_time, payment_method, notes, salary_payout_id, debt_repayment_id, debt_origin_id, created_at';
+const INCOME_DASHBOARD_NO_PM_COLUMNS =
   'id, user_id, title, amount, source, income_date, income_time, notes, salary_payout_id, debt_repayment_id, debt_origin_id, created_at';
 const INCOME_DASHBOARD_LEGACY_COLUMNS =
   'id, user_id, title, amount, source, income_date, income_time, notes, salary_payout_id, debt_repayment_id, created_at';
+
+function isMissingRelationError(error: unknown, relationName?: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown };
+  const code = String(errObj.code || '').trim();
+  const text = `${String(errObj.message || '')} ${String(errObj.details || '')} ${String(errObj.hint || '')}`.toLowerCase();
+  const isMissing =
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    (text.includes('relation') && text.includes('does not exist')) ||
+    (text.includes('could not find the table') && text.includes('schema cache'));
+  if (!isMissing) return false;
+  if (!relationName) return true;
+  return text.includes(relationName.toLowerCase());
+}
 
 function isMissingColumnError(error: unknown, columnName?: string): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -770,6 +803,7 @@ function applyOfflineCoreSnapshot(userId: string, snapshot: OfflineCoreSnapshot,
   memoryState.salaryPayouts = [...snapshot.salaryPayouts];
   memoryState.debts = [...snapshot.debts];
   memoryState.debtRepayments = [...snapshot.debtRepayments];
+  memoryState.accountTransfers = Array.isArray(snapshot.accountTransfers) ? [...snapshot.accountTransfers] : [];
   memoryState.fetchErrors = [];
   hydratedUserId = userId;
   lastSyncedAt = syncedAt;
@@ -788,7 +822,8 @@ function buildCurrentCoreSnapshot(): OfflineCoreSnapshot {
     savingsTransactions: memoryState.savingsTransactions,
     salaryPayouts: memoryState.salaryPayouts,
     debts: memoryState.debts,
-    debtRepayments: memoryState.debtRepayments
+    debtRepayments: memoryState.debtRepayments,
+    accountTransfers: memoryState.accountTransfers
   };
 }
 
@@ -1057,6 +1092,10 @@ function mapIncomeRow(i: any): Income {
     typeof i.debt_origin_id === 'string' && i.debt_origin_id.trim()
       ? i.debt_origin_id.trim()
       : undefined;
+  const rawPaymentMethod =
+    typeof i.payment_method === 'string' && i.payment_method.trim()
+      ? i.payment_method.trim()
+      : undefined;
   return {
     id: i.id,
     title: i.title,
@@ -1064,6 +1103,8 @@ function mapIncomeRow(i: any): Income {
     source: i.source as IncomeSource,
     date: i.income_date ?? i.date,
     time: (i.income_time ?? i.time) ? String(i.income_time ?? i.time).slice(0, 5) : undefined,
+    // Keep undefined when NULL/missing in DB so historical records remain truthfully represented.
+    paymentMethod: rawPaymentMethod ? (sanitizeIncomePaymentMethod(rawPaymentMethod) ?? (rawPaymentMethod as PaymentMethod)) : undefined,
     notes: i.notes || '',
     salaryPayoutId: i.salary_payout_id || undefined,
     debtRepaymentId,
@@ -1071,6 +1112,25 @@ function mapIncomeRow(i: any): Income {
     createdAt: i.created_at
   };
 }
+
+function mapAccountTransferRow(t: any): AccountTransfer {
+  const fromRaw = String(t.from_account || '').trim().toLowerCase();
+  const toRaw = String(t.to_account || '').trim().toLowerCase();
+  return {
+    id: t.id,
+    fromAccount: fromRaw as FinancialAccountKey,
+    toAccount: toRaw as FinancialAccountKey,
+    amount: Number(t.amount),
+    date: t.transfer_date ?? t.date,
+    time: (t.transfer_time ?? t.time) ? String(t.transfer_time ?? t.time).slice(0, 5) : undefined,
+    notes: t.notes || '',
+    idempotencyKey: t.idempotency_key || undefined,
+    createdAt: t.created_at,
+    updatedAt: t.updated_at || undefined
+  };
+}
+
+const VALID_ACCOUNT_KEYS = new Set<FinancialAccountKey>(['cash', 'bank', 'digital_wallet', 'credit_card']);
 
 function normalizeDebtDirection(val: unknown): DebtDirection {
   const raw = String(val || '').trim().toLowerCase();
@@ -1622,6 +1682,17 @@ export const repository = {
             .order('transaction_date', { ascending: false })
             .order('id', { ascending: false })
         )
+      },
+      {
+        table: 'account_transfers',
+        promise: fetchAllPaginatedRows(() =>
+          client
+            .from('account_transfers')
+            .select('*')
+            .eq('user_id', userId)
+            .order('transfer_date', { ascending: false })
+            .order('id', { ascending: false })
+        )
       }
     ] as const;
 
@@ -1779,6 +1850,33 @@ export const repository = {
     }
     if (debtRepaymentsRes.ok && Array.isArray(debtRepaymentsRes.data)) {
       memoryState.debtRepayments = debtRepaymentsRes.data.map(mapDebtRepaymentRow);
+    }
+
+    const accountTransfersSettled = settled[12];
+    if (accountTransfersSettled) {
+      if (accountTransfersSettled.status === 'fulfilled' && !accountTransfersSettled.value.error) {
+        succeededCount += 1;
+        if (Array.isArray(accountTransfersSettled.value.data)) {
+          memoryState.accountTransfers = accountTransfersSettled.value.data.map(mapAccountTransferRow);
+        }
+      } else {
+        const err =
+          accountTransfersSettled.status === 'rejected'
+            ? accountTransfersSettled.reason
+            : accountTransfersSettled.value.error;
+        if (isMissingRelationError(err, 'account_transfers')) {
+          // Graceful backward compatibility before 20261222 migration is applied on live DB.
+          memoryState.accountTransfers = [];
+        } else {
+          if (isLikelyNetworkFailureError(err)) {
+            networkFailureCount += 1;
+          }
+          partialErrors.push({
+            table: 'account_transfers',
+            message: sanitizeDatabaseErrorMessage(err, 'Database query error')
+          });
+        }
+      }
     }
 
     const defaultSettings = createDefaultSettings();
@@ -2270,16 +2368,20 @@ export const repository = {
           return { data: null, stale: true };
         }
 
-        // Graceful fallback if debt_origin_id migration has not been applied yet on backend DB
+        // Graceful fallback if debt_origin_id or payment_method migrations are not yet applied on backend DB
         const expMissingOriginCol = isMissingColumnError(expensesRes?.error, 'debt_origin_id');
         const incMissingOriginCol = isMissingColumnError(incomesRes?.error, 'debt_origin_id');
-        if (expMissingOriginCol || incMissingOriginCol) {
+        const incMissingPmCol = isMissingColumnError(incomesRes?.error, 'payment_method');
+        if (expMissingOriginCol || incMissingOriginCol || incMissingPmCol) {
+          const incFallbackCols = incMissingOriginCol
+            ? INCOME_DASHBOARD_LEGACY_COLUMNS
+            : INCOME_DASHBOARD_NO_PM_COLUMNS;
           const [expRetry, incRetry] = await Promise.all([
             expMissingOriginCol
               ? fetchAllPaginatedRows(() => buildExpensesQuery(EXPENSE_DASHBOARD_LEGACY_COLUMNS))
               : Promise.resolve(expensesRes),
-            incMissingOriginCol
-              ? fetchAllPaginatedRows(() => buildIncomesQuery(INCOME_DASHBOARD_LEGACY_COLUMNS))
+            incMissingOriginCol || incMissingPmCol
+              ? fetchAllPaginatedRows(() => buildIncomesQuery(incFallbackCols))
               : Promise.resolve(incomesRes)
           ]);
           expensesRes = expRetry;
@@ -3678,6 +3780,16 @@ export const repository = {
     if (!income.date || !isValidCalendarDateString(income.date)) {
       throw new Error('Please provide a valid income date.');
     }
+    if (income.paymentMethod !== undefined && isCreditCardPaymentMethod(income.paymentMethod)) {
+      throw new Error('Credit Card cannot be used as an income payment method. Choose Cash, Bank Transfer, or Digital Wallet.');
+    }
+    const sanitizedPaymentMethod =
+      income.paymentMethod !== undefined
+        ? sanitizeIncomePaymentMethod(income.paymentMethod)
+        : undefined;
+    if (income.paymentMethod !== undefined && !sanitizedPaymentMethod) {
+      throw new Error('Please select a valid income payment method (Cash, Bank Transfer, or Digital Wallet).');
+    }
     const roundedAmount = Number(income.amount.toFixed(2));
     const currentTime = new Date().toTimeString().slice(0, 5);
     const ctx = await requirePersistenceContext();
@@ -3737,20 +3849,32 @@ export const repository = {
         data = null;
         error = null;
         try {
-          const res = await ctx.client
+          const insertPayload: Record<string, any> = {
+            user_id: ctx.user.id,
+            title: trimmedTitle,
+            amount: roundedAmount,
+            source: income.source,
+            income_date: income.date,
+            income_time: formattedTime,
+            notes: income.notes?.trim() ? income.notes.trim() : null,
+            salary_payout_id: income.salaryPayoutId || null
+          };
+          if (sanitizedPaymentMethod) {
+            insertPayload.payment_method = sanitizedPaymentMethod;
+          }
+          let res = await ctx.client
             .from('incomes')
-            .insert({
-              user_id: ctx.user.id,
-              title: trimmedTitle,
-              amount: roundedAmount,
-              source: income.source,
-              income_date: income.date,
-              income_time: formattedTime,
-              notes: income.notes?.trim() ? income.notes.trim() : null,
-              salary_payout_id: income.salaryPayoutId || null
-            })
+            .insert(insertPayload)
             .select()
             .single();
+          if (res.error && insertPayload.payment_method && isMissingColumnError(res.error, 'payment_method')) {
+            const { payment_method: _omitted, ...legacyPayload } = insertPayload;
+            res = await ctx.client
+              .from('incomes')
+              .insert(legacyPayload)
+              .select()
+              .single();
+          }
           data = res.data;
           error = res.error;
         } catch (thrown) {
@@ -3807,6 +3931,7 @@ export const repository = {
 
     const newIncome: Income = {
       ...income,
+      paymentMethod: sanitizedPaymentMethod,
       time: income.time || currentTime,
       id: 'i_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
       createdAt: getTodayString()
@@ -3826,6 +3951,18 @@ export const repository = {
     }
     if (updates.date !== undefined && (!updates.date || !isValidCalendarDateString(updates.date))) {
       throw new Error('Please provide a valid income date.');
+    }
+    let nextPaymentMethod: Income['paymentMethod'] | undefined = undefined;
+    const hasPaymentMethodUpdate = 'paymentMethod' in updates && updates.paymentMethod !== undefined;
+    if (hasPaymentMethodUpdate) {
+      if (isCreditCardPaymentMethod(updates.paymentMethod)) {
+        throw new Error('Credit Card cannot be used as an income payment method. Choose Cash, Bank Transfer, or Digital Wallet.');
+      }
+      const sanitized = sanitizeIncomePaymentMethod(updates.paymentMethod);
+      if (!sanitized) {
+        throw new Error('Please select a valid income payment method (Cash, Bank Transfer, or Digital Wallet).');
+      }
+      nextPaymentMethod = sanitized;
     }
     const roundedAmount =
       updates.amount !== undefined ? Number(updates.amount.toFixed(2)) : undefined;
@@ -3896,19 +4033,36 @@ export const repository = {
       if (updates.time !== undefined) {
         dbPayload.income_time = normalizeDbTime(updates.time);
       }
+      if (hasPaymentMethodUpdate) dbPayload.payment_method = nextPaymentMethod;
       if (updates.notes !== undefined) dbPayload.notes = updates.notes?.trim() ? updates.notes.trim() : null;
 
       if (Object.keys(dbPayload).length === 0) {
         return;
       }
 
-      const { data, error } = await ctx.client
+      let { data, error } = await ctx.client
         .from('incomes')
         .update(dbPayload)
         .eq('id', id)
         .eq('user_id', ctx.user.id)
         .select()
         .single();
+
+      if (error && 'payment_method' in dbPayload && isMissingColumnError(error, 'payment_method')) {
+        const { payment_method: _omitted, ...legacyPayload } = dbPayload;
+        if (Object.keys(legacyPayload).length === 0) {
+          throw new Error('Income payment method update requires the latest database migration.');
+        }
+        const retry = await ctx.client
+          .from('incomes')
+          .update(legacyPayload)
+          .eq('id', id)
+          .eq('user_id', ctx.user.id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error || !data) {
         throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not update income.'));
@@ -3960,7 +4114,15 @@ export const repository = {
       return;
     }
 
-    memoryState.incomes = memoryState.incomes.map(i => (i.id === id ? { ...i, ...updates } : i));
+    memoryState.incomes = memoryState.incomes.map(i =>
+      i.id === id
+        ? {
+            ...i,
+            ...updates,
+            ...(hasPaymentMethodUpdate ? { paymentMethod: nextPaymentMethod } : {})
+          }
+        : i
+    );
     if (existingIncome?.debtRepaymentId) {
       const targetRep = memoryState.debtRepayments.find(r => r.id === existingIncome.debtRepaymentId);
       if (targetRep) {
@@ -5031,7 +5193,9 @@ export const repository = {
         ? ((expenseCategory || 'Other') as ExpenseCategory)
         : expenseCategory;
 
-    const paymentMethod: PaymentMethod = input.paymentMethod || (debtType === 'money_lent' ? 'Cash' : 'Credit Card');
+    const paymentMethod: PaymentMethod =
+      input.paymentMethod || (debtType === 'credit_purchase' ? 'Credit Card' : 'Cash');
+    const incomePaymentMethod = sanitizeIncomePaymentMethod(paymentMethod) || 'Cash';
     const currentTime = new Date().toTimeString().slice(0, 5);
     const idempotencyKey =
       input.idempotencyKey?.trim() ||
@@ -5179,6 +5343,7 @@ export const repository = {
         source: 'Debt Borrowed' as IncomeSource,
         date: input.date,
         time: currentTime,
+        paymentMethod: incomePaymentMethod,
         notes: notes || `Cash borrowed from ${personName}`,
         debtOriginId: debtId,
         createdAt: getTodayString()
@@ -5729,6 +5894,7 @@ export const repository = {
           source: 'Debt Collection' as IncomeSource,
           date: input.date,
           time: currentTime,
+          paymentMethod: sanitizeIncomePaymentMethod(paymentMethod) || 'Cash',
           notes: notes || `Debt collection from ${targetDebt.personName}`,
           debtRepaymentId: repaymentId,
           createdAt: getTodayString()
@@ -5845,6 +6011,168 @@ export const repository = {
     });
   },
 
+  // ACCOUNT TRANSFERS & CREDIT CARD REPAYMENTS (Backed by public.account_transfers)
+  getAccountTransfers(): AccountTransfer[] {
+    return getCachedAccountTransfers();
+  },
+
+  async addAccountTransfer(input: {
+    fromAccount: FinancialAccountKey;
+    toAccount: FinancialAccountKey;
+    amount: number;
+    date: string;
+    time?: string;
+    notes?: string;
+    idempotencyKey?: string;
+  }): Promise<{ transfer: AccountTransfer; idempotentReplay: boolean }> {
+    const fromAccount = input.fromAccount;
+    const toAccount = input.toAccount;
+    if (!VALID_ACCOUNT_KEYS.has(fromAccount) || !VALID_ACCOUNT_KEYS.has(toAccount)) {
+      throw new Error('Please choose valid source and destination accounts.');
+    }
+    if (fromAccount === toAccount) {
+      throw new Error('Source and destination accounts must be different.');
+    }
+    if (!Number.isFinite(input.amount) || Math.round(input.amount * 100) <= 0) {
+      throw new Error('Transfer amount must be greater than zero.');
+    }
+    if (!input.date || !isValidCalendarDateString(input.date)) {
+      throw new Error('Please provide a valid transfer date.');
+    }
+
+    const roundedAmount = Number(input.amount.toFixed(2));
+    const notes = (input.notes || '').trim().slice(0, 500);
+    const currentTime = input.time || new Date().toTimeString().slice(0, 5);
+    const trimmedIdem = input.idempotencyKey?.trim() || undefined;
+    const idempotencyKey =
+      trimmedIdem || `xfer_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (trimmedIdem) {
+      const existingReplay = memoryState.accountTransfers.find(
+        t => t.idempotencyKey === trimmedIdem
+      );
+      if (existingReplay) {
+        return { transfer: existingReplay, idempotentReplay: true };
+      }
+    }
+
+    if (toAccount === 'credit_card') {
+      const snapshot = calculateFinancialTotals(
+        memoryState.incomes,
+        memoryState.expenses,
+        memoryState.savingsGoals,
+        memoryState.savingsTransactions,
+        {
+          debts: memoryState.debts,
+          debtRepayments: memoryState.debtRepayments,
+          accountTransfers: memoryState.accountTransfers
+        }
+      );
+      const outstandingCents = Math.round(snapshot.accountBalances.creditCardOutstanding * 100);
+      const amountCents = Math.round(roundedAmount * 100);
+      if (amountCents > outstandingCents) {
+        throw new Error(
+          `Credit card repayment cannot exceed outstanding balance (${snapshot.accountBalances.creditCardOutstanding.toFixed(2)}).`
+        );
+      }
+    }
+
+    const ctx = await requirePersistenceContext();
+
+    if (ctx.mode === 'supabase') {
+      const { data: rpcResult, error: rpcError } = await ctx.client.rpc(
+        'xos_record_account_transfer',
+        {
+          p_from_account: fromAccount,
+          p_to_account: toAccount,
+          p_amount: roundedAmount,
+          p_transfer_date: input.date,
+          p_transfer_time: normalizeDbTime(currentTime),
+          p_notes: notes,
+          p_idempotency_key: idempotencyKey
+        }
+      );
+
+      if (rpcError || !rpcResult || !rpcResult.transfer) {
+        throw new Error(
+          sanitizeDatabaseErrorMessage(
+            rpcError,
+            'Database error: Could not record account transfer.'
+          )
+        );
+      }
+
+      const confirmed = mapAccountTransferRow(rpcResult.transfer);
+      memoryState.accountTransfers = [
+        confirmed,
+        ...memoryState.accountTransfers.filter(t => t.id !== confirmed.id)
+      ];
+      invalidateDashboardPeriodCache(true);
+      notifyListeners();
+      return { transfer: confirmed, idempotentReplay: Boolean(rpcResult.idempotent_replay) };
+    }
+
+    const created: AccountTransfer = {
+      id: 'xt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      fromAccount,
+      toAccount,
+      amount: roundedAmount,
+      date: input.date,
+      time: currentTime,
+      notes,
+      idempotencyKey,
+      createdAt: getTodayString()
+    };
+    memoryState.accountTransfers = [created, ...memoryState.accountTransfers];
+    invalidateDashboardPeriodCache(true);
+    notifyListeners();
+    return { transfer: created, idempotentReplay: false };
+  },
+
+  async recordCreditCardRepayment(input: {
+    fromAccount: LiquidAccountKey;
+    amount: number;
+    date: string;
+    time?: string;
+    notes?: string;
+    idempotencyKey?: string;
+  }): Promise<{ transfer: AccountTransfer; idempotentReplay: boolean }> {
+    return this.addAccountTransfer({
+      fromAccount: input.fromAccount,
+      toAccount: 'credit_card',
+      amount: input.amount,
+      date: input.date,
+      time: input.time,
+      notes: input.notes?.trim() || 'Credit card repayment',
+      idempotencyKey: input.idempotencyKey
+    });
+  },
+
+  async deleteAccountTransfer(id: string): Promise<void> {
+    if (!id) throw new Error('Transfer ID is required.');
+    const ctx = await requirePersistenceContext();
+
+    if (ctx.mode === 'supabase') {
+      const { data, error } = await ctx.client
+        .from('account_transfers')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', ctx.user.id)
+        .select('id');
+
+      if (error) {
+        throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not delete account transfer.'));
+      }
+      if (!data || data.length === 0) {
+        throw new Error('Transfer record not found or could not be deleted.');
+      }
+    }
+
+    memoryState.accountTransfers = memoryState.accountTransfers.filter(t => t.id !== id);
+    invalidateDashboardPeriodCache(true);
+    notifyListeners();
+  },
+
   clearAllData() {
     fetchSequence += 1;
     hydratedUserId = null;
@@ -5860,6 +6188,7 @@ export const repository = {
     memoryState.salaryPayouts = [];
     memoryState.debts = [];
     memoryState.debtRepayments = [];
+    memoryState.accountTransfers = [];
     memoryState.fetchErrors = [];
     debtLockChains.clear();
     memoryState.settings = createDefaultSettings();
@@ -5921,6 +6250,7 @@ export const repository = {
       memoryState.salaryPayouts = [];
       memoryState.debts = [];
       memoryState.debtRepayments = [];
+      memoryState.accountTransfers = [];
       memoryState.fetchErrors = [];
       debtLockChains.clear();
       const freshSettings = createDefaultSettings();
@@ -5973,6 +6303,7 @@ export const repository = {
       salaryPayouts: this.getSalaryPayouts(),
       debts: this.getDebts(),
       debtRepayments: this.getDebtRepayments(),
+      accountTransfers: this.getAccountTransfers(),
       exportedAt: new Date().toISOString()
     };
     return JSON.stringify(payload, null, 2);
@@ -6041,6 +6372,8 @@ export const repository = {
       if (debts) memoryState.debts = debts;
       const debtRepayments = filterObjectArray<DebtRepayment>(data.debtRepayments, 10000);
       if (debtRepayments) memoryState.debtRepayments = debtRepayments;
+      const accountTransfers = filterObjectArray<AccountTransfer>(data.accountTransfers, 10000);
+      if (accountTransfers) memoryState.accountTransfers = accountTransfers;
 
       invalidateDashboardPeriodCache(true);
       notifyListeners();

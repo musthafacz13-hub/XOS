@@ -1,4 +1,6 @@
 import { 
+  AccountBalancesSummary,
+  AccountTransfer,
   AttendanceDayType,
   AttendanceRecord, 
   AttendanceStatus,
@@ -10,8 +12,12 @@ import {
   DebtSummary,
   DebtType,
   Expense,
+  FinancialAccountKey,
   Goal,
+  INCOME_PAYMENT_METHODS,
   Income,
+  IncomePaymentMethod,
+  LiquidAccountKey,
   PaymentMethod,
   ResolvedDebtItem,
   SalaryConfig,
@@ -361,9 +367,128 @@ export function resolveDebtType(debt: Pick<DebtRecord, 'direction' | 'debtType'>
   return 'legacy';
 }
 
+/**
+ * Documented backward-compatibility fallback for historical records created before
+ * income payment methods were stored (or with missing/unrecognized payment methods).
+ * Historical rows are NEVER silently rewritten in storage.
+ */
+export const DOCUMENTED_LEGACY_FALLBACK_ACCOUNT: LiquidAccountKey = 'cash';
+
+export function isSelectableIncomePaymentMethod(val: unknown): val is IncomePaymentMethod {
+  return (
+    typeof val === 'string' &&
+    (INCOME_PAYMENT_METHODS as readonly string[]).includes(val.trim())
+  );
+}
+
+export function sanitizeIncomePaymentMethod(
+  val: unknown
+): IncomePaymentMethod | 'Debit Card' | undefined {
+  if (val === null || val === undefined) return undefined;
+  const raw = String(val).trim();
+  if (!raw) return undefined;
+  const normalized = raw.toLowerCase();
+  if (normalized === 'cash') return 'Cash';
+  if (normalized === 'bank transfer' || normalized === 'bank') return 'Bank Transfer';
+  if (normalized === 'digital wallet' || normalized === 'wallet') return 'Digital Wallet';
+  if (normalized === 'debit card') return 'Debit Card';
+  return undefined;
+}
+
+export function isCreditCardPaymentMethod(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  return val.trim().toLowerCase() === 'credit card';
+}
+
+export function formatAccountLabel(account: FinancialAccountKey): string {
+  switch (account) {
+    case 'cash':
+      return 'Cash';
+    case 'bank':
+      return 'Bank';
+    case 'digital_wallet':
+      return 'Digital Wallet';
+    case 'credit_card':
+      return 'Credit Card';
+  }
+}
+
+export function paymentMethodToLiquidAccount(val: unknown): LiquidAccountKey {
+  const normalized = String(val || '').trim().toLowerCase();
+  if (normalized === 'bank transfer' || normalized === 'debit card' || normalized === 'bank' || normalized === 'card') {
+    return 'bank';
+  }
+  if (normalized === 'digital wallet' || normalized === 'wallet') {
+    return 'digital_wallet';
+  }
+  return DOCUMENTED_LEGACY_FALLBACK_ACCOUNT;
+}
+
+export function resolveExpenseAccount(paymentMethod: unknown): {
+  account: FinancialAccountKey;
+  usedFallback: boolean;
+} {
+  if (paymentMethod === null || paymentMethod === undefined) {
+    return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
+  }
+  const normalized = String(paymentMethod).trim().toLowerCase();
+  if (!normalized) {
+    return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
+  }
+  if (normalized === 'cash') {
+    return { account: 'cash', usedFallback: false };
+  }
+  if (normalized === 'credit card') {
+    return { account: 'credit_card', usedFallback: false };
+  }
+  if (normalized === 'debit card' || normalized === 'bank transfer') {
+    return { account: 'bank', usedFallback: false };
+  }
+  if (normalized === 'digital wallet') {
+    return { account: 'digital_wallet', usedFallback: false };
+  }
+  // Legacy shorthand 'Card' maps conservatively to Bank (debit/card account) with fallback flag.
+  if (normalized === 'card') {
+    return { account: 'bank', usedFallback: true };
+  }
+  return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
+}
+
+export function resolveIncomeAccount(paymentMethod: unknown): {
+  account: LiquidAccountKey | null;
+  usedFallback: boolean;
+} {
+  if (paymentMethod === null || paymentMethod === undefined) {
+    return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
+  }
+  const normalized = String(paymentMethod).trim().toLowerCase();
+  if (!normalized) {
+    return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
+  }
+  if (normalized === 'cash') {
+    return { account: 'cash', usedFallback: false };
+  }
+  if (normalized === 'bank transfer' || normalized === 'debit card') {
+    return { account: 'bank', usedFallback: false };
+  }
+  if (normalized === 'digital wallet') {
+    return { account: 'digital_wallet', usedFallback: false };
+  }
+  if (normalized === 'credit card') {
+    // Credit card purchases must never be treated as income.
+    return { account: null, usedFallback: false };
+  }
+  return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
+}
+
 export interface FinancialTotalsOptions {
   debts?: DebtRecord[];
   debtRepayments?: DebtRepayment[];
+  accountTransfers?: AccountTransfer[];
+}
+
+function roundMoney(value: number): number {
+  return Number((Number.isFinite(value) ? value : 0).toFixed(2));
 }
 
 export function calculateFinancialTotals(
@@ -373,12 +498,36 @@ export function calculateFinancialTotals(
   savingsTransactions: SavingsTransaction[],
   options?: FinancialTotalsOptions
 ) {
-  const totalIncome = incomes.reduce((sum, item) => sum + (item.amount || 0), 0);
-  const totalExpenses = expenses.reduce((sum, item) => sum + (item.amount || 0), 0);
+  let totalIncome = 0;
+  let incomeCash = 0;
+  let incomeBank = 0;
+  let incomeDigitalWallet = 0;
+  let legacyFallbackIncomeCount = 0;
+  let legacyFallbackIncomeTotal = 0;
+
+  for (const item of incomes) {
+    const amt = Number(item?.amount) || 0;
+    totalIncome += amt;
+    const resolved = resolveIncomeAccount(item?.paymentMethod);
+    if (resolved.usedFallback) {
+      legacyFallbackIncomeCount += 1;
+      legacyFallbackIncomeTotal += amt;
+    }
+    if (resolved.account === 'bank') {
+      incomeBank += amt;
+    } else if (resolved.account === 'digital_wallet') {
+      incomeDigitalWallet += amt;
+    } else if (resolved.account === 'cash') {
+      incomeCash += amt;
+    }
+  }
+
+  const totalExpenses = expenses.reduce((sum, item) => sum + (Number(item?.amount) || 0), 0);
 
   const debtById = new Map<string, DebtRecord>();
   const creditPurchaseDebtIds = new Set<string>();
   const originCreditExpenseIds = new Set<string>();
+  const originExpenseIdToDebtId = new Map<string, string>();
   for (const d of options?.debts || []) {
     if (!d || !d.id) continue;
     debtById.set(d.id, d);
@@ -386,71 +535,214 @@ export function calculateFinancialTotals(
       creditPurchaseDebtIds.add(d.id);
       if (d.originExpenseId) {
         originCreditExpenseIds.add(d.originExpenseId);
+        originExpenseIdToDebtId.set(d.originExpenseId, d.id);
       }
     }
   }
 
-  // Legacy credit_purchase origin expenses count toward Expense Summary immediately,
-  // while cash outflow occurs when repaid. Money Lent (money_lent) origin expenses
-  // in category 'Debt' ARE immediate cash outflows reducing Available Money.
-  const creditPurchaseExpenses = expenses
-    .filter(e => {
-      if (originCreditExpenseIds.has(e.id)) return true;
-      if (!e.debtOriginId) return false;
-      if (creditPurchaseDebtIds.has(e.debtOriginId)) return true;
-      if (!debtById.has(e.debtOriginId)) {
-        return e.category !== 'Debt';
-      }
-      return false;
-    })
-    .reduce((sum, e) => sum + (e.amount || 0), 0);
-  const cashExpenses = Math.max(0, totalExpenses - creditPurchaseExpenses);
+  let expenseCash = 0;
+  let expenseBank = 0;
+  let expenseDigitalWallet = 0;
+  let creditPurchaseExpenses = 0;
+  let standaloneCreditCardExpenses = 0;
+  let nonLiquidCreditExpenses = 0;
+  let creditCardDebtOriginCharges = 0;
+  let legacyFallbackExpenseCount = 0;
+  let legacyFallbackExpenseTotal = 0;
+  const creditCardOriginDebtIds = new Set<string>();
 
-  // cash_borrowed & legacy repayments create linked 'Debt' Expenses (already in cashExpenses).
-  // item_debt repayments stay strictly inside the Debt module without affecting Income/Expense/Cash.
-  // Only unlinked pay-direction repayments on non-item_debt records (e.g. legacy credit_purchase) count here.
-  const debtRepaymentOutflow = (options?.debtRepayments || [])
-    .filter(rep => {
-      if (!rep || rep.linkedExpenseId || rep.linkedIncomeId) return false;
-      const parentDebt = debtById.get(rep.debtId);
-      if (!parentDebt) return false;
-      if (parentDebt.direction !== 'pay') return false;
-      return resolveDebtType(parentDebt) !== 'item_debt';
-    })
-    .reduce((sum, rep) => sum + (rep.amount || 0), 0);
+  // Route every expense strictly once based on payment method and debt-origin semantics:
+  // - Legacy credit_purchase origin expenses count toward Expense Summary immediately,
+  //   while liquid outflow occurs when repaid.
+  // - Standalone Credit Card expenses count toward Expense Summary AND increase
+  //   Credit Card Outstanding WITHOUT reducing Cash, Bank, Digital Wallet, or Available Money.
+  // - Money Lent (money_lent) origin expenses in category 'Debt' ARE immediate liquid outflows
+  //   from the chosen payment method account.
+  for (const e of expenses) {
+    const amt = Number(e?.amount) || 0;
+    const isCreditPurchaseOrigin =
+      originCreditExpenseIds.has(e.id) ||
+      Boolean(
+        e.debtOriginId &&
+          (creditPurchaseDebtIds.has(e.debtOriginId) ||
+            (!debtById.has(e.debtOriginId) && e.category !== 'Debt'))
+      );
+
+    const resolved = resolveExpenseAccount(e?.paymentMethod);
+    if (resolved.usedFallback) {
+      legacyFallbackExpenseCount += 1;
+      legacyFallbackExpenseTotal += amt;
+    }
+
+    if (isCreditPurchaseOrigin) {
+      creditPurchaseExpenses += amt;
+      nonLiquidCreditExpenses += amt;
+      if (resolved.account === 'credit_card') {
+        creditCardDebtOriginCharges += amt;
+        const linkedDebtId = e.debtOriginId || originExpenseIdToDebtId.get(e.id);
+        if (linkedDebtId) {
+          creditCardOriginDebtIds.add(linkedDebtId);
+        }
+      }
+      continue;
+    }
+
+    if (resolved.account === 'credit_card') {
+      standaloneCreditCardExpenses += amt;
+      nonLiquidCreditExpenses += amt;
+      continue;
+    }
+
+    if (resolved.account === 'bank') {
+      expenseBank += amt;
+    } else if (resolved.account === 'digital_wallet') {
+      expenseDigitalWallet += amt;
+    } else {
+      expenseCash += amt;
+    }
+  }
+
+  // Backward-compatible name: liquid (non-credit-card, non-credit-purchase) operating expenses.
+  const cashExpenses = Math.max(0, totalExpenses - nonLiquidCreditExpenses);
+
+  // Route unlinked pay-direction repayments on non-item_debt records (e.g. legacy credit_purchase)
+  // to the exact liquid account used to repay them.
+  let debtRepaymentOutflow = 0;
+  let debtRepayCash = 0;
+  let debtRepayBank = 0;
+  let debtRepayDigitalWallet = 0;
+  let creditPurchaseCardRepayments = 0;
+
+  for (const rep of options?.debtRepayments || []) {
+    if (!rep || rep.linkedExpenseId || rep.linkedIncomeId) continue;
+    const parentDebt = debtById.get(rep.debtId);
+    if (!parentDebt || parentDebt.direction !== 'pay') continue;
+    const dType = resolveDebtType(parentDebt);
+    if (dType === 'item_debt') continue;
+
+    const amt = Number(rep.amount) || 0;
+    debtRepaymentOutflow += amt;
+
+    const repAccount = resolveExpenseAccount(rep.paymentMethod);
+    if (repAccount.account === 'bank') {
+      debtRepayBank += amt;
+    } else if (repAccount.account === 'digital_wallet') {
+      debtRepayDigitalWallet += amt;
+    } else {
+      debtRepayCash += amt;
+    }
+
+    if (dType === 'credit_purchase' && creditCardOriginDebtIds.has(parentDebt.id)) {
+      creditPurchaseCardRepayments += amt;
+    }
+  }
+
+  // Account transfers (including standalone Credit Card repayments):
+  // Transfers NEVER count as Income or Expense.
+  let transferInCash = 0;
+  let transferOutCash = 0;
+  let transferInBank = 0;
+  let transferOutBank = 0;
+  let transferInDigitalWallet = 0;
+  let transferOutDigitalWallet = 0;
+  let transferCreditCardRepayments = 0;
+  let transferCreditCardOut = 0;
+
+  for (const tx of options?.accountTransfers || []) {
+    if (!tx || tx.fromAccount === tx.toAccount) continue;
+    const amt = Math.max(0, Number(tx.amount) || 0);
+    if (amt <= 0) continue;
+
+    if (tx.fromAccount === 'cash') transferOutCash += amt;
+    else if (tx.fromAccount === 'bank') transferOutBank += amt;
+    else if (tx.fromAccount === 'digital_wallet') transferOutDigitalWallet += amt;
+    else if (tx.fromAccount === 'credit_card') transferCreditCardOut += amt;
+
+    if (tx.toAccount === 'cash') transferInCash += amt;
+    else if (tx.toAccount === 'bank') transferInBank += amt;
+    else if (tx.toAccount === 'digital_wallet') transferInDigitalWallet += amt;
+    else if (tx.toAccount === 'credit_card') transferCreditCardRepayments += amt;
+  }
+
+  const cashBalance = incomeCash - expenseCash - debtRepayCash + transferInCash - transferOutCash;
+  const bankBalance = incomeBank - expenseBank - debtRepayBank + transferInBank - transferOutBank;
+  const digitalWalletBalance =
+    incomeDigitalWallet - expenseDigitalWallet - debtRepayDigitalWallet + transferInDigitalWallet - transferOutDigitalWallet;
+  const totalLiquidBeforeSavings = cashBalance + bankBalance + digitalWalletBalance;
+
+  const creditCardCharges = standaloneCreditCardExpenses + creditCardDebtOriginCharges + transferCreditCardOut;
+  const creditCardRepayments = transferCreditCardRepayments + creditPurchaseCardRepayments;
+  const creditCardOutstanding = Math.max(0, creditCardCharges - creditCardRepayments);
+  const creditCardOverpayment = Math.max(0, creditCardRepayments - creditCardCharges);
 
   // Net saved in savings accounts
   const totalSavingsDeposits = savingsTransactions
     .filter(t => t.type === 'deposit')
-    .reduce((sum, t) => sum + (t.amount || 0), 0);
+    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
   const totalSavingsWithdrawals = savingsTransactions
     .filter(t => t.type === 'withdrawal')
-    .reduce((sum, t) => sum + (t.amount || 0), 0);
+    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
 
   // Current balance in savings
-  const currentSavingsBalance = savingsGoals.reduce((sum, g) => sum + (g.currentAmount || 0), 0);
+  const currentSavingsBalance = savingsGoals.reduce((sum, g) => sum + (Number(g.currentAmount) || 0), 0);
 
-  // Net Goal/Savings Allocations & Total Cash Outflow (Cash Expenses + Goal/Savings Allocations + Direct Debt Repayments)
+  // Net Goal/Savings Allocations & Total Cash Outflow:
+  // Liquid Operating Expenses + Goal/Savings Allocations + Direct Debt Repayments + Credit Card Repayments
   const netSavingsTransfer = Math.max(0, totalSavingsDeposits - totalSavingsWithdrawals);
-  const totalOutflow = cashExpenses + netSavingsTransfer + debtRepaymentOutflow;
-  // Available cash balance = Total Income - Cash Expenses - Net transferred to Savings - Direct Debt Repayments
-  const availableBalance = totalIncome - totalOutflow;
+  const creditCardRepaymentOutflow = transferCreditCardRepayments;
+  const totalOutflow = cashExpenses + netSavingsTransfer + debtRepaymentOutflow + creditCardRepaymentOutflow;
+
+  // Reconciliation identity: cash + bank + digitalWallet - netSavingsTransfer === availableBalance
+  const availableBalance = totalLiquidBeforeSavings - netSavingsTransfer;
+  const netCashFlow = totalIncome - (cashExpenses + debtRepaymentOutflow + creditCardRepaymentOutflow);
+  const netPosition = availableBalance + currentSavingsBalance - creditCardOutstanding + creditCardOverpayment;
+
+  const accountBalances: AccountBalancesSummary = {
+    cash: roundMoney(cashBalance),
+    bank: roundMoney(bankBalance),
+    digitalWallet: roundMoney(digitalWalletBalance),
+    totalLiquidBeforeSavings: roundMoney(totalLiquidBeforeSavings),
+    creditCardCharges: roundMoney(creditCardCharges),
+    creditCardRepayments: roundMoney(creditCardRepayments),
+    creditCardOutstanding: roundMoney(creditCardOutstanding),
+    creditCardOverpayment: roundMoney(creditCardOverpayment),
+    netPosition: roundMoney(netPosition)
+  };
 
   return {
-    totalIncome: Number(totalIncome.toFixed(2)),
-    totalExpenses: Number(totalExpenses.toFixed(2)),
-    cashExpenses: Number(cashExpenses.toFixed(2)),
-    creditPurchaseExpenses: Number(creditPurchaseExpenses.toFixed(2)),
-    debtRepaymentOutflow: Number(debtRepaymentOutflow.toFixed(2)),
-    totalSavingsDeposits: Number(totalSavingsDeposits.toFixed(2)),
-    totalSavingsWithdrawals: Number(totalSavingsWithdrawals.toFixed(2)),
-    netSavingsTransfer: Number(netSavingsTransfer.toFixed(2)),
-    goalAllocations: Number(netSavingsTransfer.toFixed(2)),
-    totalOutflow: Number(totalOutflow.toFixed(2)),
-    availableBalance: Number(availableBalance.toFixed(2)),
-    currentSavingsBalance: Number(currentSavingsBalance.toFixed(2)),
-    netCashFlow: Number((totalIncome - (cashExpenses + debtRepaymentOutflow)).toFixed(2))
+    totalIncome: roundMoney(totalIncome),
+    totalExpenses: roundMoney(totalExpenses),
+    cashExpenses: roundMoney(cashExpenses),
+    creditPurchaseExpenses: roundMoney(creditPurchaseExpenses),
+    standaloneCreditCardExpenses: roundMoney(standaloneCreditCardExpenses),
+    creditCardExpenses: roundMoney(nonLiquidCreditExpenses),
+    debtRepaymentOutflow: roundMoney(debtRepaymentOutflow),
+    creditCardRepaymentOutflow: roundMoney(creditCardRepaymentOutflow),
+    totalSavingsDeposits: roundMoney(totalSavingsDeposits),
+    totalSavingsWithdrawals: roundMoney(totalSavingsWithdrawals),
+    netSavingsTransfer: roundMoney(netSavingsTransfer),
+    goalAllocations: roundMoney(netSavingsTransfer),
+    totalOutflow: roundMoney(totalOutflow),
+    availableBalance: roundMoney(availableBalance),
+    currentSavingsBalance: roundMoney(currentSavingsBalance),
+    netCashFlow: roundMoney(netCashFlow),
+    netPosition: roundMoney(netPosition),
+    accountBalances,
+    legacyFallbackIncomeCount,
+    legacyFallbackIncomeTotal: roundMoney(legacyFallbackIncomeTotal),
+    legacyFallbackExpenseCount,
+    legacyFallbackExpenseTotal: roundMoney(legacyFallbackExpenseTotal)
   };
+}
+
+export function calculateAccountBalances(
+  incomes: Income[],
+  expenses: Expense[],
+  savingsGoals: SavingsGoal[] = [],
+  savingsTransactions: SavingsTransaction[] = [],
+  options?: FinancialTotalsOptions
+): AccountBalancesSummary {
+  return calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions, options).accountBalances;
 }
 
 export function calculateMonthlyExpenseTotal(

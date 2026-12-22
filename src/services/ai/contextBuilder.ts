@@ -1,4 +1,5 @@
 import {
+  AccountTransfer,
   AttendanceRecord,
   DebtRecord,
   DebtRepayment,
@@ -38,6 +39,7 @@ export interface XOSReadOnlySnapshot {
   salaryPayouts: SalaryPayout[];
   debts?: DebtRecord[];
   debtRepayments?: DebtRepayment[];
+  accountTransfers?: AccountTransfer[];
 }
 
 export interface DataAvailabilityInfo {
@@ -405,6 +407,7 @@ export function buildSelectiveXosContext(params: {
   const currentMonthInProgress = Number.isInteger(curDayNum) ? curDayNum < daysInCurrentMonth : true;
   const debtsList = params.data.debts || [];
   const debtRepaymentsList = params.data.debtRepayments || [];
+  const accountTransfersList = params.data.accountTransfers || [];
 
   const payload: Record<string, unknown> = {
     workspace: {
@@ -430,7 +433,7 @@ export function buildSelectiveXosContext(params: {
       params.data.expenses,
       activeSavingsGoals,
       params.data.savingsTransactions,
-      { debts: debtsList, debtRepayments: debtRepaymentsList }
+      { debts: debtsList, debtRepayments: debtRepaymentsList, accountTransfers: accountTransfersList }
     );
     const monthExpensesList = params.data.expenses.filter(
       e => typeof e.date === 'string' && e.date.startsWith(targetMonth)
@@ -444,12 +447,15 @@ export function buildSelectiveXosContext(params: {
     const monthDebtRepaymentsList = debtRepaymentsList.filter(
       rep => typeof rep.date === 'string' && rep.date.startsWith(targetMonth)
     );
+    const monthTransfersList = accountTransfersList.filter(
+      tx => typeof tx.date === 'string' && tx.date.startsWith(targetMonth)
+    );
     const monthTotals = calculateFinancialTotals(
       monthIncomesList,
       monthExpensesList,
       activeSavingsGoals,
       monthSavingsTxList,
-      { debts: debtsList, debtRepayments: monthDebtRepaymentsList }
+      { debts: debtsList, debtRepayments: monthDebtRepaymentsList, accountTransfers: monthTransfersList }
     );
     const monthExpenses = monthTotals.totalExpenses;
     const lastMonthExpenses = calculateMonthlyExpenseTotal(params.data.expenses, lastMonth);
@@ -482,6 +488,20 @@ export function buildSelectiveXosContext(params: {
       allTimeCreditPurchaseExpensesFormatted: fmt(globalTotals.creditPurchaseExpenses),
       allTimeDebtRepaymentOutflow: globalTotals.debtRepaymentOutflow,
       allTimeDebtRepaymentOutflowFormatted: fmt(globalTotals.debtRepaymentOutflow),
+      allTimeCreditCardExpenses: globalTotals.creditCardExpenses,
+      allTimeCreditCardExpensesFormatted: fmt(globalTotals.creditCardExpenses),
+      allTimeCreditCardRepaymentOutflow: globalTotals.creditCardRepaymentOutflow,
+      allTimeCreditCardRepaymentOutflowFormatted: fmt(globalTotals.creditCardRepaymentOutflow),
+      accountBalances: {
+        cash: globalTotals.accountBalances.cash,
+        cashFormatted: fmt(globalTotals.accountBalances.cash),
+        bank: globalTotals.accountBalances.bank,
+        bankFormatted: fmt(globalTotals.accountBalances.bank),
+        digitalWallet: globalTotals.accountBalances.digitalWallet,
+        digitalWalletFormatted: fmt(globalTotals.accountBalances.digitalWallet),
+        creditCardOutstanding: globalTotals.accountBalances.creditCardOutstanding,
+        creditCardOutstandingFormatted: fmt(globalTotals.accountBalances.creditCardOutstanding)
+      },
       allTimeGoalAllocations: globalTotals.goalAllocations,
       allTimeGoalAllocationsFormatted: fmt(globalTotals.goalAllocations),
       allTimeTotalOutflow: globalTotals.totalOutflow,
@@ -749,6 +769,7 @@ export function buildSelectiveXosContext(params: {
         amountFormatted: fmt(i.amount),
         source: i.source,
         date: i.date,
+        paymentMethod: i.paymentMethod || 'Unassigned (Cash fallback)',
         syncedFromSalaryPayout: Boolean(i.salaryPayoutId),
         linkedToDebtRepayment: Boolean(i.debtRepaymentId),
         linkedToDebtOrigin: Boolean(i.debtOriginId)
@@ -919,7 +940,7 @@ export function buildSelectiveXosContext(params: {
       params.data.expenses,
       activeSavingsGoals,
       params.data.savingsTransactions,
-      { debts: debtsList, debtRepayments: debtRepaymentsList }
+      { debts: debtsList, debtRepayments: debtRepaymentsList, accountTransfers: accountTransfersList }
     );
 
     if (modulesSet.has('goals')) {

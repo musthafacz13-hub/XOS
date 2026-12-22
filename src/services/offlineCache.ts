@@ -1,4 +1,5 @@
 import {
+  AccountTransfer,
   AttendanceRecord,
   AppUpdate,
   DebtRecord,
@@ -36,6 +37,7 @@ export interface OfflineCoreSnapshot {
   salaryPayouts: SalaryPayout[];
   debts: DebtRecord[];
   debtRepayments: DebtRepayment[];
+  accountTransfers?: AccountTransfer[];
 }
 
 export interface OfflineDashboardPeriodEntry {
@@ -224,7 +226,8 @@ function validateCacheRecord(raw: unknown, expectedUserId: string): OfflineUserC
           savingsTransactions: d.savingsTransactions,
           salaryPayouts: d.salaryPayouts,
           debts: d.debts,
-          debtRepayments: d.debtRepayments
+          debtRepayments: d.debtRepayments,
+          accountTransfers: Array.isArray(d.accountTransfers) ? d.accountTransfers : []
         }
       };
     }
@@ -548,7 +551,8 @@ export const offlineCache = {
             savingsTransactions: [...snapshot.savingsTransactions],
             salaryPayouts: [...snapshot.salaryPayouts],
             debts: [...snapshot.debts],
-            debtRepayments: [...snapshot.debtRepayments]
+            debtRepayments: [...snapshot.debtRepayments],
+            accountTransfers: Array.isArray(snapshot.accountTransfers) ? [...snapshot.accountTransfers] : []
           })
         }
       };

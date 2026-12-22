@@ -59,7 +59,7 @@ function buildInitialDraft(tx: ValidatedTransactionProposal): EditDraftState {
         category: '',
         source: tx.source,
         date: tx.date,
-        paymentMethod: 'Cash',
+        paymentMethod: tx.paymentMethod || 'Cash',
         notes: tx.notes || '',
         savingsGoalId: '',
         transactionType: 'deposit'
@@ -160,12 +160,17 @@ export const TransactionPreviewCard: React.FC<TransactionPreviewCardProps> = ({
           setLocalError('Description is required.');
           return;
         }
+        const incomePaymentMethod =
+          draft.paymentMethod === 'Bank Transfer' || draft.paymentMethod === 'Digital Wallet'
+            ? draft.paymentMethod
+            : 'Cash';
         nextCandidate = {
           intent: 'create_income',
           amount: Number(amountNum.toFixed(2)),
           source: draft.source.trim() || tx.source,
           title: cleanTitle.slice(0, 160),
           date: draft.date,
+          paymentMethod: incomePaymentMethod,
           ...(draft.notes.trim() ? { notes: draft.notes.trim().slice(0, 400) } : {})
         };
         break;

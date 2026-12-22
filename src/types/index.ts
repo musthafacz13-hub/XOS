@@ -117,6 +117,50 @@ export type ExpenseCategory =
 
 export type PaymentMethod = 'Cash' | 'Credit Card' | 'Debit Card' | 'Bank Transfer' | 'Digital Wallet';
 
+export const EXPENSE_PAYMENT_METHODS: readonly PaymentMethod[] = [
+  'Cash',
+  'Credit Card',
+  'Debit Card',
+  'Bank Transfer',
+  'Digital Wallet'
+] as const;
+
+export const INCOME_PAYMENT_METHODS = [
+  'Cash',
+  'Bank Transfer',
+  'Digital Wallet'
+] as const;
+
+export type IncomePaymentMethod = (typeof INCOME_PAYMENT_METHODS)[number];
+
+export type LiquidAccountKey = 'cash' | 'bank' | 'digital_wallet';
+export type FinancialAccountKey = LiquidAccountKey | 'credit_card';
+
+export interface AccountTransfer {
+  id: string;
+  fromAccount: FinancialAccountKey;
+  toAccount: FinancialAccountKey;
+  amount: number;
+  date: string; // YYYY-MM-DD -> DB transfer_date
+  time?: string; // HH:mm -> DB transfer_time
+  notes?: string;
+  idempotencyKey?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AccountBalancesSummary {
+  cash: number;
+  bank: number;
+  digitalWallet: number;
+  totalLiquidBeforeSavings: number;
+  creditCardCharges: number;
+  creditCardRepayments: number;
+  creditCardOutstanding: number;
+  creditCardOverpayment: number;
+  netPosition: number;
+}
+
 export type RecurrenceFrequency = 'None' | 'Daily' | 'Weekly' | 'Monthly' | 'Yearly';
 
 export interface Expense {
@@ -146,6 +190,7 @@ export interface Income {
   source: IncomeSource;
   date: string; // YYYY-MM-DD -> DB income_date
   time?: string; // HH:mm -> DB income_time
+  paymentMethod?: IncomePaymentMethod | PaymentMethod; // DB payment_method (nullable for historical records; Credit Card rejected)
   notes?: string;
   salaryPayoutId?: string; // DB salary_payout_id
   debtRepaymentId?: string; // Linked public.debt_repayments.id when created from a Debt collection

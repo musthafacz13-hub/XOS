@@ -13,7 +13,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useMonthlySuggestions } from '../../hooks/useMonthlySuggestions';
 import { useXOSData } from '../../hooks/useXOSData';
-import { DateRangeFilter } from '../../types';
+import { DateRangeFilter, LiquidAccountKey } from '../../types';
 import { shouldAutoOpenMonthlySuggestionsPopup } from '../../utils/monthlySuggestions';
 import {
   buildDashboardRecentActivity,
@@ -26,8 +26,9 @@ import {
   resolveDebtsWithRepayments,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
-import { formatCurrency, formatHumanDate, getMonthString } from '../../utils/formatters';
+import { formatCurrency, formatHumanDate, getMonthString, getTodayString } from '../../utils/formatters';
 import { formatDashboardPeriodLabel, normalizeDashboardPreset } from '../../utils/dateRangeFilter';
+import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import { EmptyState } from '../common/EmptyState';
 import { SectionErrorState, getSectionFetchError } from '../common/SectionErrorState';
 import { XOSModuleIcon } from '../icons/XOSIcons';
@@ -36,8 +37,15 @@ import { MonthlySuggestionsDashboardCard } from '../monthly-suggestions/MonthlyS
 import { MonthlySuggestionsManagerModal } from '../monthly-suggestions/MonthlySuggestionsManagerModal';
 import { MonthlySuggestionsPopupModal } from '../monthly-suggestions/MonthlySuggestionsPopupModal';
 import {
+  INPUT_CLASS,
+  LABEL_CLASS,
+  MONO_INPUT_CLASS,
   MetricCard,
+  Modal,
+  PRIMARY_BUTTON_CLASS,
   PageHeader,
+  SECONDARY_BUTTON_CLASS,
+  SELECT_CLASS,
   SectionCard,
   SUBTLE_BUTTON_CLASS
 } from '../ui';
@@ -66,6 +74,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [isMonthlyManagerOpen, setIsMonthlyManagerOpen] = useState(false);
   const [monthlyNotice, setMonthlyNotice] = useState<string | null>(null);
   const autoPromptAttemptedKeyRef = React.useRef<string | null>(null);
+  const [isPayCardOpen, setIsPayCardOpen] = useState(false);
+  const [payCardFromAccount, setPayCardFromAccount] = useState<LiquidAccountKey>('bank');
+  const [payCardAmount, setPayCardAmount] = useState('');
+  const [payCardDate, setPayCardDate] = useState(() => getTodayString());
+  const [payCardNotes, setPayCardNotes] = useState('');
+  const [payCardError, setPayCardError] = useState<string | null>(null);
+  const [isPayingCard, setIsPayingCard] = useState(false);
 
   const addedSuggestionIdsForMonth = useMemo(
     () =>
@@ -242,6 +257,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }, [periodDataMatchesActiveFilter, dashboardPeriod.data, data.debtRepayments]);
 
+  const filteredAccountTransfers = useMemo(() => {
+    if (!periodDataMatchesActiveFilter || !dashboardPeriod.data) {
+      return [];
+    }
+    return filterTransactionsByDateBounds(
+      data.accountTransfers,
+      dashboardPeriod.data.startDate,
+      dashboardPeriod.data.endDate
+    );
+  }, [periodDataMatchesActiveFilter, dashboardPeriod.data, data.accountTransfers]);
+
   const financialTotals = useMemo(
     () =>
       calculateFinancialTotals(
@@ -249,9 +275,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         filteredExpenses,
         activeSavingsGoals,
         filteredSavingsTransactions,
-        { debts: data.debts, debtRepayments: filteredDebtRepayments }
+        {
+          debts: data.debts,
+          debtRepayments: filteredDebtRepayments,
+          accountTransfers: filteredAccountTransfers
+        }
       ),
-    [filteredIncomes, filteredExpenses, activeSavingsGoals, filteredSavingsTransactions, data.debts, filteredDebtRepayments]
+    [
+      filteredIncomes,
+      filteredExpenses,
+      activeSavingsGoals,
+      filteredSavingsTransactions,
+      data.debts,
+      filteredDebtRepayments,
+      filteredAccountTransfers
+    ]
   );
 
   const globalTotals = useMemo(
@@ -261,9 +299,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         data.expenses,
         activeSavingsGoals,
         data.savingsTransactions,
-        { debts: data.debts, debtRepayments: data.debtRepayments }
+        {
+          debts: data.debts,
+          debtRepayments: data.debtRepayments,
+          accountTransfers: data.accountTransfers
+        }
       ),
-    [data.incomes, data.expenses, activeSavingsGoals, data.savingsTransactions, data.debts, data.debtRepayments]
+    [
+      data.incomes,
+      data.expenses,
+      activeSavingsGoals,
+      data.savingsTransactions,
+      data.debts,
+      data.debtRepayments,
+      data.accountTransfers
+    ]
   );
 
   const currentMonthStr = getMonthString();
@@ -411,6 +461,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ]);
   };
 
+  const openPayCardModal = () => {
+    const due = globalTotals.accountBalances.creditCardOutstanding;
+    setPayCardFromAccount('bank');
+    setPayCardAmount(due > 0 ? due.toFixed(2) : '');
+    setPayCardDate(getTodayString());
+    setPayCardNotes('');
+    setPayCardError(null);
+    setIsPayCardOpen(true);
+  };
+
+  const handlePayCardSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isPayingCard) return;
+    setPayCardError(null);
+
+    if (isOffline) {
+      setPayCardError('You are currently offline. You can view only.');
+      return;
+    }
+
+    const parsedAmount = Number(payCardAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setPayCardError('Please enter a valid payment amount greater than zero.');
+      return;
+    }
+
+    const due = globalTotals.accountBalances.creditCardOutstanding;
+    if (parsedAmount > due + 1e-9) {
+      setPayCardError(
+        `Payment exceeds the outstanding Credit Card balance (${formatCurrency(due, data.settings.currency)}).`
+      );
+      return;
+    }
+
+    if (!payCardDate.trim()) {
+      setPayCardError('Please select a payment date.');
+      return;
+    }
+
+    setIsPayingCard(true);
+    try {
+      await data.recordCreditCardRepayment({
+        fromAccount: payCardFromAccount,
+        amount: Math.round(parsedAmount * 100) / 100,
+        date: payCardDate.trim(),
+        notes: payCardNotes.trim() || 'Credit card repayment'
+      });
+      setIsPayCardOpen(false);
+    } catch (err) {
+      setPayCardError(sanitizeDatabaseErrorMessage(err));
+    } finally {
+      setIsPayingCard(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -542,6 +647,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ? 'Unable to load outflow for this period'
                   : financialTotals.goalAllocations > 0 ||
                       financialTotals.debtRepaymentOutflow > 0 ||
+                      financialTotals.creditCardRepaymentOutflow > 0 ||
+                      financialTotals.creditCardExpenses > 0 ||
                       financialTotals.creditPurchaseExpenses > 0
                     ? [
                         `Cash expenses ${formatCurrency(financialTotals.cashExpenses, data.settings.currency)}`,
@@ -550,12 +657,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           : null,
                         financialTotals.debtRepaymentOutflow > 0
                           ? `Debt repayments ${formatCurrency(financialTotals.debtRepaymentOutflow, data.settings.currency)}`
+                          : null,
+                        financialTotals.creditCardRepaymentOutflow > 0
+                          ? `Card repayments ${formatCurrency(financialTotals.creditCardRepaymentOutflow, data.settings.currency)}`
                           : null
                       ]
                         .filter(Boolean)
                         .join(' + ') +
-                      (financialTotals.creditPurchaseExpenses > 0
-                        ? ` · ${formatCurrency(financialTotals.creditPurchaseExpenses, data.settings.currency)} on credit`
+                      (financialTotals.creditCardExpenses > 0
+                        ? ` · ${formatCurrency(financialTotals.creditCardExpenses, data.settings.currency)} on credit`
                         : '')
                     : `Expenses + Goal allocations · ${periodLabel}`}
               </span>
@@ -657,6 +767,71 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   : `${activeSavingsGoals.length} active ${activeSavingsGoals.length === 1 ? 'fund' : 'funds'} · ${activeGoalItems.length} ${activeGoalItems.length === 1 ? 'goal' : 'goals'}`}
               </span>
             </div>
+          </div>
+        </div>
+
+        {/* Account Balances Strip */}
+        <div
+          aria-label="Account Balances"
+          className="mt-4 rounded-2xl bg-white border border-black/[0.06] grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-black/[0.06] overflow-hidden"
+        >
+          <div className="p-4 flex flex-col justify-between gap-1 border-r border-black/[0.06] lg:border-r-0">
+            <span className="text-xs font-medium text-[#6e6e73]">Cash</span>
+            <div className="text-[16px] font-semibold font-mono tabular-nums tracking-[-0.01em] text-[#1d1d1f]">
+              {globalCashUnavailable
+                ? '—'
+                : formatCurrency(globalTotals.accountBalances.cash, data.settings.currency)}
+            </div>
+          </div>
+
+          <div className="p-4 flex flex-col justify-between gap-1">
+            <span className="text-xs font-medium text-[#6e6e73]">Bank</span>
+            <div className="text-[16px] font-semibold font-mono tabular-nums tracking-[-0.01em] text-[#1d1d1f]">
+              {globalCashUnavailable
+                ? '—'
+                : formatCurrency(globalTotals.accountBalances.bank, data.settings.currency)}
+            </div>
+          </div>
+
+          <div className="p-4 flex flex-col justify-between gap-1 border-r border-black/[0.06] lg:border-r-0">
+            <span className="text-xs font-medium text-[#6e6e73]">Digital Wallet</span>
+            <div className="text-[16px] font-semibold font-mono tabular-nums tracking-[-0.01em] text-[#1d1d1f]">
+              {globalCashUnavailable
+                ? '—'
+                : formatCurrency(globalTotals.accountBalances.digitalWallet, data.settings.currency)}
+            </div>
+          </div>
+
+          <div className="p-4 flex items-center justify-between gap-3">
+            <div className="flex flex-col justify-between gap-1 min-w-0">
+              <span className="text-xs font-medium text-[#6e6e73]">Credit Card Due</span>
+              <div
+                className={`text-[16px] font-semibold font-mono tabular-nums tracking-[-0.01em] ${
+                  !globalCashUnavailable && globalTotals.accountBalances.creditCardOutstanding > 0
+                    ? 'text-[#a16207]'
+                    : 'text-[#1d1d1f]'
+                }`}
+              >
+                {globalCashUnavailable
+                  ? '—'
+                  : formatCurrency(globalTotals.accountBalances.creditCardOutstanding, data.settings.currency)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={openPayCardModal}
+              disabled={isOffline || globalCashUnavailable || globalTotals.accountBalances.creditCardOutstanding <= 0}
+              title={
+                isOffline
+                  ? 'You are currently offline. You can view only.'
+                  : globalTotals.accountBalances.creditCardOutstanding <= 0
+                    ? 'No outstanding Credit Card balance'
+                    : 'Pay Credit Card balance'
+              }
+              className={`${SUBTLE_BUTTON_CLASS} shrink-0 text-xs px-2.5 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed`}
+            >
+              Pay Card
+            </button>
           </div>
         </div>
       </section>
@@ -1107,6 +1282,117 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onToggleSuggestionActive={monthlySuggestions.toggleSuggestionActive}
         onDeleteSuggestion={monthlySuggestions.deleteSuggestion}
       />
+      <Modal
+        isOpen={isPayCardOpen}
+        onClose={() => {
+          if (!isPayingCard) setIsPayCardOpen(false);
+        }}
+        title="Pay Credit Card"
+        subtitle="Transfer funds from a liquid account to reduce your Credit Card balance without creating a duplicate expense."
+      >
+        <form onSubmit={handlePayCardSubmit} className="space-y-4">
+          <div className="rounded-xl bg-[#f5f5f7] px-3.5 py-2.5 flex items-center justify-between text-xs">
+            <span className="text-[#6e6e73] font-medium">Outstanding Balance</span>
+            <span className="font-mono font-semibold tabular-nums text-[#1d1d1f]">
+              {formatCurrency(globalTotals.accountBalances.creditCardOutstanding, data.settings.currency)}
+            </span>
+          </div>
+
+          <div>
+            <label htmlFor="pay-card-from" className={LABEL_CLASS}>
+              Pay From Account
+            </label>
+            <select
+              id="pay-card-from"
+              value={payCardFromAccount}
+              onChange={(e) => setPayCardFromAccount(e.target.value as LiquidAccountKey)}
+              className={SELECT_CLASS}
+              disabled={isPayingCard}
+            >
+              <option value="bank">Bank ({formatCurrency(globalTotals.accountBalances.bank, data.settings.currency)})</option>
+              <option value="cash">Cash ({formatCurrency(globalTotals.accountBalances.cash, data.settings.currency)})</option>
+              <option value="digital_wallet">
+                Digital Wallet ({formatCurrency(globalTotals.accountBalances.digitalWallet, data.settings.currency)})
+              </option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="pay-card-amount" className={LABEL_CLASS}>
+                Amount
+              </label>
+              <input
+                id="pay-card-amount"
+                type="number"
+                step="0.01"
+                min="0.01"
+                max={globalTotals.accountBalances.creditCardOutstanding || undefined}
+                required
+                value={payCardAmount}
+                onChange={(e) => setPayCardAmount(e.target.value)}
+                className={MONO_INPUT_CLASS}
+                placeholder="0.00"
+                disabled={isPayingCard}
+              />
+            </div>
+            <div>
+              <label htmlFor="pay-card-date" className={LABEL_CLASS}>
+                Payment Date
+              </label>
+              <input
+                id="pay-card-date"
+                type="date"
+                required
+                value={payCardDate}
+                onChange={(e) => setPayCardDate(e.target.value)}
+                className={INPUT_CLASS}
+                disabled={isPayingCard}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="pay-card-notes" className={LABEL_CLASS}>
+              Notes (Optional)
+            </label>
+            <input
+              id="pay-card-notes"
+              type="text"
+              maxLength={500}
+              value={payCardNotes}
+              onChange={(e) => setPayCardNotes(e.target.value)}
+              className={INPUT_CLASS}
+              placeholder="e.g. Monthly statement payment"
+              disabled={isPayingCard}
+            />
+          </div>
+
+          {payCardError && (
+            <p className="text-xs font-medium text-[#b91c1c]" role="alert">
+              {payCardError}
+            </p>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setIsPayCardOpen(false)}
+              disabled={isPayingCard}
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isPayingCard || isOffline}
+              className={PRIMARY_BUTTON_CLASS}
+            >
+              {isPayingCard ? 'Recording...' : 'Record Payment'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

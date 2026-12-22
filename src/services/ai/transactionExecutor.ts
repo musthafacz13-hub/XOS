@@ -174,6 +174,7 @@ export async function executeConfirmedTransaction(params: {
           amount: tx.amount,
           source: tx.source,
           date: tx.date,
+          paymentMethod: tx.paymentMethod,
           notes: tx.notes
         });
         createdRecord = created;

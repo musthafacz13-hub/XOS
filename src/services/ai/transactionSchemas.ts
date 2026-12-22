@@ -85,12 +85,21 @@ export const CreateExpenseProposalSchema = z.object({
   notes: z.string().trim().max(400).optional()
 });
 
+export const ALLOWED_INCOME_PAYMENT_METHODS = [
+  'Cash',
+  'Bank Transfer',
+  'Digital Wallet'
+] as const;
+
+export const IncomePaymentMethodSchema = z.enum(ALLOWED_INCOME_PAYMENT_METHODS);
+
 export const CreateIncomeProposalSchema = z.object({
   intent: z.literal('create_income'),
   amount: PositiveAmountSchema,
   source: z.string().trim().min(1, 'Income source is required.').max(80),
   title: z.string().trim().min(1, 'Income description is required.').max(160),
   date: CalendarDateSchema,
+  paymentMethod: IncomePaymentMethodSchema.default('Cash'),
   notes: z.string().trim().max(400).optional()
 });
 
@@ -1330,12 +1339,20 @@ export function validateAndNormalizeProposal(params: {
             ? candidate.note.trim()
             : undefined;
 
+      const rawIncomeMethod =
+        typeof candidate.paymentMethod === 'string' ? candidate.paymentMethod.trim() : '';
+      const incomePaymentMethod: (typeof ALLOWED_INCOME_PAYMENT_METHODS)[number] =
+        rawIncomeMethod === 'Bank Transfer' || rawIncomeMethod === 'Digital Wallet'
+          ? rawIncomeMethod
+          : 'Cash';
+
       return finalizeProposal({
         intent: 'create_income',
         amount: resolvedAmount,
         source: srcMatch.source,
         title: rawTitle.slice(0, 160),
         date: resolvedDate,
+        paymentMethod: incomePaymentMethod,
         ...(notes ? { notes } : {})
       });
     }

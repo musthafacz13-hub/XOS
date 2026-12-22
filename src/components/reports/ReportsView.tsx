@@ -12,6 +12,7 @@ import {
   isSalaryConfigured,
   resolveDebtType,
   resolveDebtsWithRepayments,
+  resolveExpenseAccount,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getMonthString } from '../../utils/formatters';
@@ -94,6 +95,11 @@ export const ReportsView: React.FC = () => {
     [data.debtRepayments, periodPreset, customStart, customEnd]
   );
 
+  const filteredAccountTransfers = useMemo(
+    () => filterRecordsByDateRange(data.accountTransfers, periodPreset, customStart, customEnd),
+    [data.accountTransfers, periodPreset, customStart, customEnd]
+  );
+
   const totals = useMemo(
     () =>
       calculateFinancialTotals(
@@ -101,9 +107,21 @@ export const ReportsView: React.FC = () => {
         filteredExpenses,
         activeSavingsGoals,
         filteredSavingsTransactions,
-        { debts: data.debts, debtRepayments: filteredDebtRepayments }
+        {
+          debts: data.debts,
+          debtRepayments: filteredDebtRepayments,
+          accountTransfers: filteredAccountTransfers
+        }
       ),
-    [filteredIncomes, filteredExpenses, activeSavingsGoals, filteredSavingsTransactions, data.debts, filteredDebtRepayments]
+    [
+      filteredIncomes,
+      filteredExpenses,
+      activeSavingsGoals,
+      filteredSavingsTransactions,
+      data.debts,
+      filteredDebtRepayments,
+      filteredAccountTransfers
+    ]
   );
 
   const currentMonth = getMonthString();
@@ -158,6 +176,7 @@ export const ReportsView: React.FC = () => {
           ? resolveDebtType(originDebt) === 'credit_purchase'
           : Boolean(e.debtOriginId && e.category !== 'Debt'));
       if (isCreditPurchaseOrigin) return;
+      if (resolveExpenseAccount(e.paymentMethod).account === 'credit_card') return;
       if (!dateMap[e.date]) dateMap[e.date] = { date: e.date, income: 0, expense: 0 };
       dateMap[e.date].expense += e.amount;
     });
@@ -170,8 +189,14 @@ export const ReportsView: React.FC = () => {
       dateMap[rep.date].expense += rep.amount;
     });
 
+    filteredAccountTransfers.forEach(tx => {
+      if (!tx || tx.toAccount !== 'credit_card' || tx.fromAccount === 'credit_card') return;
+      if (!dateMap[tx.date]) dateMap[tx.date] = { date: tx.date, income: 0, expense: 0 };
+      dateMap[tx.date].expense += tx.amount;
+    });
+
     return Object.values(dateMap).sort((a, b) => a.date.localeCompare(b.date));
-  }, [filteredIncomes, filteredExpenses, filteredDebtRepayments, data.debts]);
+  }, [filteredIncomes, filteredExpenses, filteredDebtRepayments, filteredAccountTransfers, data.debts]);
 
   const categoryData = useMemo(() => {
     const catMap: Record<string, number> = {};
@@ -335,7 +360,7 @@ export const ReportsView: React.FC = () => {
                     {formatCurrency(totals.netCashFlow, data.settings.currency)}
                   </div>
                   <p className="mt-1.5 text-xs text-[#86868b]">
-                    {totals.creditPurchaseExpenses > 0 || totals.debtRepaymentOutflow > 0
+                    {totals.creditCardExpenses > 0 || totals.debtRepaymentOutflow > 0 || totals.creditCardRepaymentOutflow > 0
                       ? 'Period Income minus Cash Outflow'
                       : 'Period Income minus Expense'}
                   </p>
@@ -360,8 +385,8 @@ export const ReportsView: React.FC = () => {
                   </div>
                   <span className="text-xs text-[#86868b]">
                     {filteredExpenses.length} {filteredExpenses.length === 1 ? 'transaction' : 'transactions'}
-                    {totals.creditPurchaseExpenses > 0
-                      ? ` · ${formatCurrency(totals.creditPurchaseExpenses, data.settings.currency)} on credit`
+                    {totals.creditCardExpenses > 0
+                      ? ` · ${formatCurrency(totals.creditCardExpenses, data.settings.currency)} on credit`
                       : ''}
                   </span>
                 </div>

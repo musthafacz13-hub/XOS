@@ -132,6 +132,17 @@
       "status": "draft",
       "preparedAt": "2026-12-19T08:23:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-22-payment-method-accounting-fix",
+      "versionNumber": null,
+      "title": "Accurate Payment Method Account Balances & Credit Card Repayments",
+      "description": "Fixed Income and Expense accounting so every transaction updates the correct account balance (Cash, Bank, Digital Wallet, or Credit Card) instead of treating all activity as Liquid Cash, and added a dedicated Pay Credit Card flow that avoids double-counting expenses.",
+      "updateType": "Bug Fixed",
+      "changelogDetails": "- Routed Cash, Bank Transfer, Debit Card, Digital Wallet, and Credit Card transactions to their matching account balances on the Dashboard.\n- Kept Credit Card purchases out of liquid cash balances while tracking Credit Card outstanding balance separately.\n- Added a payment method selector to Income forms (Cash, Bank Transfer, and Digital Wallet) while preventing Credit Card from being chosen as an Income method.\n- Added a Pay Credit Card transfer action on the Home dashboard to reduce Credit Card balance from Cash, Bank, or Digital Wallet without double-counting expenses or creating fake income.\n- Preserved all historical Income entries safely without modifying past records, using Cash as a documented fallback when older entries have no recorded payment method.",
+      "status": "draft",
+      "preparedAt": "2026-12-22T06:09:00.000Z",
+      "publishedAt": null
     }
   ]
 }

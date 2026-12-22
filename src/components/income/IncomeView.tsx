@@ -3,8 +3,8 @@ import { TrendingUp, History, Plus, Trash2, Edit3, WifiOff } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
-import { Income, IncomeSource } from '../../types';
-import { filterRecordsByDateRange } from '../../utils/calculations';
+import { INCOME_PAYMENT_METHODS, Income, IncomePaymentMethod, IncomeSource } from '../../types';
+import { filterRecordsByDateRange, resolveIncomeAccount } from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -43,11 +43,12 @@ export const IncomeView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedSource, setSelectedSource] = useState<string>('all');
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('all');
   const [visibleLimit, setVisibleLimit] = useState(50);
 
   useEffect(() => {
     setVisibleLimit(50);
-  }, [datePreset, customStart, customEnd, deferredSearchQuery, selectedSource]);
+  }, [datePreset, customStart, customEnd, deferredSearchQuery, selectedSource, selectedPaymentMethod]);
 
   // Confirmation dialog state
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -71,6 +72,7 @@ export const IncomeView: React.FC = () => {
   const [source, setSource] = useState<IncomeSource>(() => data.settings.customIncomeSources[0] || 'Other');
   const [date, setDate] = useState(getTodayString());
   const [time, setTime] = useState(() => new Date().toTimeString().slice(0, 5));
+  const [paymentMethod, setPaymentMethod] = useState<IncomePaymentMethod | ''>('Cash');
   const [notes, setNotes] = useState('');
 
   const openCreateModal = () => {
@@ -83,6 +85,7 @@ export const IncomeView: React.FC = () => {
     setSource(data.settings.customIncomeSources[0] || 'Other');
     setDate(getTodayString());
     setTime(new Date().toTimeString().slice(0, 5));
+    setPaymentMethod('Cash');
     setNotes('');
     setModalSeq(seq => seq + 1);
     setIsModalOpen(true);
@@ -98,6 +101,15 @@ export const IncomeView: React.FC = () => {
     setSource(inc.source);
     setDate(inc.date);
     setTime(inc.time || '12:00');
+    const existingPm =
+      inc.paymentMethod === 'Cash' ||
+      inc.paymentMethod === 'Bank Transfer' ||
+      inc.paymentMethod === 'Digital Wallet'
+        ? inc.paymentMethod
+        : inc.paymentMethod === 'Debit Card'
+          ? 'Bank Transfer'
+          : '';
+    setPaymentMethod(existingPm);
     setNotes(inc.notes || '');
     setModalSeq(seq => seq + 1);
     setIsModalOpen(true);
@@ -126,7 +138,15 @@ export const IncomeView: React.FC = () => {
     setFormError(null);
     setIsSubmitting(true);
 
-    const payload = {
+    const payload: {
+      title: string;
+      amount: number;
+      source: IncomeSource;
+      date: string;
+      time: string;
+      notes: string;
+      paymentMethod?: IncomePaymentMethod;
+    } = {
       title: title.trim(),
       amount: numAmount,
       source,
@@ -134,6 +154,9 @@ export const IncomeView: React.FC = () => {
       time,
       notes: notes.trim()
     };
+    if (paymentMethod) {
+      payload.paymentMethod = paymentMethod;
+    }
 
     try {
       if (editingIncome) {
@@ -172,12 +195,20 @@ export const IncomeView: React.FC = () => {
     const q = deferredSearchQuery.toLowerCase();
     return dateFilteredIncomes.filter(i => {
       if (selectedSource !== 'all' && i.source !== selectedSource) return false;
+      if (selectedPaymentMethod !== 'all') {
+        if (selectedPaymentMethod === 'unassigned') {
+          if (i.paymentMethod) return false;
+        } else {
+          const resolved = resolveIncomeAccount(i.paymentMethod);
+          if (resolved.account !== selectedPaymentMethod) return false;
+        }
+      }
       if (q) {
         return i.title.toLowerCase().includes(q) || (i.notes && i.notes.toLowerCase().includes(q));
       }
       return true;
     });
-  }, [dateFilteredIncomes, selectedSource, deferredSearchQuery]);
+  }, [dateFilteredIncomes, selectedSource, selectedPaymentMethod, deferredSearchQuery]);
 
   const activePeriodLabel = formatSectionPeriodLabel(datePreset, customStart, customEnd);
 
@@ -345,17 +376,31 @@ export const IncomeView: React.FC = () => {
             searchPlaceholder="Search income descriptions or notes…"
             searchAriaLabel="Search income"
             filters={
-              <select
-                value={selectedSource}
-                onChange={(e) => setSelectedSource(e.target.value)}
-                aria-label="Filter by income source"
-                className={`${SELECT_CLASS} sm:w-52`}
-              >
-                <option value="all">All Income Sources</option>
-                {filterSourceOptions.map(s => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </select>
+              <>
+                <select
+                  value={selectedSource}
+                  onChange={(e) => setSelectedSource(e.target.value)}
+                  aria-label="Filter by income source"
+                  className={`${SELECT_CLASS} sm:w-48`}
+                >
+                  <option value="all">All Income Sources</option>
+                  {filterSourceOptions.map(s => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+                <select
+                  value={selectedPaymentMethod}
+                  onChange={(e) => setSelectedPaymentMethod(e.target.value)}
+                  aria-label="Filter by payment method"
+                  className={`${SELECT_CLASS} sm:w-44`}
+                >
+                  <option value="all">All Accounts</option>
+                  <option value="cash">Cash</option>
+                  <option value="bank">Bank</option>
+                  <option value="digital_wallet">Digital Wallet</option>
+                  <option value="unassigned">Unassigned (Legacy)</option>
+                </select>
+              </>
             }
           />
 
@@ -366,7 +411,7 @@ export const IncomeView: React.FC = () => {
               iconName="income"
               title={datePreset !== 'all' && data.incomes.length > 0 ? 'No income in this period' : 'No income records yet'}
               description={
-                datePreset !== 'all' || searchQuery || selectedSource !== 'all'
+                datePreset !== 'all' || searchQuery || selectedSource !== 'all' || selectedPaymentMethod !== 'all'
                   ? 'No revenue records match the active date or search criteria.'
                   : 'Add your salary payments, freelance invoices, or other earnings to calculate your net cash flow.'
               }
@@ -388,6 +433,7 @@ export const IncomeView: React.FC = () => {
                       <span className="font-medium text-sm text-[#1d1d1f] block truncate">{inc.title}</span>
                       <span className="text-xs text-[#6e6e73] block truncate mt-0.5">
                         {inc.source}
+                        {` · ${inc.paymentMethod || 'Unassigned (Cash)'}`}
                         {isSynced ? ' · Payout Synced' : ''}
                         {inc.debtRepaymentId ? ' · Debt Collection' : ''}
                         {inc.debtOriginId ? ' · Cash Borrowed' : ''}
@@ -443,6 +489,7 @@ export const IncomeView: React.FC = () => {
                 <tr className="bg-[#fbfbfd] border-b border-black/[0.06] text-[11px] font-medium text-[#6e6e73]">
                   <th className="py-3 px-4">Title &amp; Details</th>
                   <th className="py-3 px-4">Source</th>
+                  <th className="py-3 px-4">Method</th>
                   <th className="py-3 px-4">Date Received</th>
                   <th className="py-3 px-4 text-right">Amount</th>
                   <th className="py-3 px-4 text-right">Actions</th>
@@ -470,6 +517,9 @@ export const IncomeView: React.FC = () => {
                       </td>
                       <td className="py-3 px-4 text-[#1d1d1f]">
                         {inc.source}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-[#6e6e73]">
+                        {inc.paymentMethod || 'Unassigned (Cash)'}
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-[#6e6e73] tabular-nums">
                         {formatHumanDate(inc.date)} {inc.time ? `· ${inc.time}` : ''}
@@ -664,16 +714,33 @@ export const IncomeView: React.FC = () => {
             </div>
           </div>
 
-          <div>
-            <label className={LABEL_CLASS}>Notes</label>
-            <input
-              type="text"
-              maxLength={500}
-              placeholder="Optional details"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className={INPUT_CLASS}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className={LABEL_CLASS}>Received Into (Payment Method)</label>
+              <select
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as IncomePaymentMethod | '')}
+                className={SELECT_CLASS}
+              >
+                {editingIncome && !editingIncome.paymentMethod && (
+                  <option value="">Unassigned (Cash fallback)</option>
+                )}
+                {INCOME_PAYMENT_METHODS.map(pm => (
+                  <option key={pm} value={pm}>{pm}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Notes</label>
+              <input
+                type="text"
+                maxLength={500}
+                placeholder="Optional details"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className={INPUT_CLASS}
+              />
+            </div>
           </div>
         </form>
       </Modal>

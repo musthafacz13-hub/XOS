@@ -40,6 +40,12 @@ const REPOSITORY_ACTIONS = {
     repository.recordDebtTransaction(t),
   deleteDebtRepayment: (id: string) => repository.deleteDebtRepayment(id),
 
+  addAccountTransfer: (t: Parameters<typeof repository.addAccountTransfer>[0]) =>
+    repository.addAccountTransfer(t),
+  recordCreditCardRepayment: (t: Parameters<typeof repository.recordCreditCardRepayment>[0]) =>
+    repository.recordCreditCardRepayment(t),
+  deleteAccountTransfer: (id: string) => repository.deleteAccountTransfer(id),
+
   clearAllData: () => repository.clearAllData(),
   resetUserData: () => repository.resetUserData(),
   retryFetchData: () => repository.refreshUserData(),
@@ -72,6 +78,7 @@ export function useXOSData() {
   const salaryPayouts = repository.getSalaryPayouts();
   const debts = repository.getDebts();
   const debtRepayments = repository.getDebtRepayments();
+  const accountTransfers = repository.getAccountTransfers();
   const backendStatus = repository.getBackendStatus();
   const fetchErrors = repository.getFetchErrors();
   const hydrationState = repository.getHydrationState();
@@ -90,6 +97,7 @@ export function useXOSData() {
       salaryPayouts,
       debts,
       debtRepayments,
+      accountTransfers,
       backendStatus,
       fetchErrors,
       hasHydrated: hydrationState.hasHydrated,
@@ -109,6 +117,7 @@ export function useXOSData() {
       salaryPayouts,
       debts,
       debtRepayments,
+      accountTransfers,
       backendStatus,
       fetchErrors,
       hydrationState.hasHydrated,
