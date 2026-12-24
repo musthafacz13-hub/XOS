@@ -196,6 +196,32 @@ const memoryState: InMemoryState = {
   fetchErrors: []
 };
 
+export interface SchemaDiagnostics {
+  missingIncomePaymentMethod: boolean;
+  missingAccountTransfers: boolean;
+}
+
+let schemaDiagnosticsState: SchemaDiagnostics = {
+  missingIncomePaymentMethod: false,
+  missingAccountTransfers: false
+};
+
+function updateSchemaDiagnostics(patch: Partial<SchemaDiagnostics>) {
+  const nextMissingPm =
+    patch.missingIncomePaymentMethod ?? schemaDiagnosticsState.missingIncomePaymentMethod;
+  const nextMissingTransfers =
+    patch.missingAccountTransfers ?? schemaDiagnosticsState.missingAccountTransfers;
+  if (
+    nextMissingPm !== schemaDiagnosticsState.missingIncomePaymentMethod ||
+    nextMissingTransfers !== schemaDiagnosticsState.missingAccountTransfers
+  ) {
+    schemaDiagnosticsState = {
+      missingIncomePaymentMethod: nextMissingPm,
+      missingAccountTransfers: nextMissingTransfers
+    };
+  }
+}
+
 type Listener = () => void;
 const listeners = new Set<Listener>();
 const userDataResetListeners = new Set<Listener>();
@@ -1530,6 +1556,10 @@ export const repository = {
     return getCachedFetchErrors();
   },
 
+  getSchemaDiagnostics(): SchemaDiagnostics {
+    return schemaDiagnosticsState;
+  },
+
   getLiquidLedgerSnapshot() {
     return getLiquidSnapshot();
   },
@@ -1786,6 +1816,12 @@ export const repository = {
 
     const incomesRes = readResult(1);
     if (incomesRes.ok && Array.isArray(incomesRes.data)) {
+      if (incomesRes.data.length > 0) {
+        const hasPmKey = incomesRes.data.some(
+          row => row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'payment_method')
+        );
+        updateSchemaDiagnostics({ missingIncomePaymentMethod: !hasPmKey });
+      }
       memoryState.incomes = incomesRes.data.map(mapIncomeRow);
     }
 
@@ -1899,6 +1935,7 @@ export const repository = {
     if (accountTransfersSettled) {
       if (accountTransfersSettled.status === 'fulfilled' && !accountTransfersSettled.value.error) {
         succeededCount += 1;
+        updateSchemaDiagnostics({ missingAccountTransfers: false });
         if (Array.isArray(accountTransfersSettled.value.data)) {
           memoryState.accountTransfers = accountTransfersSettled.value.data.map(mapAccountTransferRow);
         }
@@ -1909,6 +1946,7 @@ export const repository = {
             : accountTransfersSettled.value.error;
         if (isMissingRelationError(err, 'account_transfers')) {
           // Graceful backward compatibility before 20261222 migration is applied on live DB.
+          updateSchemaDiagnostics({ missingAccountTransfers: true });
           memoryState.accountTransfers = [];
         } else {
           if (isLikelyNetworkFailureError(err)) {
@@ -2415,6 +2453,9 @@ export const repository = {
         const expMissingOriginCol = isMissingColumnError(expensesRes?.error, 'debt_origin_id');
         const incMissingOriginCol = isMissingColumnError(incomesRes?.error, 'debt_origin_id');
         const incMissingPmCol = isMissingColumnError(incomesRes?.error, 'payment_method');
+        if (incMissingPmCol) {
+          updateSchemaDiagnostics({ missingIncomePaymentMethod: true });
+        }
         if (expMissingOriginCol || incMissingOriginCol || incMissingPmCol) {
           const incFallbackCols = incMissingOriginCol
             ? INCOME_DASHBOARD_LEGACY_COLUMNS
@@ -3950,12 +3991,21 @@ export const repository = {
             .select()
             .single();
           if (res.error && insertPayload.payment_method && isMissingColumnError(res.error, 'payment_method')) {
+            updateSchemaDiagnostics({ missingIncomePaymentMethod: true });
+            if (sanitizedPaymentMethod && sanitizedPaymentMethod !== 'Cash') {
+              notifyListeners();
+              throw new Error(
+                `Cannot save ${sanitizedPaymentMethod} income accurately because public.incomes.payment_method is missing from the database. Apply migration 20261222_payment_method_accounting.sql and try again.`
+              );
+            }
             const { payment_method: _omitted, ...legacyPayload } = insertPayload;
             res = await ctx.client
               .from('incomes')
               .insert(legacyPayload)
               .select()
               .single();
+          } else if (!res.error && insertPayload.payment_method) {
+            updateSchemaDiagnostics({ missingIncomePaymentMethod: false });
           }
           data = res.data;
           error = res.error;
@@ -4146,6 +4196,13 @@ export const repository = {
         .single();
 
       if (error && 'payment_method' in dbPayload && isMissingColumnError(error, 'payment_method')) {
+        updateSchemaDiagnostics({ missingIncomePaymentMethod: true });
+        if (nextPaymentMethod && nextPaymentMethod !== 'Cash') {
+          notifyListeners();
+          throw new Error(
+            `Cannot update income payment method to ${nextPaymentMethod} because public.incomes.payment_method is missing from the database. Apply migration 20261222_payment_method_accounting.sql and try again.`
+          );
+        }
         const { payment_method: _omitted, ...legacyPayload } = dbPayload;
         if (Object.keys(legacyPayload).length === 0) {
           throw new Error('Income payment method update requires the latest database migration.');
@@ -4159,6 +4216,8 @@ export const repository = {
           .single();
         data = retry.data;
         error = retry.error;
+      } else if (!error && 'payment_method' in dbPayload) {
+        updateSchemaDiagnostics({ missingIncomePaymentMethod: false });
       }
 
       if (error || !data) {
@@ -6326,6 +6385,10 @@ export const repository = {
     memoryState.debtRepayments = [];
     memoryState.accountTransfers = [];
     memoryState.fetchErrors = [];
+    schemaDiagnosticsState = {
+      missingIncomePaymentMethod: false,
+      missingAccountTransfers: false
+    };
     debtLockChains.clear();
     memoryState.settings = createDefaultSettings();
     notifyUserDataResetListeners();

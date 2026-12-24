@@ -124,6 +124,30 @@ export const ReportsView: React.FC = () => {
     ]
   );
 
+  const globalTotals = useMemo(
+    () =>
+      calculateFinancialTotals(
+        data.incomes,
+        data.expenses,
+        activeSavingsGoals,
+        data.savingsTransactions,
+        {
+          debts: data.debts,
+          debtRepayments: data.debtRepayments,
+          accountTransfers: data.accountTransfers
+        }
+      ),
+    [
+      data.incomes,
+      data.expenses,
+      activeSavingsGoals,
+      data.savingsTransactions,
+      data.debts,
+      data.debtRepayments,
+      data.accountTransfers
+    ]
+  );
+
   const currentMonth = getMonthString();
 
   const attStats = useMemo(
@@ -433,6 +457,48 @@ export const ReportsView: React.FC = () => {
                   <span className="text-xs text-[#86868b]">
                     {attStats.absentDays} absent · {attStats.holidayDays} holiday
                   </span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              aria-label="Current Account Balances"
+              className="mt-4 rounded-2xl bg-white border border-black/[0.06] grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-black/[0.06] overflow-hidden"
+            >
+              <div className="p-4 flex flex-col justify-between gap-1 border-r border-black/[0.06] lg:border-r-0">
+                <span className="text-xs font-medium text-[#6e6e73]">Available Money</span>
+                <div className="text-[15px] font-semibold font-mono tabular-nums tracking-[-0.01em] text-[#1d1d1f]">
+                  {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+                </div>
+              </div>
+              <div className="p-4 flex flex-col justify-between gap-1">
+                <span className="text-xs font-medium text-[#6e6e73]">Cash</span>
+                <div className="text-[15px] font-semibold font-mono tabular-nums tracking-[-0.01em] text-[#1d1d1f]">
+                  {formatCurrency(globalTotals.accountBalances.cash, data.settings.currency)}
+                </div>
+              </div>
+              <div className="p-4 flex flex-col justify-between gap-1 border-r border-black/[0.06] lg:border-r-0">
+                <span className="text-xs font-medium text-[#6e6e73]">Bank</span>
+                <div className="text-[15px] font-semibold font-mono tabular-nums tracking-[-0.01em] text-[#1d1d1f]">
+                  {formatCurrency(globalTotals.accountBalances.bank, data.settings.currency)}
+                </div>
+              </div>
+              <div className="p-4 flex flex-col justify-between gap-1">
+                <span className="text-xs font-medium text-[#6e6e73]">Digital Wallet</span>
+                <div className="text-[15px] font-semibold font-mono tabular-nums tracking-[-0.01em] text-[#1d1d1f]">
+                  {formatCurrency(globalTotals.accountBalances.digitalWallet, data.settings.currency)}
+                </div>
+              </div>
+              <div className="col-span-2 lg:col-span-1 p-4 flex flex-col justify-between gap-1">
+                <span className="text-xs font-medium text-[#6e6e73]">Credit Card Due</span>
+                <div
+                  className={`text-[15px] font-semibold font-mono tabular-nums tracking-[-0.01em] ${
+                    globalTotals.accountBalances.creditCardOutstanding > 0
+                      ? 'text-[#a16207]'
+                      : 'text-[#1d1d1f]'
+                  }`}
+                >
+                  {formatCurrency(globalTotals.accountBalances.creditCardOutstanding, data.settings.currency)}
                 </div>
               </div>
             </div>

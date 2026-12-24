@@ -387,17 +387,18 @@ export function sanitizeIncomePaymentMethod(
   if (val === null || val === undefined) return undefined;
   const raw = String(val).trim();
   if (!raw) return undefined;
-  const normalized = raw.toLowerCase();
+  const normalized = raw.toLowerCase().replace(/[\s-]+/g, '_');
   if (normalized === 'cash') return 'Cash';
-  if (normalized === 'bank transfer' || normalized === 'bank') return 'Bank Transfer';
-  if (normalized === 'digital wallet' || normalized === 'wallet') return 'Digital Wallet';
-  if (normalized === 'debit card') return 'Debit Card';
+  if (normalized === 'bank_transfer' || normalized === 'bank') return 'Bank Transfer';
+  if (normalized === 'digital_wallet' || normalized === 'wallet') return 'Digital Wallet';
+  if (normalized === 'debit_card') return 'Debit Card';
   return undefined;
 }
 
 export function isCreditCardPaymentMethod(val: unknown): boolean {
   if (typeof val !== 'string') return false;
-  return val.trim().toLowerCase() === 'credit card';
+  const normalized = val.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return normalized === 'credit_card';
 }
 
 export function formatAccountLabel(account: FinancialAccountKey): string {
@@ -414,11 +415,11 @@ export function formatAccountLabel(account: FinancialAccountKey): string {
 }
 
 export function paymentMethodToLiquidAccount(val: unknown): LiquidAccountKey {
-  const normalized = String(val || '').trim().toLowerCase();
-  if (normalized === 'bank transfer' || normalized === 'debit card' || normalized === 'bank' || normalized === 'card') {
+  const normalized = String(val || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (normalized === 'bank_transfer' || normalized === 'debit_card' || normalized === 'bank' || normalized === 'card') {
     return 'bank';
   }
-  if (normalized === 'digital wallet' || normalized === 'wallet') {
+  if (normalized === 'digital_wallet' || normalized === 'wallet') {
     return 'digital_wallet';
   }
   return DOCUMENTED_LEGACY_FALLBACK_ACCOUNT;
@@ -431,20 +432,20 @@ export function resolveExpenseAccount(paymentMethod: unknown): {
   if (paymentMethod === null || paymentMethod === undefined) {
     return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
   }
-  const normalized = String(paymentMethod).trim().toLowerCase();
+  const normalized = String(paymentMethod).trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (!normalized) {
     return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
   }
   if (normalized === 'cash') {
     return { account: 'cash', usedFallback: false };
   }
-  if (normalized === 'credit card') {
+  if (normalized === 'credit_card') {
     return { account: 'credit_card', usedFallback: false };
   }
-  if (normalized === 'debit card' || normalized === 'bank transfer') {
+  if (normalized === 'debit_card' || normalized === 'bank_transfer' || normalized === 'bank') {
     return { account: 'bank', usedFallback: false };
   }
-  if (normalized === 'digital wallet') {
+  if (normalized === 'digital_wallet' || normalized === 'wallet') {
     return { account: 'digital_wallet', usedFallback: false };
   }
   // Legacy shorthand 'Card' maps conservatively to Bank (debit/card account) with fallback flag.
@@ -461,20 +462,20 @@ export function resolveIncomeAccount(paymentMethod: unknown): {
   if (paymentMethod === null || paymentMethod === undefined) {
     return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
   }
-  const normalized = String(paymentMethod).trim().toLowerCase();
+  const normalized = String(paymentMethod).trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (!normalized) {
     return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
   }
   if (normalized === 'cash') {
     return { account: 'cash', usedFallback: false };
   }
-  if (normalized === 'bank transfer' || normalized === 'debit card') {
+  if (normalized === 'bank_transfer' || normalized === 'debit_card' || normalized === 'bank') {
     return { account: 'bank', usedFallback: false };
   }
-  if (normalized === 'digital wallet') {
+  if (normalized === 'digital_wallet' || normalized === 'wallet') {
     return { account: 'digital_wallet', usedFallback: false };
   }
-  if (normalized === 'credit card') {
+  if (normalized === 'credit_card') {
     // Credit card purchases must never be treated as income.
     return { account: null, usedFallback: false };
   }
@@ -651,13 +652,21 @@ export function calculateFinancialTotals(
   let transferToSavings = 0;
   let transferFromSavings = 0;
 
+  const normalizeTransferKey = (raw: unknown): string => {
+    const k = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (k === 'wallet' || k === 'digital_wallet') return 'digital_wallet';
+    if (k === 'bank_transfer' || k === 'bank') return 'bank';
+    if (k === 'credit_card') return 'credit_card';
+    return k;
+  };
+
   for (const tx of options?.accountTransfers || []) {
-    if (!tx || tx.fromAccount === tx.toAccount) continue;
+    if (!tx) continue;
+    const fromAcc = normalizeTransferKey(tx.fromAccount);
+    const toAcc = normalizeTransferKey(tx.toAccount);
+    if (!fromAcc || !toAcc || fromAcc === toAcc) continue;
     const amt = Math.max(0, Number(tx.amount) || 0);
     if (amt <= 0) continue;
-
-    const fromAcc = String(tx.fromAccount || '').trim().toLowerCase();
-    const toAcc = String(tx.toAccount || '').trim().toLowerCase();
 
     if (fromAcc === 'cash') transferOutCash += amt;
     else if (fromAcc === 'bank') transferOutBank += amt;

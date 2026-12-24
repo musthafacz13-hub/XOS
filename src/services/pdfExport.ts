@@ -193,6 +193,19 @@ export async function generateXOSReportPDF(
       accountTransfers: filteredAccountTransfers
     }
   );
+  const currentAccountTotals = filterByDate
+    ? calculateFinancialTotals(
+        data.incomes,
+        data.expenses,
+        uniqueSavingsGoals,
+        data.savingsTransactions,
+        {
+          debts: debtsList,
+          debtRepayments: debtRepaymentsList,
+          accountTransfers: accountTransfersList
+        }
+      )
+    : financialTotals;
   const totalIncome = financialTotals.totalIncome;
   const totalExpenses = financialTotals.totalExpenses;
   const netCashFlow = financialTotals.netCashFlow;
@@ -388,6 +401,11 @@ export async function generateXOSReportPDF(
       { label: 'TOTAL SAVINGS SAVED', value: formatPdfCurrency(totalSavings, currencyCode) },
       { label: 'ACTIVE GOALS', value: `${resolvedGoals.length} active` },
       { label: 'NET POSITION', value: formatPdfCurrency(netPosition, currencyCode) }
+    ],
+    [
+      { label: 'CASH BALANCE', value: formatPdfCurrency(currentAccountTotals.accountBalances.cash, currencyCode) },
+      { label: 'BANK BALANCE', value: formatPdfCurrency(currentAccountTotals.accountBalances.bank, currencyCode) },
+      { label: 'DIGITAL WALLET', value: formatPdfCurrency(currentAccountTotals.accountBalances.digitalWallet, currencyCode) }
     ]
   ];
 
@@ -428,7 +446,37 @@ export async function generateXOSReportPDF(
     doc.line(marginX, rowTop + rowHeight, pageWidth - marginX, rowTop + rowHeight);
   });
 
-  currentY += summaryRows.length * rowHeight + 9;
+  currentY += summaryRows.length * rowHeight + 4.5;
+
+  const accountMetaLine = `Available Money: ${formatPdfCurrency(currentAccountTotals.availableBalance, currencyCode)}   |   Credit Card Due: ${formatPdfCurrency(currentAccountTotals.accountBalances.creditCardOutstanding, currencyCode)}`;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text(sanitizePdfText(accountMetaLine), marginX, currentY);
+  currentY += 4.5;
+
+  if (currentAccountTotals.hasNegativeAccountBalances) {
+    const deficitParts: string[] = [];
+    if (currentAccountTotals.accountBalances.accountDeficits.cash > 0) {
+      deficitParts.push(`Cash (${formatPdfCurrency(currentAccountTotals.accountBalances.rawCash, currencyCode)})`);
+    }
+    if (currentAccountTotals.accountBalances.accountDeficits.bank > 0) {
+      deficitParts.push(`Bank (${formatPdfCurrency(currentAccountTotals.accountBalances.rawBank, currencyCode)})`);
+    }
+    if (currentAccountTotals.accountBalances.accountDeficits.digitalWallet > 0) {
+      deficitParts.push(`Digital Wallet (${formatPdfCurrency(currentAccountTotals.accountBalances.rawDigitalWallet, currencyCode)})`);
+    }
+    const deficitNote = sanitizePdfText(
+      `Historical ledger deficit detected in ${deficitParts.join(', ')}; displayed as ${formatPdfCurrency(0, currencyCode)} and excluded from spendable funds.`
+    );
+    const wrappedDeficit = doc.splitTextToSize(deficitNote, contentWidth) as string[];
+    doc.setFontSize(7);
+    doc.setTextColor(...COLOR_SECONDARY);
+    doc.text(wrappedDeficit, marginX, currentY);
+    currentY += wrappedDeficit.length * 3.5 + 2;
+  } else {
+    currentY += 3;
+  }
 
   let renderedAnySection = false;
 
@@ -444,7 +492,7 @@ export async function generateXOSReportPDF(
           sanitizePdfText(formatDate(item.date, dateFormat)),
           sanitizePdfText(item.source || 'General'),
           sanitizePdfText(item.title),
-          sanitizePdfText(item.notes || '-'),
+          sanitizePdfText(item.paymentMethod || 'Unassigned (Cash)'),
           formatPdfCurrency(Number(item.amount) || 0, currencyCode)
         ])
       : [[{
@@ -462,7 +510,7 @@ export async function generateXOSReportPDF(
     }
 
     renderStatementTable({
-      head: ['Date', 'Source', 'Title', 'Notes', 'Amount'],
+      head: ['Date', 'Source', 'Title', 'Payment Method', 'Amount'],
       body: incomeRows,
       hasTotalRow: filteredIncomes.length > 0,
       columnStyles: {

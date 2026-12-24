@@ -81,6 +81,7 @@ export function useXOSData() {
   const accountTransfers = repository.getAccountTransfers();
   const backendStatus = repository.getBackendStatus();
   const fetchErrors = repository.getFetchErrors();
+  const schemaDiagnostics = repository.getSchemaDiagnostics();
   const hydrationState = repository.getHydrationState();
   const offlineCacheState = repository.getOfflineCacheState();
   const dashboardPeriod = repository.getDashboardPeriodState();
@@ -100,6 +101,7 @@ export function useXOSData() {
       accountTransfers,
       backendStatus,
       fetchErrors,
+      schemaDiagnostics,
       hasHydrated: hydrationState.hasHydrated,
       isHydrating: hydrationState.isHydrating,
       offlineCacheState,
@@ -120,6 +122,7 @@ export function useXOSData() {
       accountTransfers,
       backendStatus,
       fetchErrors,
+      schemaDiagnostics,
       hydrationState.hasHydrated,
       hydrationState.isHydrating,
       offlineCacheState.lastSyncedAt,

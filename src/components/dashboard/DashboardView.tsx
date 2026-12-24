@@ -873,19 +873,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               `Digital Wallet (${formatCurrency(globalTotals.accountBalances.rawDigitalWallet, data.settings.currency)}, deficit ${formatCurrency(globalTotals.accountBalances.accountDeficits.digitalWallet, data.settings.currency)})`
             );
           }
+          const missingItems: string[] = [];
+          if (data.schemaDiagnostics?.missingIncomePaymentMethod) {
+            missingItems.push('public.incomes.payment_method');
+          }
+          if (data.schemaDiagnostics?.missingAccountTransfers) {
+            missingItems.push('public.account_transfers');
+          }
           return (
             <div
               role="status"
               className="mt-3 rounded-2xl border border-[#a16207]/25 bg-[#fefce8] px-4 py-3 flex items-start gap-2.5 text-xs text-[#854d0e]"
             >
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#a16207]" />
-              <div className="space-y-0.5">
+              <div className="space-y-1">
                 <p className="font-semibold text-[#713f12]">Historical Ledger Deficit Detected</p>
                 <p className="leading-relaxed">
                   Historical transactions exceed recorded inflows in {deficits.join(', ')}. Negative balances are
                   shown as {formatCurrency(0, data.settings.currency)} and excluded from spendable funds without
                   modifying historical records.
                 </p>
+                {missingItems.length > 0 && (
+                  <p className="leading-relaxed font-medium text-[#713f12]">
+                    Possible cause: This database is missing {missingItems.join(' and ')} (migration
+                    20261222_payment_method_accounting.sql). Non-cash inflows may be unassigned and counted under Cash
+                    until that migration is applied.
+                  </p>
+                )}
               </div>
             </div>
           );

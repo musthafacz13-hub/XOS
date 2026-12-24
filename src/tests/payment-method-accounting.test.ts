@@ -1386,3 +1386,261 @@ test('Scenario 17 (PostgreSQL PGlite): 20261224 liquid validation blocks overdra
     await db.close();
   }
 });
+
+test('Scenario 18: Digital Wallet ₹500 funding - ₹469 Book expense = ₹31 with zero false deficit, alias normalization, and Dashboard/Reports/AI/PDF consistency', async () => {
+  // 1. Direct ground-truth scenario: ₹500 wallet funding (income) followed by ₹469 Book expense
+  const cashIncome = makeIncome({ id: 'inc-cash', title: 'Cash Balance', amount: 2080, paymentMethod: 'Cash' });
+  const walletFundingIncome = makeIncome({
+    id: 'inc-wallet-500',
+    title: 'Wallet Top-up',
+    amount: 500,
+    paymentMethod: 'Digital Wallet'
+  });
+  const bookExpense = makeExpense({
+    id: 'exp-book-469',
+    title: 'Book',
+    category: 'Shopping',
+    notes: 'Poor dad rich dad',
+    amount: 469,
+    paymentMethod: 'Digital Wallet'
+  });
+  const ccExpense = makeExpense({ id: 'exp-cc-10', title: 'Small CC', amount: 10, paymentMethod: 'Credit Card' });
+  const savingsGoals: SavingsGoal[] = [
+    { id: 'sg-res', name: 'Reserve', targetAmount: 5000, currentAmount: 2000, isArchived: false, createdAt: '2026-12-01' }
+  ];
+  const savingsTx: SavingsTransaction[] = [
+    { id: 'st-res', savingsGoalId: 'sg-res', amount: 2000, type: 'deposit', date: '2026-12-10', createdAt: '2026-12-10' }
+  ];
+
+  const withIncomeFunding = calculateFinancialTotals(
+    [cashIncome, walletFundingIncome],
+    [bookExpense, ccExpense],
+    savingsGoals,
+    savingsTx
+  );
+  assert.equal(withIncomeFunding.accountBalances.cash, 2080);
+  assert.equal(withIncomeFunding.accountBalances.bank, 0);
+  assert.equal(withIncomeFunding.accountBalances.digitalWallet, 31);
+  assert.equal(withIncomeFunding.accountBalances.rawDigitalWallet, 31);
+  assert.equal(withIncomeFunding.accountBalances.accountDeficits.digitalWallet, 0);
+  assert.equal(withIncomeFunding.hasNegativeAccountBalances, false, 'No false historical deficit warning when ₹500 funding exists');
+  assert.equal(withIncomeFunding.accountBalances.creditCardOutstanding, 10);
+  assert.equal(withIncomeFunding.accountBalances.totalLiquidBeforeSavings, 2111);
+  assert.equal(withIncomeFunding.availableBalance, 111, '2080 + 0 + 31 - 2000 reserve = 111 (deducted once)');
+  assert.equal(withIncomeFunding.currentSavingsBalance, 2000);
+  assertReconciliationInvariants(withIncomeFunding);
+
+  // 2. Incoming wallet transfer counted exactly once (bank 500 -> digital_wallet 500 - 469 = 31)
+  const bankIncome = makeIncome({ id: 'inc-bank-500', amount: 500, paymentMethod: 'Bank Transfer' });
+  const incomingTransfer = makeTransfer({
+    id: 'tr-wallet-500',
+    fromAccount: 'bank',
+    toAccount: 'digital_wallet',
+    amount: 500,
+    notes: 'Fund Digital Wallet'
+  });
+  const withTransferFunding = calculateFinancialTotals(
+    [cashIncome, bankIncome],
+    [bookExpense, ccExpense],
+    savingsGoals,
+    savingsTx,
+    { accountTransfers: [incomingTransfer] }
+  );
+  assert.equal(withTransferFunding.accountBalances.bank, 0);
+  assert.equal(withTransferFunding.accountBalances.digitalWallet, 31);
+  assert.equal(withTransferFunding.accountBalances.cash, 2080);
+  assert.equal(withTransferFunding.hasNegativeAccountBalances, false);
+  assert.equal(withTransferFunding.totalIncome, 2580, 'Incoming wallet transfer must not create income');
+  assert.equal(withTransferFunding.totalExpenses, 479, 'Incoming wallet transfer must not create expense');
+  assert.equal(withTransferFunding.availableBalance, 111);
+  assertReconciliationInvariants(withTransferFunding);
+
+  // 3. Alias normalization: digital_wallet / wallet / bank / debit_card / spaced transfer keys
+  assert.deepEqual(resolveIncomeAccount('digital_wallet'), { account: 'digital_wallet', usedFallback: false });
+  assert.deepEqual(resolveIncomeAccount('wallet'), { account: 'digital_wallet', usedFallback: false });
+  assert.deepEqual(resolveIncomeAccount('bank'), { account: 'bank', usedFallback: false });
+  assert.deepEqual(resolveExpenseAccount('digital_wallet'), { account: 'digital_wallet', usedFallback: false });
+  assert.deepEqual(resolveExpenseAccount('wallet'), { account: 'digital_wallet', usedFallback: false });
+  assert.deepEqual(resolveExpenseAccount('debit_card'), { account: 'bank', usedFallback: false });
+  assert.deepEqual(resolveExpenseAccount('bank'), { account: 'bank', usedFallback: false });
+
+  const aliasTotals = calculateFinancialTotals(
+    [makeIncome({ amount: 500, paymentMethod: 'digital_wallet' as unknown as Income['paymentMethod'] })],
+    [makeExpense({ amount: 469, paymentMethod: 'wallet' as unknown as Expense['paymentMethod'] })],
+    [],
+    [],
+    {
+      accountTransfers: [
+        makeTransfer({
+          fromAccount: 'digital wallet' as unknown as AccountTransfer['fromAccount'],
+          toAccount: 'bank transfer' as unknown as AccountTransfer['toAccount'],
+          amount: 11
+        })
+      ]
+    }
+  );
+  assert.equal(aliasTotals.accountBalances.digitalWallet, 20);
+  assert.equal(aliasTotals.accountBalances.bank, 11);
+  assert.equal(aliasTotals.hasNegativeAccountBalances, false);
+
+  // 4. Repository wallet expense exceeding ₹31 balance is rejected, valid transfer updates both accounts,
+  //    Cash/Bank insufficient validation & Savings deposit/withdrawal work consistently
+  repository.clearAllData();
+  await repository.addIncome({ title: 'Cash In', amount: 200, source: 'Salary', date: '2026-12-01', paymentMethod: 'Cash' });
+  await repository.addIncome({ title: 'Bank In', amount: 300, source: 'Salary', date: '2026-12-01', paymentMethod: 'Bank Transfer' });
+  await repository.addIncome({ title: 'Wallet Fund', amount: 500, source: 'Other', date: '2026-12-01', paymentMethod: 'Digital Wallet' });
+  await repository.addExpense({ title: 'Book', amount: 469, category: 'Shopping', notes: 'Poor dad rich dad', date: '2026-12-02', paymentMethod: 'Digital Wallet' });
+
+  await assert.rejects(
+    () =>
+      repository.addExpense({
+        title: 'Too Expensive Wallet',
+        amount: 32,
+        category: 'Shopping',
+        date: '2026-12-03',
+        paymentMethod: 'Digital Wallet'
+      }),
+    /Insufficient Digital Wallet balance/i
+  );
+  await assert.rejects(
+    () =>
+      repository.addExpense({
+        title: 'Too Expensive Cash',
+        amount: 201,
+        category: 'Food & Dining',
+        date: '2026-12-03',
+        paymentMethod: 'Cash'
+      }),
+    /Insufficient Cash balance/i
+  );
+  await assert.rejects(
+    () =>
+      repository.addExpense({
+        title: 'Too Expensive Bank',
+        amount: 301,
+        category: 'Shopping',
+        date: '2026-12-03',
+        paymentMethod: 'Bank Transfer'
+      }),
+    /Insufficient Bank balance/i
+  );
+
+  // Valid transfer: Bank 100 -> Digital Wallet (Bank: 200, Wallet: 131)
+  await repository.addAccountTransfer({
+    fromAccount: 'bank',
+    toAccount: 'digital_wallet',
+    amount: 100,
+    date: '2026-12-03',
+    notes: 'Wallet refill'
+  });
+
+  // Savings deposit (50) and withdrawal (20) -> net reserve = 30
+  const sg = await repository.addSavingsGoal({ name: 'Goal Reserve', targetAmount: 500 });
+  await repository.addSavingsTransaction({ savingsGoalId: sg.id, amount: 50, type: 'deposit', date: '2026-12-04' });
+  await repository.addSavingsTransaction({ savingsGoalId: sg.id, amount: 20, type: 'withdrawal', date: '2026-12-05' });
+
+  const afterRepoTotals = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(afterRepoTotals.accountBalances.cash, 200);
+  assert.equal(afterRepoTotals.accountBalances.bank, 200);
+  assert.equal(afterRepoTotals.accountBalances.digitalWallet, 131);
+  assert.equal(afterRepoTotals.currentSavingsBalance, 30);
+  assert.equal(afterRepoTotals.availableBalance, 501); // 200 + 200 + 131 - 30
+  assert.equal(afterRepoTotals.hasNegativeAccountBalances, false);
+  assertReconciliationInvariants(afterRepoTotals);
+
+  // 5. AI context & PDF agree with central calculation (and PDF renders Cash / Bank / Digital Wallet / Available Money)
+  const aiCtx = buildSelectiveXosContext({
+    query: 'What are my balances?',
+    data: {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
+      incomes: [cashIncome, walletFundingIncome],
+      expenses: [bookExpense, ccExpense],
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals,
+      savingsTransactions: savingsTx,
+      goals: [],
+      debts: [],
+      debtRepayments: [],
+      accountTransfers: []
+    }
+  });
+  const aiOverview = aiCtx.groundedContext.overview as Record<string, any>;
+  assert.equal(aiOverview.availableBalance, 111);
+  assert.equal(aiOverview.accountBalances.digitalWallet, 31);
+  assert.equal(aiOverview.accountBalances.hasNegativeAccountBalances, false);
+  assert.equal(aiOverview.accountBalances.creditCardOutstanding, 10);
+
+  const pdfBlob = await generateXOSReportPDF(
+    {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
+      incomes: [cashIncome, walletFundingIncome],
+      expenses: [bookExpense, ccExpense],
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals,
+      savingsTransactions: savingsTx,
+      goals: [],
+      accountTransfers: []
+    },
+    { datePreset: 'all' }
+  );
+  const pdfText = new TextDecoder('latin1').decode(new Uint8Array(await pdfBlob.arrayBuffer()));
+  assert.ok(pdfText.includes('DIGITAL WALLET'), 'PDF summary must display Digital Wallet');
+  assert.ok(pdfText.includes('$31'), 'PDF summary must show $31 Digital Wallet balance');
+  assert.ok(pdfText.includes('Available Money: $111'), 'PDF summary must show Available Money: $111');
+  assert.ok(pdfText.includes('Credit Card Due: $10'), 'PDF summary must show Credit Card Due: $10');
+
+  repository.clearAllData();
+});
+
+test('Scenario 19: Missing 20261222 migration protection contract and UI diagnostic wiring', () => {
+  repository.clearAllData();
+
+  assert.deepEqual(repository.getSchemaDiagnostics(), {
+    missingIncomePaymentMethod: false,
+    missingAccountTransfers: false
+  });
+  const repoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/repository.ts'), 'utf8');
+  assert.match(
+    repoSrc,
+    /if\s*\(sanitizedPaymentMethod\s*&&\s*sanitizedPaymentMethod\s*!==\s*'Cash'\)\s*\{[\s\S]*?public\.incomes\.payment_method is missing/
+  );
+  assert.match(
+    repoSrc,
+    /if\s*\(nextPaymentMethod\s*&&\s*nextPaymentMethod\s*!==\s*'Cash'\)\s*\{[\s\S]*?public\.incomes\.payment_method is missing/
+  );
+  assert.match(
+    repoSrc,
+    /updateSchemaDiagnostics\(\{\s*missingAccountTransfers:\s*true\s*\}\)/
+  );
+  assert.match(
+    repoSrc,
+    /Object\.prototype\.hasOwnProperty\.call\(row,\s*'payment_method'\)/
+  );
+
+  // Verify DashboardView surfaces diagnostic cause when schemaDiagnostics flags missing 20261222 objects
+  const dashboardSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/dashboard/DashboardView.tsx'),
+    'utf8'
+  );
+  assert.match(dashboardSrc, /20261222_payment_method_accounting\.sql/);
+
+  // Verify ReportsView renders Current Account Balances using globalTotals
+  const reportsSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/reports/ReportsView.tsx'),
+    'utf8'
+  );
+  assert.match(reportsSrc, /aria-label="Current Account Balances"/);
+  assert.match(reportsSrc, /globalTotals\.accountBalances\.digitalWallet/);
+  assert.match(reportsSrc, /globalTotals\.availableBalance/);
+
+  repository.clearAllData();
+});
+
