@@ -482,6 +482,21 @@ export function resolveIncomeAccount(paymentMethod: unknown): {
   return { account: DOCUMENTED_LEGACY_FALLBACK_ACCOUNT, usedFallback: true };
 }
 
+/**
+ * Normalizes source-account attribution for Goals & Savings transactions.
+ * Returns null for missing, empty, or unrecognized historical values so the
+ * calculation NEVER silently guesses Cash for unattributed records.
+ */
+export function normalizeSavingsSourceAccount(val: unknown): LiquidAccountKey | null {
+  if (val === null || val === undefined) return null;
+  const normalized = String(val).trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!normalized) return null;
+  if (normalized === 'cash') return 'cash';
+  if (normalized === 'bank' || normalized === 'bank_transfer' || normalized === 'debit_card') return 'bank';
+  if (normalized === 'digital_wallet' || normalized === 'wallet') return 'digital_wallet';
+  return null;
+}
+
 export interface FinancialTotalsOptions {
   debts?: DebtRecord[];
   debtRepayments?: DebtRepayment[];
@@ -681,6 +696,7 @@ export function calculateFinancialTotals(
     else if (toAcc === 'savings' || toAcc === 'goals') transferToSavings += amt;
   }
 
+  // Raw pre-reserve liquid account balances (Income - Operating Expenses - Direct Debt Repayments + Net Transfers)
   const rawCash = incomeCash - expenseCash - debtRepayCash + transferInCash - transferOutCash;
   const rawBank = incomeBank - expenseBank - debtRepayBank + transferInBank - transferOutBank;
   const rawDigitalWallet =
@@ -696,27 +712,56 @@ export function calculateFinancialTotals(
   const totalAccountDeficit = cashDeficit + bankDeficit + digitalWalletDeficit;
   const hasNegativeAccountBalances = roundMoney(totalAccountDeficit) > 0;
 
-  // Displayed and spendable liquid account balances are never negative.
-  // Historical deficits remain exposed in raw* and accountDeficits without rewriting records.
-  const spendableCash = Math.max(0, rawCash);
-  const spendableBank = Math.max(0, rawBank);
-  const spendableDigitalWallet = Math.max(0, rawDigitalWallet);
+  // Source-account attribution for Goals & Savings reserves:
+  // Deposits reduce the funding account's spendable balance; withdrawals restore to their destination account.
+  // Historical records with NULL/missing sourceAccount stay unattributed (never silently assumed to be Cash).
+  let totalSavingsDeposits = 0;
+  let totalSavingsWithdrawals = 0;
+  let reserveNetCash = 0;
+  let reserveNetBank = 0;
+  let reserveNetDigitalWallet = 0;
+  let reserveNetUnattributed = 0;
 
-  const totalLiquidBeforeSavings = spendableCash + spendableBank + spendableDigitalWallet;
+  for (const t of savingsTransactions) {
+    if (!t) continue;
+    const amt = Number(t.amount) || 0;
+    const signedDelta = t.type === 'deposit' ? amt : t.type === 'withdrawal' ? -amt : 0;
+    if (t.type === 'deposit') totalSavingsDeposits += amt;
+    else if (t.type === 'withdrawal') totalSavingsWithdrawals += amt;
+
+    const srcAcc = normalizeSavingsSourceAccount(t.sourceAccount);
+    if (srcAcc === 'cash') reserveNetCash += signedDelta;
+    else if (srcAcc === 'bank') reserveNetBank += signedDelta;
+    else if (srcAcc === 'digital_wallet') reserveNetDigitalWallet += signedDelta;
+    else reserveNetUnattributed += signedDelta;
+  }
+
+  // Pre-reserve spendable liquid total (clamped >= 0 per account to preserve deficit transparency)
+  const preReserveCash = Math.max(0, rawCash);
+  const preReserveBank = Math.max(0, rawBank);
+  const preReserveDigitalWallet = Math.max(0, rawDigitalWallet);
+  const totalLiquidBeforeSavings = preReserveCash + preReserveBank + preReserveDigitalWallet;
   const rawTotalLiquidBeforeSavings = rawCash + rawBank + rawDigitalWallet;
+
+  // Actual spendable balances after subtracting each account's attributed Savings reserve
+  const netCashAfterReserve = rawCash - reserveNetCash;
+  const netBankAfterReserve = rawBank - reserveNetBank;
+  const netDigitalWalletAfterReserve = rawDigitalWallet - reserveNetDigitalWallet;
+
+  const spendableCash = Math.max(0, netCashAfterReserve);
+  const spendableBank = Math.max(0, netBankAfterReserve);
+  const spendableDigitalWallet = Math.max(0, netDigitalWalletAfterReserve);
+  const totalLiquidAfterAttributedSavings = spendableCash + spendableBank + spendableDigitalWallet;
+
+  const attributedReserveShortfall =
+    Math.max(0, reserveNetCash - preReserveCash) +
+    Math.max(0, reserveNetBank - preReserveBank) +
+    Math.max(0, reserveNetDigitalWallet - preReserveDigitalWallet);
 
   const creditCardCharges = standaloneCreditCardExpenses + creditCardDebtOriginCharges + transferCreditCardOut;
   const creditCardRepayments = transferCreditCardRepayments + creditPurchaseCardRepayments;
   const creditCardOutstanding = Math.max(0, creditCardCharges - creditCardRepayments);
   const creditCardOverpayment = Math.max(0, creditCardRepayments - creditCardCharges);
-
-  // Net saved in savings accounts
-  const totalSavingsDeposits = savingsTransactions
-    .filter(t => t.type === 'deposit')
-    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-  const totalSavingsWithdrawals = savingsTransactions
-    .filter(t => t.type === 'withdrawal')
-    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
 
   // Current balance in savings
   const currentSavingsBalance = savingsGoals.reduce((sum, g) => sum + (Number(g.currentAmount) || 0), 0);
@@ -725,17 +770,27 @@ export function calculateFinancialTotals(
   // Liquid Operating Expenses + Goal/Savings Allocations + Direct Debt Repayments + Credit Card Repayments
   const netSavingsTransfer = Math.max(0, totalSavingsDeposits - totalSavingsWithdrawals);
   // Safeguard against double deduction: if any account_transfer already moved funds from Cash/Bank/Wallet
-  // to a savings/goals destination, subtract only the remaining un-transferred reserve.
+  // to a savings/goals destination, subtract only the remaining un-transferred unattributed reserve.
   const transferDeductedSavingsNet = Math.max(0, transferToSavings - transferFromSavings);
-  const unaccountedSavingsReserve = Math.max(0, netSavingsTransfer - transferDeductedSavingsNet);
+  const unattributedSavingsReserve = Math.max(
+    0,
+    Math.max(0, reserveNetUnattributed) - transferDeductedSavingsNet
+  );
   const creditCardRepaymentOutflow = transferCreditCardRepayments;
   const totalOutflow = cashExpenses + netSavingsTransfer + debtRepaymentOutflow + creditCardRepaymentOutflow;
 
-  // Reconciliation identity: cash + bank + digitalWallet - unaccountedSavingsReserve === availableBalance
+  // Reconciliation identity:
+  //   spendableCash = max(0, rawCash - reserveNetCash)
+  //   spendableBank = max(0, rawBank - reserveNetBank)
+  //   spendableDigitalWallet = max(0, rawDigitalWallet - reserveNetDigitalWallet)
+  //   availableBalance = max(0, spendableCash + spendableBank + spendableDigitalWallet - unattributedSavingsReserve)
   // Money reserved in Goals/Savings cannot be spent as ordinary Available Money, and is deducted at most once.
-  // Negative account balances are never treated as spendable funds.
-  const availableBalance = Math.max(0, totalLiquidBeforeSavings - unaccountedSavingsReserve);
-  const savingsReserveShortfall = Math.max(0, unaccountedSavingsReserve - totalLiquidBeforeSavings);
+  const availableBalance = Math.max(0, totalLiquidAfterAttributedSavings - unattributedSavingsReserve);
+  const unattributedReserveShortfall = Math.max(
+    0,
+    unattributedSavingsReserve - totalLiquidAfterAttributedSavings
+  );
+  const savingsReserveShortfall = attributedReserveShortfall + unattributedReserveShortfall;
   const netCashFlow = totalIncome - (cashExpenses + debtRepaymentOutflow + creditCardRepaymentOutflow);
   const netPosition =
     availableBalance -
@@ -752,6 +807,14 @@ export function calculateFinancialTotals(
     rawCash: roundMoney(rawCash),
     rawBank: roundMoney(rawBank),
     rawDigitalWallet: roundMoney(rawDigitalWallet),
+    savingsReserveAllocated: {
+      cash: roundMoney(reserveNetCash),
+      bank: roundMoney(reserveNetBank),
+      digitalWallet: roundMoney(reserveNetDigitalWallet),
+      unattributed: roundMoney(unattributedSavingsReserve),
+      total: roundMoney(netSavingsTransfer)
+    },
+    unattributedSavingsReserve: roundMoney(unattributedSavingsReserve),
     accountDeficits: {
       cash: roundMoney(cashDeficit),
       bank: roundMoney(bankDeficit),
@@ -760,6 +823,7 @@ export function calculateFinancialTotals(
     },
     hasNegativeAccountBalances,
     totalLiquidBeforeSavings: roundMoney(totalLiquidBeforeSavings),
+    totalLiquidAfterAttributedSavings: roundMoney(totalLiquidAfterAttributedSavings),
     rawTotalLiquidBeforeSavings: roundMoney(rawTotalLiquidBeforeSavings),
     creditCardCharges: roundMoney(creditCardCharges),
     creditCardRepayments: roundMoney(creditCardRepayments),
@@ -868,6 +932,30 @@ export function getRawAccountBalance(
   }
 }
 
+export function getAllocatedSavingsReserveForAccount(
+  accountBalances: Pick<AccountBalancesSummary, 'savingsReserveAllocated'>,
+  account: LiquidAccountKey
+): number {
+  switch (account) {
+    case 'cash':
+      return accountBalances.savingsReserveAllocated.cash;
+    case 'bank':
+      return accountBalances.savingsReserveAllocated.bank;
+    case 'digital_wallet':
+      return accountBalances.savingsReserveAllocated.digitalWallet;
+  }
+}
+
+export function getNetAccountBalanceAfterSavingsReserve(
+  accountBalances: Pick<AccountBalancesSummary, 'rawCash' | 'rawBank' | 'rawDigitalWallet' | 'savingsReserveAllocated'>,
+  account: LiquidAccountKey
+): number {
+  return roundMoney(
+    getRawAccountBalance(accountBalances, account) -
+      getAllocatedSavingsReserveForAccount(accountBalances, account)
+  );
+}
+
 function toCents(amount: number): number {
   return Math.round((Number.isFinite(amount) ? amount : 0) * 100);
 }
@@ -943,7 +1031,8 @@ export function validateExpenseLiquidSufficiency(
     : snapshot;
 
   const baseBalances = computeTotalsFromSnapshot(baselineSnapshot).accountBalances;
-  const availableInTarget = getRawAccountBalance(baseBalances, targetAccount);
+  // Measure balance AFTER subtracting source-attributed Goals & Savings reserves for targetAccount
+  const availableInTarget = getNetAccountBalanceAfterSavingsReserve(baseBalances, targetAccount);
   const availableCents = toCents(availableInTarget);
 
   if (!existing) {
@@ -1018,14 +1107,14 @@ export function validateIncomeUpdateLiquidSafety(
   const currentBalances = computeTotalsFromSnapshot(snapshot).accountBalances;
   const nextBalances = computeTotalsFromSnapshot({ ...snapshot, incomes: simulatedIncomes }).accountBalances;
 
-  const prevOldCents = toCents(getRawAccountBalance(currentBalances, oldAccount));
-  const nextOldCents = toCents(getRawAccountBalance(nextBalances, oldAccount));
+  const prevOldCents = toCents(getNetAccountBalanceAfterSavingsReserve(currentBalances, oldAccount));
+  const nextOldCents = toCents(getNetAccountBalanceAfterSavingsReserve(nextBalances, oldAccount));
 
   if (nextOldCents < 0 && nextOldCents < prevOldCents) {
     const label = formatAccountLabel(oldAccount);
     return {
       ok: false,
-      error: `Cannot update this income because funds from ${label} have already been spent or transferred.`
+      error: `Cannot update this income because funds from ${label} have already been spent, transferred, or reserved for Goals & Savings.`
     };
   }
 
@@ -1115,13 +1204,25 @@ export function validateDebtLiquidSufficiency(
 
 export function validateSavingsDepositSufficiency(
   snapshot: LiquidLedgerSnapshot,
-  depositAmount: number
+  depositAmount: number,
+  sourceAccount?: LiquidAccountKey | null
 ): { ok: true } | { ok: false; error: string } {
   const requiredAmount = roundMoney(depositAmount);
   if (toCents(requiredAmount) <= 0) {
     return { ok: true };
   }
   const totals = computeTotalsFromSnapshot(snapshot);
+  const normalizedSource = normalizeSavingsSourceAccount(sourceAccount);
+  if (normalizedSource) {
+    const accountAvailable = getSpendableAccountBalance(totals.accountBalances, normalizedSource);
+    if (toCents(requiredAmount) > toCents(accountAvailable)) {
+      const label = formatAccountLabel(normalizedSource);
+      return {
+        ok: false,
+        error: `Insufficient ${label} balance (available: ${accountAvailable.toFixed(2)}, required: ${requiredAmount.toFixed(2)}) to allocate to Goals & Savings.`
+      };
+    }
+  }
   const available = totals.availableBalance;
   if (toCents(requiredAmount) > toCents(available)) {
     return {

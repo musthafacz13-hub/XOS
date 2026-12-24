@@ -95,6 +95,7 @@ export interface CreateGoalInput {
   targetDate?: string;
   priority?: GoalPriority;
   initialDeposit?: number;
+  sourceAccount?: LiquidAccountKey;
 }
 
 export type UpdateGoalInput = Partial<
@@ -156,6 +157,14 @@ export interface AccountDeficitSummary {
   total: number;
 }
 
+export interface SavingsReserveAllocationSummary {
+  cash: number;
+  bank: number;
+  digitalWallet: number;
+  unattributed: number;
+  total: number;
+}
+
 export interface AccountBalancesSummary {
   cash: number;
   bank: number;
@@ -163,9 +172,12 @@ export interface AccountBalancesSummary {
   rawCash: number;
   rawBank: number;
   rawDigitalWallet: number;
+  savingsReserveAllocated: SavingsReserveAllocationSummary;
+  unattributedSavingsReserve: number;
   accountDeficits: AccountDeficitSummary;
   hasNegativeAccountBalances: boolean;
   totalLiquidBeforeSavings: number;
+  totalLiquidAfterAttributedSavings: number;
   rawTotalLiquidBeforeSavings: number;
   creditCardCharges: number;
   creditCardRepayments: number;
@@ -281,6 +293,7 @@ export interface SavingsTransaction {
   amount: number;
   type: SavingsTransactionType; // DB transaction_type
   date: string; // YYYY-MM-DD -> DB transaction_date
+  sourceAccount?: LiquidAccountKey | null; // DB source_account (nullable for historical unattributed records)
   note?: string; // DB notes
   createdAt: string;
 }

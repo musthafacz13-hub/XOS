@@ -448,7 +448,7 @@ export async function generateXOSReportPDF(
 
   currentY += summaryRows.length * rowHeight + 4.5;
 
-  const accountMetaLine = `Available Money: ${formatPdfCurrency(currentAccountTotals.availableBalance, currencyCode)}   |   Credit Card Due: ${formatPdfCurrency(currentAccountTotals.accountBalances.creditCardOutstanding, currencyCode)}`;
+  const accountMetaLine = `Available Money: ${formatPdfCurrency(currentAccountTotals.availableBalance, currencyCode)}   |   Savings Reserves: ${formatPdfCurrency(currentAccountTotals.currentSavingsBalance, currencyCode)}   |   Credit Card Due: ${formatPdfCurrency(currentAccountTotals.accountBalances.creditCardOutstanding, currencyCode)}`;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(...COLOR_SECONDARY);

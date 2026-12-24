@@ -70,22 +70,40 @@ function assertReconciliationInvariants(
   expectedAccountTransferToSavings = 0
 ) {
   const b = totals.accountBalances;
-  const unaccountedSavingsReserve = Math.max(0, totals.netSavingsTransfer - expectedAccountTransferToSavings);
+  const attributedNet =
+    b.savingsReserveAllocated.cash +
+    b.savingsReserveAllocated.bank +
+    b.savingsReserveAllocated.digitalWallet;
+  const expectedUnattributed = Math.max(
+    0,
+    totals.netSavingsTransfer - attributedNet - expectedAccountTransferToSavings
+  );
+  assert.equal(
+    b.unattributedSavingsReserve,
+    Math.round(expectedUnattributed * 100) / 100,
+    'unattributedSavingsReserve must match remaining reserve after attributed and transferred reserves'
+  );
   const liquidAfterReserve =
-    Math.round((b.cash + b.bank + b.digitalWallet - unaccountedSavingsReserve) * 100) / 100;
+    Math.round((b.cash + b.bank + b.digitalWallet - b.unattributedSavingsReserve) * 100) / 100;
   assert.equal(
     liquidAfterReserve,
     totals.availableBalance,
-    'cash + bank + digitalWallet - unaccountedSavingsReserve must equal availableBalance'
+    'cash + bank + digitalWallet - unattributedSavingsReserve must equal availableBalance'
   );
   assert.equal(
     Math.round((b.cash + b.bank + b.digitalWallet) * 100) / 100,
-    b.totalLiquidBeforeSavings,
-    'accountBalances.totalLiquidBeforeSavings must equal cash + bank + digitalWallet'
+    b.totalLiquidAfterAttributedSavings,
+    'accountBalances.totalLiquidAfterAttributedSavings must equal cash + bank + digitalWallet'
   );
   const expectedNetPosition =
     Math.round(
-      (totals.availableBalance + totals.currentSavingsBalance - b.creditCardOutstanding + b.creditCardOverpayment) * 100
+      (totals.availableBalance -
+        totals.savingsReserveShortfall -
+        b.accountDeficits.total +
+        totals.currentSavingsBalance -
+        b.creditCardOutstanding +
+        b.creditCardOverpayment) *
+        100
     ) / 100;
   assert.equal(totals.netPosition, expectedNetPosition, 'netPosition reconciliation invariant must hold');
 }
@@ -1811,5 +1829,439 @@ test('Scenario 20: Reconciles ₹8,770 income - ₹8,659 outflow = ₹111 Availa
 
   repository.clearAllData();
 });
+
+test('Scenario 21: Source-account Savings attribution produces Cash ₹80, Bank ₹0, Digital Wallet ₹31, Available Money ₹111, Savings Reserves ₹2,000, Credit Card Due ₹0', async () => {
+  // Exact confirmed production-equivalent ledger with Cash-funded ₹2,000 Savings reserve
+  const incomes: Income[] = [
+    makeIncome({ id: 's21-inc-cash', title: 'Primary Cash Income', amount: 8270, paymentMethod: 'Cash' }),
+    makeIncome({ id: 's21-inc-wallet', title: 'Wallet Funding', amount: 500, paymentMethod: 'Digital Wallet' })
+  ];
+  const expenses: Expense[] = [
+    makeExpense({ id: 's21-exp-ops', title: 'Operating Cash Spend', amount: 6180, paymentMethod: 'Cash' }),
+    makeExpense({ id: 's21-exp-ten', title: 'Moved Expense', amount: 10, paymentMethod: 'Cash' }),
+    makeExpense({ id: 's21-exp-book', title: 'Book', amount: 469, paymentMethod: 'Digital Wallet' })
+  ];
+  const savingsGoals: SavingsGoal[] = [
+    { id: 's21-sg', name: 'Reserve', targetAmount: 5000, currentAmount: 2000, isArchived: false, createdAt: '2026-12-01' }
+  ];
+  const savingsTx: SavingsTransaction[] = [
+    {
+      id: 's21-stx-2000',
+      savingsGoalId: 's21-sg',
+      amount: 2000,
+      type: 'deposit',
+      date: '2026-12-10',
+      sourceAccount: 'cash',
+      createdAt: '2026-12-10'
+    }
+  ];
+
+  // 1-7. Exact target balances & single reserve deduction
+  const totals = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTx);
+  assert.equal(totals.accountBalances.rawCash, 2080, 'Cash before Savings allocation must be 2080');
+  assert.equal(totals.accountBalances.savingsReserveAllocated.cash, 2000, 'Cash reserve allocation must be 2000');
+  assert.equal(totals.accountBalances.savingsReserveAllocated.unattributed, 0);
+  assert.equal(totals.accountBalances.cash, 80, 'Spendable Cash must be 2080 - 2000 = 80');
+  assert.equal(totals.accountBalances.bank, 0, 'Bank must remain 0');
+  assert.equal(totals.accountBalances.digitalWallet, 31, 'Digital Wallet must be 500 - 469 = 31');
+  assert.equal(totals.availableBalance, 111, 'Available Money must be 80 + 0 + 31 = 111');
+  assert.equal(totals.currentSavingsBalance, 2000, 'Savings Reserves must remain 2000');
+  assert.equal(totals.accountBalances.creditCardOutstanding, 0, 'Credit Card Due must be 0');
+  assert.equal(totals.totalExpenses, 6659, 'Savings deposit must not count as ordinary expense');
+  assert.equal(totals.totalIncome, 8770, 'Total income must remain 8770');
+  assert.equal(totals.hasNegativeAccountBalances, false);
+  assert.equal(totals.savingsReserveShortfall, 0);
+  assert.equal(totals.netPosition, 2111, 'Net Position = 111 + 2000 - 0 = 2111');
+  assertReconciliationInvariants(totals);
+
+  // 8-12. Repository end-to-end: Cash withdrawal, Bank deposit/withdrawal, Wallet deposit/withdrawal,
+  //       insufficient-funds guards for ALL liquid accounts (respecting reserves!), transfer neutrality
+  repository.clearAllData();
+  await repository.addIncome({ title: 'Cash In', amount: 2080, source: 'Salary', date: '2026-12-01', paymentMethod: 'Cash' });
+  await repository.addIncome({ title: 'Bank In', amount: 500, source: 'Salary', date: '2026-12-01', paymentMethod: 'Bank Transfer' });
+  await repository.addIncome({ title: 'Wallet In', amount: 500, source: 'Other', date: '2026-12-01', paymentMethod: 'Digital Wallet' });
+  await repository.addExpense({ title: 'Book', amount: 469, category: 'Shopping', date: '2026-12-02', paymentMethod: 'Digital Wallet' });
+
+  const sg = await repository.addSavingsGoal({ name: 'Unified Reserve', targetAmount: 5000 });
+  await repository.addSavingsTransaction({
+    savingsGoalId: sg.id,
+    amount: 2000,
+    type: 'deposit',
+    date: '2026-12-03',
+    sourceAccount: 'cash'
+  });
+
+  // Cash spendable is now 80 -> spending 81 from Cash must be rejected (cannot dip into reserved 2000!)
+  await assert.rejects(
+    () =>
+      repository.addExpense({
+        title: 'Over Reserved Cash',
+        amount: 81,
+        category: 'Other',
+        date: '2026-12-04',
+        paymentMethod: 'Cash'
+      }),
+    /Insufficient Cash balance/i
+  );
+  // Depositing 81 more from Cash must also be rejected
+  await assert.rejects(
+    () =>
+      repository.addSavingsTransaction({
+        savingsGoalId: sg.id,
+        amount: 81,
+        type: 'deposit',
+        date: '2026-12-04',
+        sourceAccount: 'cash'
+      }),
+    /Insufficient Cash balance/i
+  );
+
+  // Cash-funded withdrawal restores Cash (80 + 300 = 380) without creating income
+  await repository.addSavingsTransaction({
+    savingsGoalId: sg.id,
+    amount: 300,
+    type: 'withdrawal',
+    date: '2026-12-05',
+    sourceAccount: 'cash'
+  });
+  let snap = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(snap.accountBalances.cash, 380, 'Withdrawal must restore Cash balance');
+  assert.equal(snap.totalIncome, 3080, 'Savings withdrawal must NOT count as ordinary income');
+  assert.equal(snap.currentSavingsBalance, 1700);
+
+  // Bank-funded deposit & withdrawal
+  await repository.addSavingsTransaction({
+    savingsGoalId: sg.id,
+    amount: 400,
+    type: 'deposit',
+    date: '2026-12-06',
+    sourceAccount: 'bank'
+  });
+  await assert.rejects(
+    () =>
+      repository.addExpense({
+        title: 'Over Reserved Bank',
+        amount: 101,
+        category: 'Bills',
+        date: '2026-12-06',
+        paymentMethod: 'Bank Transfer'
+      }),
+    /Insufficient Bank balance/i
+  );
+  await repository.addSavingsTransaction({
+    savingsGoalId: sg.id,
+    amount: 150,
+    type: 'withdrawal',
+    date: '2026-12-07',
+    sourceAccount: 'bank'
+  });
+  snap = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(snap.accountBalances.bank, 250, '500 - 400 + 150 = 250 Bank');
+
+  // Wallet-funded deposit & withdrawal (wallet starts at 500 - 469 = 31)
+  await assert.rejects(
+    () =>
+      repository.addSavingsTransaction({
+        savingsGoalId: sg.id,
+        amount: 32,
+        type: 'deposit',
+        date: '2026-12-08',
+        sourceAccount: 'digital_wallet'
+      }),
+    /Insufficient Digital Wallet balance/i
+  );
+  await repository.addSavingsTransaction({
+    savingsGoalId: sg.id,
+    amount: 20,
+    type: 'deposit',
+    date: '2026-12-08',
+    sourceAccount: 'digital_wallet'
+  });
+  snap = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(snap.accountBalances.digitalWallet, 11, '31 - 20 = 11 Wallet');
+  await repository.addSavingsTransaction({
+    savingsGoalId: sg.id,
+    amount: 10,
+    type: 'withdrawal',
+    date: '2026-12-09',
+    sourceAccount: 'digital_wallet'
+  });
+  snap = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(snap.accountBalances.digitalWallet, 21, '11 + 10 = 21 Wallet');
+
+  // Account transfer does not become income or expense
+  await repository.addAccountTransfer({
+    fromAccount: 'bank',
+    toAccount: 'cash',
+    amount: 50,
+    date: '2026-12-10',
+    notes: 'ATM withdrawal'
+  });
+  snap = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(snap.accountBalances.cash, 430);
+  assert.equal(snap.accountBalances.bank, 200);
+  assert.equal(snap.accountBalances.digitalWallet, 21);
+  assert.equal(snap.totalIncome, 3080, 'Transfer must not count as income');
+  assert.equal(snap.totalExpenses, 469, 'Transfer must not count as expense');
+  assertReconciliationInvariants(snap);
+
+  // 13. Historical Savings record without source attribution is handled safely (NOT assumed to be Cash!)
+  const historicalOnly = calculateFinancialTotals(
+    [makeIncome({ id: 'h-c', amount: 1000, paymentMethod: 'Cash' }), makeIncome({ id: 'h-b', amount: 500, paymentMethod: 'Bank Transfer' })],
+    [],
+    [{ id: 'h-sg', name: 'Legacy Reserve', targetAmount: 2000, currentAmount: 600, isArchived: false, createdAt: '2026-11-01' }],
+    [{ id: 'h-tx', savingsGoalId: 'h-sg', amount: 600, type: 'deposit', date: '2026-11-05', createdAt: '2026-11-05' }]
+  );
+  assert.equal(historicalOnly.accountBalances.savingsReserveAllocated.cash, 0, 'Historical NULL sourceAccount must NOT be silently attributed to Cash');
+  assert.equal(historicalOnly.accountBalances.savingsReserveAllocated.unattributed, 600);
+  assert.equal(historicalOnly.accountBalances.unattributedSavingsReserve, 600);
+  assert.equal(historicalOnly.accountBalances.cash, 1000);
+  assert.equal(historicalOnly.accountBalances.bank, 500);
+  assert.equal(historicalOnly.availableBalance, 900, '1000 + 500 - 600 unattributed = 900');
+
+  // 14. Cross-view parity: AI context and PDF export match Cash ₹80, Bank ₹0, Digital Wallet ₹31,
+  //     Available Money ₹111, Savings Reserves ₹2,000, Credit Card Due ₹0
+  const aiCtx = buildSelectiveXosContext({
+    query: 'Reconcile my available money, cash balance, digital wallet, credit card due, and savings reserves.',
+    data: {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
+      incomes,
+      expenses,
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals,
+      savingsTransactions: savingsTx,
+      goals: [],
+      debts: [],
+      debtRepayments: [],
+      accountTransfers: []
+    }
+  });
+  const aiOverview = aiCtx.groundedContext.overview as Record<string, any>;
+  assert.equal(aiOverview.accountBalances.cash, 80);
+  assert.equal(aiOverview.accountBalances.bank, 0);
+  assert.equal(aiOverview.accountBalances.digitalWallet, 31);
+  assert.equal(aiOverview.accountBalances.creditCardOutstanding, 0);
+  assert.equal(aiOverview.accountBalances.savingsReserveAllocated.cash, 2000);
+  assert.equal(aiOverview.availableBalance, 111);
+  assert.equal(aiOverview.totalSavingsBalance, 2000);
+
+  const pdfBlob = await generateXOSReportPDF(
+    {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
+      incomes,
+      expenses,
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals,
+      savingsTransactions: savingsTx,
+      goals: [],
+      accountTransfers: []
+    },
+    { datePreset: 'all' }
+  );
+  const pdfText = new TextDecoder('latin1').decode(new Uint8Array(await pdfBlob.arrayBuffer()));
+  assert.ok(pdfText.includes('$80'), 'PDF must display spendable Cash $80');
+  assert.ok(pdfText.includes('$31'), 'PDF must display Digital Wallet $31');
+  assert.ok(pdfText.includes('Available Money: $111'), 'PDF must display Available Money: $111');
+  assert.ok(pdfText.includes('Savings Reserves: $2,000'), 'PDF must display Savings Reserves: $2,000');
+  assert.ok(pdfText.includes('Credit Card Due: $0'), 'PDF must display Credit Card Due: $0');
+
+  // Verify migration file exists and is non-destructive (no DROP/TRUNCATE/unscoped DELETE)
+  const migrationSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/20261224_savings_source_account.sql'),
+    'utf8'
+  );
+  assert.match(migrationSql, /ADD COLUMN source_account TEXT/);
+  assert.match(migrationSql, /source_account IS NULL\s+OR source_account IN \('cash', 'bank', 'digital_wallet'\)/);
+  assert.doesNotMatch(migrationSql, /\bTRUNCATE\b/i);
+  assert.doesNotMatch(migrationSql, /\bDROP\s+TABLE\b/i);
+  assert.doesNotMatch(migrationSql, /\bDELETE\s+FROM\b/i);
+
+  repository.clearAllData();
+});
+
+test('Scenario 22 (PostgreSQL PGlite): 20261224_savings_source_account.sql preserves NULL history, enforces Cash ₹80 / Wallet ₹31 / Available ₹111, and guards per-account overdrafts', async () => {
+  const db = await bootstrapDisposablePostgres();
+  try {
+    const mig22 = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261222_payment_method_accounting.sql'),
+      'utf8'
+    );
+    const mig24Liquid = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261224_liquid_account_validation.sql'),
+      'utf8'
+    );
+    const mig24Savings = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261224_savings_source_account.sql'),
+      'utf8'
+    );
+    await db.exec(mig22);
+    await db.exec(mig24Liquid);
+
+    // Use a fresh isolated test user (no pre-seeded legacy rows from bootstrapDisposablePostgres)
+    const TEST_USER = '00000000-0000-0000-0000-0000000000c1';
+    await db.query(`INSERT INTO auth.users (id, email) VALUES ('${TEST_USER}', 'reconcile@example.com');`);
+
+    // Seed historical user data BEFORE applying 20261224_savings_source_account.sql
+    await asUser(db, TEST_USER, async () => {
+      await db.query(
+        `INSERT INTO public.incomes (user_id, title, amount, source, income_date, payment_method)
+         VALUES
+           ('${TEST_USER}', 'Primary Cash', 8270, 'Salary', '2026-12-01', 'Cash'),
+           ('${TEST_USER}', 'Wallet Topup', 500, 'Other', '2026-12-01', 'Digital Wallet');`
+      );
+      await db.query(
+        `INSERT INTO public.expenses (user_id, title, amount, category, expense_date, payment_method)
+         VALUES
+           ('${TEST_USER}', 'Cash Spend', 6180, 'Bills & Utilities', '2026-12-02', 'Cash'),
+           ('${TEST_USER}', 'Reclassified Ten', 10, 'Other', '2026-12-02', 'Cash'),
+           ('${TEST_USER}', 'Book', 469, 'Shopping', '2026-12-02', 'Digital Wallet');`
+      );
+      const sgRes = await db.query<{ id: string }>(
+        `INSERT INTO public.savings_goals (user_id, name, target_amount, current_balance)
+         VALUES ('${TEST_USER}', 'Legacy Reserve', 5000, 0) RETURNING id;`
+      );
+      await db.query(
+        `INSERT INTO public.savings_transactions (savings_goal_id, user_id, amount, transaction_type, transaction_date)
+         VALUES ('${sgRes.rows[0].id}', '${TEST_USER}', 2000, 'deposit', '2026-12-05');`
+      );
+    });
+
+    // Apply migration (idempotent: run twice!)
+    await db.exec(mig24Savings);
+    await db.exec(mig24Savings);
+
+    // Historical row MUST remain NULL (never silently rewritten to 'cash')
+    const histRow = await db.query<{ source_account: string | null }>(
+      `SELECT source_account FROM public.savings_transactions WHERE user_id = '${TEST_USER}';`
+    );
+    assert.equal(histRow.rows.length, 1);
+    assert.equal(histRow.rows[0].source_account, null, 'Historical row must remain NULL after migration');
+
+    // Before explicit attribution: raw cash = 2080, wallet = 31, available = 111
+    const preAttrCash = await db.query<{ bal: string }>(
+      `SELECT public.xos_compute_liquid_account_balance('${TEST_USER}', 'cash')::text AS bal;`
+    );
+    const preAttrAvail = await db.query<{ avail: string }>(
+      `SELECT public.xos_get_available_money('${TEST_USER}')::text AS avail;`
+    );
+    assert.equal(Number(preAttrCash.rows[0].bal), 2080);
+    assert.equal(Number(preAttrAvail.rows[0].avail), 111);
+
+    // Explicitly attribute the confirmed ₹2,000 reserve to 'cash'
+    await asUser(db, TEST_USER, () =>
+      db.query(
+        `UPDATE public.savings_transactions SET source_account = 'cash' WHERE user_id = '${TEST_USER}';`
+      )
+    );
+
+    const postAttrCash = await db.query<{ bal: string }>(
+      `SELECT public.xos_compute_liquid_account_balance('${TEST_USER}', 'cash')::text AS bal;`
+    );
+    const postAttrBank = await db.query<{ bal: string }>(
+      `SELECT public.xos_compute_liquid_account_balance('${TEST_USER}', 'bank')::text AS bal;`
+    );
+    const postAttrWallet = await db.query<{ bal: string }>(
+      `SELECT public.xos_compute_liquid_account_balance('${TEST_USER}', 'digital_wallet')::text AS bal;`
+    );
+    const postAttrAvail = await db.query<{ avail: string }>(
+      `SELECT public.xos_get_available_money('${TEST_USER}')::text AS avail;`
+    );
+    assert.equal(Number(postAttrCash.rows[0].bal), 80, 'Cash after ₹2,000 Cash-funded reserve must be ₹80');
+    assert.equal(Number(postAttrBank.rows[0].bal), 0);
+    assert.equal(Number(postAttrWallet.rows[0].bal), 31);
+    assert.equal(Number(postAttrAvail.rows[0].avail), 111);
+
+    // Spending ₹81 from Cash must be rejected (cannot dip into reserved ₹2,000!)
+    await assert.rejects(
+      () =>
+        asUser(db, TEST_USER, () =>
+          db.query(
+            `INSERT INTO public.expenses (user_id, title, amount, category, expense_date, payment_method)
+             VALUES ('${TEST_USER}', 'Cash Over Reserve', 81, 'Other', '2026-12-06', 'Cash');`
+          )
+        ),
+      /Insufficient Cash balance/i
+    );
+
+    // Invalid source_account ('credit_card') must be rejected by CHECK constraint
+    const sgIdRes = await db.query<{ id: string }>(
+      `SELECT id FROM public.savings_goals WHERE user_id = '${TEST_USER}' LIMIT 1;`
+    );
+    await assert.rejects(
+      () =>
+        asUser(db, TEST_USER, () =>
+          db.query(
+            `INSERT INTO public.savings_transactions (savings_goal_id, user_id, amount, transaction_type, transaction_date, source_account)
+             VALUES ('${sgIdRes.rows[0].id}', '${TEST_USER}', 10, 'deposit', '2026-12-06', 'credit_card');`
+          )
+        ),
+      /source_account_check/i
+    );
+
+    // Additional Cash-funded savings deposit of ₹81 must be blocked
+    await assert.rejects(
+      () =>
+        asUser(db, TEST_USER, () =>
+          db.query(
+            `INSERT INTO public.savings_transactions (savings_goal_id, user_id, amount, transaction_type, transaction_date, source_account)
+             VALUES ('${sgIdRes.rows[0].id}', '${TEST_USER}', 81, 'deposit', '2026-12-06', 'cash');`
+          )
+        ),
+      /Insufficient Cash balance/i
+    );
+
+    // Cash-funded withdrawal of ₹300 restores Cash balance to ₹380
+    await asUser(db, TEST_USER, () =>
+      db.query(
+        `INSERT INTO public.savings_transactions (savings_goal_id, user_id, amount, transaction_type, transaction_date, source_account)
+         VALUES ('${sgIdRes.rows[0].id}', '${TEST_USER}', 300, 'withdrawal', '2026-12-07', 'cash');`
+      )
+    );
+    const afterWithdrawCash = await db.query<{ bal: string }>(
+      `SELECT public.xos_compute_liquid_account_balance('${TEST_USER}', 'cash')::text AS bal;`
+    );
+    const afterWithdrawAvail = await db.query<{ avail: string }>(
+      `SELECT public.xos_get_available_money('${TEST_USER}')::text AS avail;`
+    );
+    assert.equal(Number(afterWithdrawCash.rows[0].bal), 380);
+    assert.equal(Number(afterWithdrawAvail.rows[0].avail), 411);
+  } finally {
+    await db.close();
+  }
+});
+
+
 
 

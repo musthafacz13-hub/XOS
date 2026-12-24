@@ -894,8 +894,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   the {formatCurrency(globalTotals.accountBalances.accountDeficits.total, data.settings.currency)}{' '}
                   deficit is clamped to {formatCurrency(0, data.settings.currency)} rather than deducted from positive
                   accounts, Available Money is higher than Income minus Total Outflow by that amount.
-                  {globalTotals.currentSavingsBalance > 0
-                    ? ' Cash, Bank, and Digital Wallet show pre-reserve balances before deducting Savings Reserves.'
+                  {globalTotals.accountBalances.unattributedSavingsReserve > 0
+                    ? ` ${formatCurrency(globalTotals.accountBalances.unattributedSavingsReserve, data.settings.currency)} in historical Savings Reserves has no recorded funding account and is deducted from Available Money.`
                     : ''}
                 </p>
                 {missingItems.length > 0 && (

@@ -503,6 +503,8 @@ export function buildSelectiveXosContext(params: {
         digitalWalletFormatted: fmt(globalTotals.accountBalances.digitalWallet),
         creditCardOutstanding: globalTotals.accountBalances.creditCardOutstanding,
         creditCardOutstandingFormatted: fmt(globalTotals.accountBalances.creditCardOutstanding),
+        savingsReserveAllocated: globalTotals.accountBalances.savingsReserveAllocated,
+        unattributedSavingsReserve: globalTotals.accountBalances.unattributedSavingsReserve,
         hasNegativeAccountBalances: globalTotals.hasNegativeAccountBalances,
         ...(globalTotals.hasNegativeAccountBalances
           ? {
@@ -1036,6 +1038,7 @@ export function buildSelectiveXosContext(params: {
               amount: tx.amount,
               amountFormatted: fmt(tx.amount),
               date: tx.date,
+              sourceAccount: tx.sourceAccount || null,
               note: tx.note || null
             };
           })

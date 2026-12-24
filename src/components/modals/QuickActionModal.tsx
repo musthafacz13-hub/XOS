@@ -8,6 +8,7 @@ import {
   INCOME_PAYMENT_METHODS,
   IncomePaymentMethod,
   IncomeSource,
+  LiquidAccountKey,
   PaymentMethod,
   SelectableAttendanceStatus
 } from '../../types';
@@ -15,6 +16,7 @@ import { getIstTodayString, getTodayString, formatCurrency } from '../../utils/f
 import {
   calculateDailyEarnedSalary,
   calculateFinancialTotals,
+  formatAccountLabel,
   getActiveSavingsGoalsFromSnapshot,
   getSpendableAccountBalance,
   isSalaryConfigured,
@@ -149,6 +151,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const [savingsGoalId, setSavingsGoalId] = useState(availableSavingsGoals[0]?.id || '');
   const [savingsAmount, setSavingsAmount] = useState('');
   const [savingsType, setSavingsType] = useState<'deposit' | 'withdrawal'>('deposit');
+  const [savingsSourceAccount, setSavingsSourceAccount] = useState<LiquidAccountKey>('cash');
 
   useEffect(() => {
     if (availableSavingsGoals.length === 0) {
@@ -188,6 +191,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
       setGoalTitle('');
       setGoalCategory('Personal');
       setGoalTargetAmount('');
+      setSavingsSourceAccount('cash');
       setGoalTargetDate('');
       setGoalPriority('Medium');
       setSavingsAmount('');
@@ -395,6 +399,14 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
         setActionError(`Withdrawal cannot exceed saved balance of ${formatCurrency(currentSaved, data.settings.currency)}.`);
         return;
       }
+    } else {
+      const selectedAvailable = getSpendableAccountBalance(globalTotals.accountBalances, savingsSourceAccount);
+      if (Math.round(parsedAmount * 100) > Math.round(selectedAvailable * 100)) {
+        setActionError(
+          `Insufficient ${formatAccountLabel(savingsSourceAccount)} balance (${formatCurrency(selectedAvailable, data.settings.currency)} available) to allocate to Goals & Savings.`
+        );
+        return;
+      }
     }
     isSubmittingRef.current = true;
     setActionError(null);
@@ -405,6 +417,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
         amount: parsedAmount,
         type: savingsType,
         date: getTodayString(),
+        sourceAccount: savingsSourceAccount,
         note: 'Quick entry'
       });
       onClose();
@@ -888,7 +901,9 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                     />
                     {savingsType === 'deposit' ? (
                       <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
-                        Available Money: {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+                        {formatAccountLabel(savingsSourceAccount)}:{' '}
+                        {formatCurrency(getSpendableAccountBalance(globalTotals.accountBalances, savingsSourceAccount), data.settings.currency)}
+                        {' · '}Available: {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
                       </p>
                     ) : (() => {
                       const targetSg = availableSavingsGoals.find(sg => sg.id === savingsGoalId);
@@ -899,6 +914,27 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                       ) : null;
                     })()}
                   </div>
+                </div>
+
+                <div>
+                  <label className={LABEL_CLASS}>
+                    {savingsType === 'deposit' ? 'Funding Account *' : 'Destination Account *'}
+                  </label>
+                  <select
+                    value={savingsSourceAccount}
+                    onChange={(e) => setSavingsSourceAccount(e.target.value as LiquidAccountKey)}
+                    className={SELECT_CLASS}
+                  >
+                    <option value="cash">
+                      Cash ({formatCurrency(globalTotals.accountBalances.cash, data.settings.currency)} spendable)
+                    </option>
+                    <option value="bank">
+                      Bank ({formatCurrency(globalTotals.accountBalances.bank, data.settings.currency)} spendable)
+                    </option>
+                    <option value="digital_wallet">
+                      Digital Wallet ({formatCurrency(globalTotals.accountBalances.digitalWallet, data.settings.currency)} spendable)
+                    </option>
+                  </select>
                 </div>
 
                 <div className="pt-3 flex justify-end gap-2 border-t border-black/[0.06]">

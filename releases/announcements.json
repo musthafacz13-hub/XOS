@@ -176,6 +176,17 @@
       "status": "draft",
       "preparedAt": "2026-12-24T04:58:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-24-savings-source-account-attribution",
+      "versionNumber": null,
+      "title": "Source-Account Tracking for Goals & Savings",
+      "description": "Goals & Savings deposits and withdrawals now track their exact funding or destination account (Cash, Bank, or Digital Wallet), so spendable account balances accurately reflect reserved funds across the entire app without altering historical records.",
+      "updateType": "Feature Improved",
+      "changelogDetails": "- Added optional funding and destination account selection (Cash, Bank, or Digital Wallet) when creating Goals with initial deposits or recording Savings deposits and withdrawals.\n- Updated central account balance calculations so attributed Savings reserves are deducted from their exact funding account and restored on withdrawal without double-counting.\n- Preserved unattributed historical Savings transactions safely without silently assuming they came from Cash.\n- Enforced per-account spendable balance checks across expenses, transfers, debt transactions, and Savings deposits after reserving allocated funds.\n- Aligned Dashboard, Goals & Savings, Reports, PDF exports (with Savings Reserves in the summary), and AI financial summaries on the same account-level balances.",
+      "status": "draft",
+      "preparedAt": "2026-12-24T05:43:00.000Z",
+      "publishedAt": null
     }
   ]
 }

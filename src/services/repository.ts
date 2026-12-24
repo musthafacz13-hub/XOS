@@ -52,6 +52,7 @@ import {
   calculateFinancialTotals,
   deriveDebtStatus,
   isCreditCardPaymentMethod,
+  normalizeSavingsSourceAccount,
   resolveAttendanceDayType,
   resolveDebtType,
   sanitizeIncomePaymentMethod,
@@ -221,6 +222,8 @@ function updateSchemaDiagnostics(patch: Partial<SchemaDiagnostics>) {
     };
   }
 }
+
+let missingSavingsSourceAccountFlag = false;
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -1379,6 +1382,7 @@ function mapSavingsTxRow(tx: any): SavingsTransaction {
     amount: Number(tx.amount),
     type: (normalizedType === 'withdrawal' ? 'withdrawal' : 'deposit') as SavingsTransactionType,
     date: tx.transaction_date,
+    sourceAccount: normalizeSavingsSourceAccount(tx.source_account),
     note: tx.notes || '',
     createdAt: tx.created_at
   };
@@ -1558,6 +1562,10 @@ export const repository = {
 
   getSchemaDiagnostics(): SchemaDiagnostics {
     return schemaDiagnosticsState;
+  },
+
+  isMissingSavingsSourceAccount(): boolean {
+    return missingSavingsSourceAccountFlag;
   },
 
   getLiquidLedgerSnapshot() {
@@ -1886,6 +1894,12 @@ export const repository = {
     }
 
     if (savingsTxRes.ok && Array.isArray(savingsTxRes.data)) {
+      if (savingsTxRes.data.length > 0) {
+        const hasSourceCol = savingsTxRes.data.some(
+          row => row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'source_account')
+        );
+        missingSavingsSourceAccountFlag = !hasSourceCol;
+      }
       const seenTxIds = new Set<string>();
       const mappedTxs: SavingsTransaction[] = [];
       for (const rawTx of savingsTxRes.data) {
@@ -2991,13 +3005,27 @@ export const repository = {
     const dbPriority = toDbGoalPriority(goal.priority === undefined ? 'Medium' : goal.priority);
     const uiPriority = fromDbGoalPriority(dbPriority);
 
+    const normalizedInitialSource =
+      roundedInitialDeposit > 0
+        ? normalizeSavingsSourceAccount(goal.sourceAccount)
+        : null;
+    if (
+      roundedInitialDeposit > 0 &&
+      goal.sourceAccount !== undefined &&
+      goal.sourceAccount !== null &&
+      !normalizedInitialSource
+    ) {
+      throw new Error('Please choose a valid funding account (Cash, Bank, or Digital Wallet).');
+    }
+
     return withLiquidLedgerLock(async () => {
       const ctx = await requirePersistenceContext();
 
       if (roundedInitialDeposit > 0) {
         const depositCheck = validateSavingsDepositSufficiency(
           getLiquidSnapshot(),
-          roundedInitialDeposit
+          roundedInitialDeposit,
+          normalizedInitialSource
         );
         if (!depositCheck.ok) {
           throw new Error(depositCheck.error);
@@ -3065,7 +3093,33 @@ export const repository = {
         ];
 
         if (!txRes.error && Array.isArray(txRes.data) && txRes.data.length > 0) {
-          const mappedTxs = txRes.data.map(mapSavingsTxRow);
+          let txRows = txRes.data;
+          if (normalizedInitialSource) {
+            const firstTx = txRows[0];
+            if (firstTx && firstTx.id && !normalizeSavingsSourceAccount(firstTx.source_account)) {
+              const { data: updatedTx, error: attrErr } = await ctx.client
+                .from('savings_transactions')
+                .update({ source_account: normalizedInitialSource })
+                .eq('id', firstTx.id)
+                .eq('user_id', ctx.user.id)
+                .select()
+                .single();
+              if (attrErr) {
+                if (isMissingColumnError(attrErr, 'source_account')) {
+                  missingSavingsSourceAccountFlag = true;
+                  throw new Error(
+                    'Database migration 20261224_savings_source_account.sql is required before assigning a funding account to Goals & Savings deposits.'
+                  );
+                }
+                throw new Error(sanitizeDatabaseErrorMessage(attrErr, 'Goal created, but funding account could not be saved.'));
+              }
+              if (updatedTx) {
+                missingSavingsSourceAccountFlag = false;
+                txRows = [updatedTx, ...txRows.slice(1)];
+              }
+            }
+          }
+          const mappedTxs = txRows.map(mapSavingsTxRow);
           const txIds = new Set(mappedTxs.map(t => t.id));
           memoryState.savingsTransactions = [
             ...mappedTxs,
@@ -3118,6 +3172,7 @@ export const repository = {
             amount: initialDeposit,
             type: 'deposit',
             date: today,
+            sourceAccount: normalizedInitialSource,
             note: 'Initial deposit',
             createdAt: today
           },
@@ -4678,6 +4733,7 @@ export const repository = {
     goal: Omit<SavingsGoal, 'id' | 'createdAt' | 'currentAmount'> & {
       initialDeposit?: number;
       initialDepositDate?: string;
+      sourceAccount?: LiquidAccountKey;
     }
   ): Promise<SavingsGoal> {
     if (!goal.name || !goal.name.trim()) {
@@ -4702,10 +4758,25 @@ export const repository = {
 
     const ctx = await requirePersistenceContext();
 
+    const normalizedInitialSource =
+      roundedInitialDeposit && roundedInitialDeposit > 0
+        ? normalizeSavingsSourceAccount(goal.sourceAccount)
+        : null;
+    if (
+      roundedInitialDeposit &&
+      roundedInitialDeposit > 0 &&
+      goal.sourceAccount !== undefined &&
+      goal.sourceAccount !== null &&
+      !normalizedInitialSource
+    ) {
+      throw new Error('Please choose a valid funding account (Cash, Bank, or Digital Wallet).');
+    }
+
     if (roundedInitialDeposit && roundedInitialDeposit > 0) {
       const depositCheck = validateSavingsDepositSufficiency(
         getLiquidSnapshot(),
-        roundedInitialDeposit
+        roundedInitialDeposit,
+        normalizedInitialSource
       );
       if (!depositCheck.ok) {
         throw new Error(depositCheck.error);
@@ -4744,6 +4815,7 @@ export const repository = {
             amount: goal.initialDeposit,
             type: 'deposit',
             date: goal.initialDepositDate || getTodayString(),
+            sourceAccount: normalizedInitialSource,
             note: 'Initial deposit'
           });
         } catch (txErr) {
@@ -4778,6 +4850,7 @@ export const repository = {
         amount: goal.initialDeposit,
         type: 'deposit',
         date: goal.initialDepositDate || getTodayString(),
+        sourceAccount: normalizedInitialSource,
         note: 'Initial deposit'
       });
     } else {
@@ -4883,6 +4956,11 @@ export const repository = {
       throw new Error(`Unsupported savings transaction type: ${String(tx.type)}`);
     }
 
+    const normalizedSource = normalizeSavingsSourceAccount(tx.sourceAccount);
+    if (tx.sourceAccount !== undefined && tx.sourceAccount !== null && !normalizedSource) {
+      throw new Error('Please choose a valid account (Cash, Bank, or Digital Wallet).');
+    }
+
     const targetGoal = memoryState.savingsGoals.find(g => g.id === tx.savingsGoalId);
     if (!targetGoal) {
       throw new Error('Savings goal fund not found.');
@@ -4899,7 +4977,11 @@ export const repository = {
         throw new Error('Withdrawal amount exceeds available balance.');
       }
       if (normalizedTxType === 'deposit') {
-        const depositCheck = validateSavingsDepositSufficiency(getLiquidSnapshot(), roundedAmount);
+        const depositCheck = validateSavingsDepositSufficiency(
+          getLiquidSnapshot(),
+          roundedAmount,
+          normalizedSource
+        );
         if (!depositCheck.ok) {
           throw new Error(depositCheck.error);
         }
@@ -4909,26 +4991,40 @@ export const repository = {
       const knownTxIds = new Set(memoryState.savingsTransactions.map(t => t.id));
       const trimmedNote = tx.note?.trim() ? tx.note.trim() : null;
       const requestStartedMs = Date.now();
+      const insertPayload: Record<string, any> = {
+        savings_goal_id: tx.savingsGoalId,
+        user_id: ctx.user.id,
+        transaction_type: normalizedTxType,
+        amount: roundedAmount,
+        transaction_date: tx.date,
+        notes: trimmedNote
+      };
+      if (normalizedSource) {
+        insertPayload.source_account = normalizedSource;
+      }
 
       let dbTx: any = null;
       let error: any = null;
       try {
         const res = await ctx.client
           .from('savings_transactions')
-          .insert({
-            savings_goal_id: tx.savingsGoalId,
-            user_id: ctx.user.id,
-            transaction_type: normalizedTxType,
-            amount: roundedAmount,
-            transaction_date: tx.date,
-            notes: trimmedNote
-          })
+          .insert(insertPayload)
           .select()
           .single();
         dbTx = res.data;
         error = res.error;
       } catch (thrown) {
         error = thrown;
+      }
+
+      if (error && insertPayload.source_account && isMissingColumnError(error, 'source_account')) {
+        missingSavingsSourceAccountFlag = true;
+        throw new Error(
+          'Database migration 20261224_savings_source_account.sql is required before assigning a funding or destination account to Goals & Savings transactions.'
+        );
+      }
+      if (!error && dbTx && insertPayload.source_account) {
+        missingSavingsSourceAccountFlag = false;
       }
 
       if ((error || !dbTx) && ['abort', 'timeout', 'network'].includes(classifyFetchError(error))) {
@@ -5014,6 +5110,7 @@ export const repository = {
 
     const newTx: SavingsTransaction = {
       ...tx,
+      sourceAccount: normalizedSource,
       id: 'stx_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
       createdAt: getTodayString()
     };
@@ -6389,6 +6486,7 @@ export const repository = {
       missingIncomePaymentMethod: false,
       missingAccountTransfers: false
     };
+    missingSavingsSourceAccountFlag = false;
     debtLockChains.clear();
     memoryState.settings = createDefaultSettings();
     notifyUserDataResetListeners();

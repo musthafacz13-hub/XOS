@@ -12,13 +12,15 @@ import {
 } from 'lucide-react';
 import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useXOSData } from '../../hooks/useXOSData';
-import { Goal, GoalCategory, GoalPriority, SavingsGoal } from '../../types';
+import { Goal, GoalCategory, GoalPriority, LiquidAccountKey, SavingsGoal } from '../../types';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import {
   calculateFinancialTotals,
   calculateUnifiedGoalTotals,
   filterRecordsByDateRange,
+  formatAccountLabel,
   getActiveSavingsGoalsFromSnapshot,
+  getSpendableAccountBalance,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
 import { EmptyState } from '../common/EmptyState';
@@ -79,6 +81,7 @@ export const GoalsAndSavingsView: React.FC = () => {
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
   const [txType, setTxType] = useState<'deposit' | 'withdrawal'>('deposit');
   const [txAmount, setTxAmount] = useState('');
+  const [txSourceAccount, setTxSourceAccount] = useState<LiquidAccountKey>('cash');
   const [txNote, setTxNote] = useState('');
   const [txError, setTxError] = useState<string | null>(null);
   const [isSubmittingTx, setIsSubmittingTx] = useState(false);
@@ -97,6 +100,7 @@ export const GoalsAndSavingsView: React.FC = () => {
   const [targetDate, setTargetDate] = useState('');
   const [priority, setPriority] = useState<GoalPriority>('Medium');
   const [initialDeposit, setInitialDeposit] = useState('');
+  const [initialDepositSource, setInitialDepositSource] = useState<LiquidAccountKey>('cash');
 
   const resolvedGoals = useMemo(
     () => resolveGoalsWithSavings(data.goals, data.savingsGoals),
@@ -153,6 +157,7 @@ export const GoalsAndSavingsView: React.FC = () => {
     setTargetDate('');
     setPriority('Medium');
     setInitialDeposit('');
+    setInitialDepositSource('cash');
     setGoalModalSeq(seq => seq + 1);
     setIsGoalModalOpen(true);
   };
@@ -197,11 +202,20 @@ export const GoalsAndSavingsView: React.FC = () => {
       setGoalFormError('Initial deposit cannot be negative.');
       return;
     }
-    if (!editingGoal && parsedInitial > 0 && Math.round(parsedInitial * 100) > Math.round(globalTotals.availableBalance * 100)) {
-      setGoalFormError(
-        `Insufficient Available Money (${formatCurrency(globalTotals.availableBalance, data.settings.currency)} available) for initial deposit.`
-      );
-      return;
+    if (!editingGoal && parsedInitial > 0) {
+      const selectedAvailable = getSpendableAccountBalance(globalTotals.accountBalances, initialDepositSource);
+      if (Math.round(parsedInitial * 100) > Math.round(selectedAvailable * 100)) {
+        setGoalFormError(
+          `Insufficient ${formatAccountLabel(initialDepositSource)} balance (${formatCurrency(selectedAvailable, data.settings.currency)} available) for initial deposit.`
+        );
+        return;
+      }
+      if (Math.round(parsedInitial * 100) > Math.round(globalTotals.availableBalance * 100)) {
+        setGoalFormError(
+          `Insufficient Available Money (${formatCurrency(globalTotals.availableBalance, data.settings.currency)} available) for initial deposit.`
+        );
+        return;
+      }
     }
 
     isSubmittingGoalRef.current = true;
@@ -226,7 +240,8 @@ export const GoalsAndSavingsView: React.FC = () => {
           targetAmount: parsedTarget,
           targetDate: targetDate || undefined,
           priority,
-          initialDeposit: parsedInitial
+          initialDeposit: parsedInitial,
+          ...(parsedInitial > 0 ? { sourceAccount: initialDepositSource } : {})
         });
       }
 
@@ -244,6 +259,7 @@ export const GoalsAndSavingsView: React.FC = () => {
     setIsSubmittingTx(false);
     setTxType(type);
     setTxAmount('');
+    setTxSourceAccount('cash');
     setTxNote('');
     setTxError(null);
     setTxModalSeq(seq => seq + 1);
@@ -275,11 +291,20 @@ export const GoalsAndSavingsView: React.FC = () => {
       setTxError(`Withdrawal cannot exceed saved balance of ${formatCurrency(currentSaved, data.settings.currency)}.`);
       return;
     }
-    if (txType === 'deposit' && Math.round(parsedAmount * 100) > Math.round(globalTotals.availableBalance * 100)) {
-      setTxError(
-        `Insufficient Available Money (${formatCurrency(globalTotals.availableBalance, data.settings.currency)} available) to allocate to Goals & Savings.`
-      );
-      return;
+    if (txType === 'deposit') {
+      const selectedAvailable = getSpendableAccountBalance(globalTotals.accountBalances, txSourceAccount);
+      if (Math.round(parsedAmount * 100) > Math.round(selectedAvailable * 100)) {
+        setTxError(
+          `Insufficient ${formatAccountLabel(txSourceAccount)} balance (${formatCurrency(selectedAvailable, data.settings.currency)} available) to allocate to Goals & Savings.`
+        );
+        return;
+      }
+      if (Math.round(parsedAmount * 100) > Math.round(globalTotals.availableBalance * 100)) {
+        setTxError(
+          `Insufficient Available Money (${formatCurrency(globalTotals.availableBalance, data.settings.currency)} available) to allocate to Goals & Savings.`
+        );
+        return;
+      }
     }
 
     isSubmittingTxRef.current = true;
@@ -292,6 +317,7 @@ export const GoalsAndSavingsView: React.FC = () => {
         amount: parsedAmount,
         type: txType,
         date: getTodayString(),
+        sourceAccount: txSourceAccount,
         note: txNote.trim() || (txType === 'deposit' ? 'Goal Deposit' : 'Goal Withdrawal')
       });
 
@@ -765,6 +791,27 @@ export const GoalsAndSavingsView: React.FC = () => {
             )}
           </div>
 
+          {!editingGoal && parseFloat(initialDeposit || '0') > 0 && (
+            <div>
+              <label className={LABEL_CLASS}>Funding Account *</label>
+              <select
+                value={initialDepositSource}
+                onChange={(e) => setInitialDepositSource(e.target.value as LiquidAccountKey)}
+                className={SELECT_CLASS}
+              >
+                <option value="cash">
+                  Cash ({formatCurrency(globalTotals.accountBalances.cash, data.settings.currency)} spendable)
+                </option>
+                <option value="bank">
+                  Bank ({formatCurrency(globalTotals.accountBalances.bank, data.settings.currency)} spendable)
+                </option>
+                <option value="digital_wallet">
+                  Digital Wallet ({formatCurrency(globalTotals.accountBalances.digitalWallet, data.settings.currency)} spendable)
+                </option>
+              </select>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className={LABEL_CLASS}>Category</label>
@@ -964,7 +1011,11 @@ export const GoalsAndSavingsView: React.FC = () => {
                                   {isDeposit ? '+' : '-'}{formatCurrency(tx.amount, data.settings.currency)}
                                 </span>
                                 <span className="text-xs text-[#6e6e73] font-mono tabular-nums block truncate">
-                                  {formatHumanDate(tx.date)}{tx.note ? ` · ${tx.note}` : ''}
+                                  {formatHumanDate(tx.date)}
+                                  {tx.sourceAccount
+                                    ? ` · ${isDeposit ? 'From' : 'To'} ${formatAccountLabel(tx.sourceAccount)}`
+                                    : ' · Unassigned (Historical)'}
+                                  {tx.note ? ` · ${tx.note}` : ''}
                                 </span>
                               </div>
                             </div>
@@ -1041,7 +1092,9 @@ export const GoalsAndSavingsView: React.FC = () => {
             />
             {txType === 'deposit' ? (
               <p className="text-xs text-[#6e6e73] mt-1 font-mono tabular-nums">
-                Available Money: {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+                {formatAccountLabel(txSourceAccount)} spendable:{' '}
+                {formatCurrency(getSpendableAccountBalance(globalTotals.accountBalances, txSourceAccount), data.settings.currency)}
+                {' · '}Available Money: {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
               </p>
             ) : selectedDetailGoal && (() => {
               const sg = getConnectedSavingsGoal(selectedDetailGoal);
@@ -1051,6 +1104,27 @@ export const GoalsAndSavingsView: React.FC = () => {
                 </p>
               ) : null;
             })()}
+          </div>
+
+          <div>
+            <label className={LABEL_CLASS}>
+              {txType === 'deposit' ? 'Funding Account *' : 'Destination Account *'}
+            </label>
+            <select
+              value={txSourceAccount}
+              onChange={(e) => setTxSourceAccount(e.target.value as LiquidAccountKey)}
+              className={SELECT_CLASS}
+            >
+              <option value="cash">
+                Cash ({formatCurrency(globalTotals.accountBalances.cash, data.settings.currency)} spendable)
+              </option>
+              <option value="bank">
+                Bank ({formatCurrency(globalTotals.accountBalances.bank, data.settings.currency)} spendable)
+              </option>
+              <option value="digital_wallet">
+                Digital Wallet ({formatCurrency(globalTotals.accountBalances.digitalWallet, data.settings.currency)} spendable)
+              </option>
+            </select>
           </div>
 
           <div>
