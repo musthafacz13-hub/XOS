@@ -12,7 +12,15 @@ import {
   SelectableAttendanceStatus
 } from '../../types';
 import { getIstTodayString, getTodayString, formatCurrency } from '../../utils/formatters';
-import { calculateDailyEarnedSalary, isSalaryConfigured, resolveGoalsWithSavings } from '../../utils/calculations';
+import {
+  calculateDailyEarnedSalary,
+  calculateFinancialTotals,
+  getActiveSavingsGoalsFromSnapshot,
+  getSpendableAccountBalance,
+  isSalaryConfigured,
+  resolveExpenseAccount,
+  resolveGoalsWithSavings
+} from '../../utils/calculations';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
 import {
   Modal,
@@ -113,6 +121,30 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
       ).values()
     );
   }, [data.goals, data.savingsGoals]);
+
+  const globalTotals = useMemo(() => {
+    const activeSavings = getActiveSavingsGoalsFromSnapshot(data.goals, data.savingsGoals);
+    return calculateFinancialTotals(
+      data.incomes,
+      data.expenses,
+      activeSavings,
+      data.savingsTransactions,
+      {
+        debts: data.debts,
+        debtRepayments: data.debtRepayments,
+        accountTransfers: data.accountTransfers
+      }
+    );
+  }, [
+    data.incomes,
+    data.expenses,
+    data.goals,
+    data.savingsGoals,
+    data.savingsTransactions,
+    data.debts,
+    data.debtRepayments,
+    data.accountTransfers
+  ]);
 
   const [savingsGoalId, setSavingsGoalId] = useState(availableSavingsGoals[0]?.id || '');
   const [savingsAmount, setSavingsAmount] = useState('');
@@ -500,6 +532,23 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                   <option value="Bank Transfer">Bank Transfer</option>
                   <option value="Digital Wallet">Digital Wallet</option>
                 </select>
+                {(() => {
+                  const resolved = resolveExpenseAccount(expensePaymentMethod);
+                  if (resolved.account === 'credit_card') {
+                    return (
+                      <p className="mt-1 text-[11px] text-[#6e6e73]">
+                        Charged to Credit Card balance (does not reduce liquid accounts now)
+                      </p>
+                    );
+                  }
+                  const available = getSpendableAccountBalance(globalTotals.accountBalances, resolved.account);
+                  return (
+                    <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
+                      Available in {resolved.account === 'bank' ? 'Bank' : resolved.account === 'cash' ? 'Cash' : 'Digital Wallet'}:{' '}
+                      {formatCurrency(available, data.settings.currency)}
+                    </p>
+                  );
+                })()}
               </div>
               <div>
                 <label className={LABEL_CLASS}>Notes</label>
@@ -837,6 +886,18 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                       onChange={(e) => setSavingsAmount(e.target.value)}
                       className={MONO_INPUT_CLASS}
                     />
+                    {savingsType === 'deposit' ? (
+                      <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
+                        Available Money: {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+                      </p>
+                    ) : (() => {
+                      const targetSg = availableSavingsGoals.find(sg => sg.id === savingsGoalId);
+                      return targetSg ? (
+                        <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
+                          Saved balance: {formatCurrency(targetSg.currentAmount || 0, data.settings.currency)}
+                        </p>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
 

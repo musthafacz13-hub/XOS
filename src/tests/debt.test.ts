@@ -112,6 +112,21 @@ test('Pay Debt lifecycle: 0 expenses on creation, partial repayments create link
   assert.equal(repository.getExpenses().length, 0);
   assert.equal(repository.getIncomes().length, 0);
 
+  await repository.addIncome({
+    title: 'Wallet Float',
+    amount: 3000,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Digital Wallet'
+  });
+  await repository.addIncome({
+    title: 'Bank Float',
+    amount: 7000,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Bank Transfer'
+  });
+
   const tx1 = await repository.recordDebtTransaction({
     debtId: debt.id,
     amount: 3000,
@@ -185,6 +200,14 @@ test('Receive Debt lifecycle: 0 incomes on creation, partial collection creates 
 test('Overpayment, over-collection, and idempotency key replay safeguards prevent duplicate or excess records', async () => {
   resetLocalWorkspace();
 
+  await repository.addIncome({
+    title: 'Cash Opening Balance',
+    amount: 1500,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Cash'
+  });
+
   const payDebt = await repository.addDebt({
     personName: 'Rohan',
     direction: 'pay',
@@ -237,11 +260,19 @@ test('Overpayment, over-collection, and idempotency key replay safeguards preven
       }),
     /cannot exceed the remaining receivable balance/i
   );
-  assert.equal(repository.getIncomes().length, 0);
+  assert.equal(repository.getIncomes().filter(i => i.source === 'Debt Collection').length, 0);
 });
 
 test('Concurrent repayment attempts against same debt serialize via mutex and prevent over-repayment', async () => {
   resetLocalWorkspace();
+
+  await repository.addIncome({
+    title: 'Cash Opening Balance',
+    amount: 10000,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Cash'
+  });
 
   const debt = await repository.addDebt({
     personName: 'Concurrent Lender',
@@ -270,6 +301,14 @@ test('Concurrent repayment attempts against same debt serialize via mutex and pr
 
 test('Editing and deleting linked Expense or Income keeps Debt repayments and balances consistent', async () => {
   resetLocalWorkspace();
+
+  await repository.addIncome({
+    title: 'Cash Opening Balance',
+    amount: 12000,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Cash'
+  });
 
   const payDebt = await repository.addDebt({
     personName: 'Vikram',
@@ -353,6 +392,14 @@ test('Editing and deleting linked Expense or Income keeps Debt repayments and ba
 
 test('Edit guards, archive/unarchive rules, and cascade deleteDebt behave properly', async () => {
   resetLocalWorkspace();
+
+  await repository.addIncome({
+    title: 'Cash Opening Balance',
+    amount: 5000,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Cash'
+  });
 
   const debt = await repository.addDebt({
     personName: 'Suresh',
@@ -924,6 +971,18 @@ test('Mocked Supabase RLS isolation, atomic RPC concurrency, refresh re-hydratio
   configureRepositoryBackendForTests(mockSupabase as unknown as SupabaseClient, true);
 
   repository.setActiveUserId(USER_A);
+  db.incomes.push({
+    id: nextUuid(),
+    user_id: USER_A,
+    title: 'Opening Cash Balance',
+    amount: 10000,
+    source: 'Salary',
+    income_date: '2026-12-01',
+    income_time: '09:00:00',
+    payment_method: 'Cash',
+    notes: '',
+    created_at: new Date().toISOString()
+  });
   await repository.fetchAllUserData(USER_A);
   const debtA = await repository.addDebt({
     personName: 'Supabase Lender',
@@ -1092,7 +1151,7 @@ test('Cash Borrowed example: Borrow Rs.300 from Father -> +300 Income & Availabl
     debtId: borrowed.id,
     amount: 200,
     date: '2026-12-10',
-    paymentMethod: 'Bank Transfer',
+    paymentMethod: 'Cash',
     idempotencyKey: 'cash-borrow-rep-2'
   });
   assert.equal(rep2.debt.status, 'Paid');
@@ -1141,7 +1200,8 @@ test('Credit Purchase example: Buy T-shirt ₹200 on credit -> Expense Summary S
     title: 'Salary',
     amount: 1000,
     source: 'Salary',
-    date: '2026-12-01'
+    date: '2026-12-01',
+    paymentMethod: 'Bank Transfer'
   });
 
   const creditDebt = await repository.addDebt({
@@ -1190,7 +1250,7 @@ test('Credit Purchase example: Buy T-shirt ₹200 on credit -> Expense Summary S
     debtId: creditDebt.id,
     amount: 50,
     date: '2026-12-09',
-    paymentMethod: 'Digital Wallet',
+    paymentMethod: 'Debit Card',
     idempotencyKey: 'credit-rep-1'
   });
   assert.equal(rep1.expense, undefined);
@@ -1450,6 +1510,18 @@ test('Mocked Supabase RPCs persist Cash Borrowed and Credit Purchase across refr
 
   configureRepositoryBackendForTests(mockSupabase as unknown as SupabaseClient, true);
   repository.setActiveUserId(USER_A);
+  db.incomes.push({
+    id: nextUuid(),
+    user_id: USER_A,
+    title: 'Opening Bank Balance',
+    amount: 200,
+    source: 'Salary',
+    income_date: '2026-12-01',
+    income_time: '09:00:00',
+    payment_method: 'Bank Transfer',
+    notes: '',
+    created_at: new Date().toISOString()
+  });
   await repository.fetchAllUserData(USER_A);
 
   const cashDebt = await repository.addDebt({
@@ -1473,12 +1545,14 @@ test('Mocked Supabase RPCs persist Cash Borrowed and Credit Purchase across refr
     debtId: cashDebt.id,
     amount: 300,
     date: '2026-12-09',
+    paymentMethod: 'Cash',
     idempotencyKey: 'rpc-cash-1'
   });
   await repository.recordDebtTransaction({
     debtId: creditDebt.id,
     amount: 200,
     date: '2026-12-09',
+    paymentMethod: 'Bank Transfer',
     idempotencyKey: 'rpc-credit-1'
   });
 
@@ -1490,9 +1564,9 @@ test('Mocked Supabase RPCs persist Cash Borrowed and Credit Purchase across refr
   await repository.fetchAllUserData(USER_A);
 
   assert.equal(repository.getDebts().length, 2);
-  assert.equal(repository.getIncomes().length, 1);
+  assert.equal(repository.getIncomes().length, 2);
   assert.equal(repository.getExpenses().length, 2); // Shopping origin (200) + Debt repayment (300)
-  assert.equal(repository.getIncomes()[0].source, 'Debt Borrowed');
+  assert.equal(repository.getIncomes().find(i => i.source === 'Debt Borrowed')?.source, 'Debt Borrowed');
 
   const totals = calculateFinancialTotals(
     repository.getIncomes(),
@@ -1501,12 +1575,12 @@ test('Mocked Supabase RPCs persist Cash Borrowed and Credit Purchase across refr
     [],
     { debts: repository.getDebts(), debtRepayments: repository.getDebtRepayments() }
   );
-  assert.equal(totals.totalIncome, 300);
+  assert.equal(totals.totalIncome, 500);
   assert.equal(totals.totalExpenses, 500);
   assert.equal(totals.cashExpenses, 300);
   assert.equal(totals.creditPurchaseExpenses, 200);
   assert.equal(totals.debtRepaymentOutflow, 200);
-  assert.equal(totals.availableBalance, -200); // 300 borrowed - 300 cash repaid - 200 credit repaid
+  assert.equal(totals.availableBalance, 0); // 200 bank + 300 borrowed - 300 cash repaid - 200 bank repaid
 });
 
 test('SQL hardening: 20261208 migration & verification script enforce idempotency, lock ordering, non-clobbering backfill, and safe delete ordering', () => {
@@ -1550,12 +1624,13 @@ test('SQL hardening: 20261208 migration & verification script enforce idempotenc
 test('Debt invariants: netCashFlow, totalOutflow, availableBalance across Cash Borrowed, Credit Purchase, partial/full repayments, and legacy/receivable flows', async () => {
   resetLocalWorkspace();
 
-  // Base salary + cash expense to ensure real netCashFlow & outflow interactions
+  // Base salary + wallet expense to ensure real netCashFlow & outflow interactions
   await repository.addIncome({
     title: 'Monthly Salary',
     amount: 1000,
     source: 'Salary',
-    date: '2026-12-01'
+    date: '2026-12-01',
+    paymentMethod: 'Digital Wallet'
   });
   await repository.addExpense({
     title: 'Groceries',
@@ -1882,7 +1957,7 @@ test('Recent Activity deduplicates Cash Borrowed, Money Lent, Credit Purchase an
     personName: 'Father',
     direction: 'pay',
     debtType: 'cash_borrowed',
-    originalAmount: 300,
+    originalAmount: 2300,
     date: '2026-12-08'
   });
   await repository.addDebt({
@@ -2115,7 +2190,8 @@ test('Case B (Money Lent / receive): creates Debt Expense on lend, Debt Collecti
     title: 'Salary',
     amount: 5000,
     source: 'Salary',
-    date: '2026-12-01'
+    date: '2026-12-01',
+    paymentMethod: 'Bank Transfer'
   });
 
   const lentDebt = await repository.addDebt({
@@ -2506,12 +2582,20 @@ test('Deleting Cash Borrowed origin income or Money Lent origin expense cascades
   assert.equal(repository.getDebts().length, 0);
 
   // 2. Money Lent + partial collection -> deleting origin expense must also remove linked Debt Collection income
+  await repository.addIncome({
+    title: 'Bank Reserve',
+    amount: 1000,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Bank Transfer'
+  });
   const lent = await repository.addDebt({
     personName: 'Friend',
     direction: 'receive',
     debtType: 'money_lent',
     originalAmount: 800,
-    date: '2026-12-03'
+    date: '2026-12-03',
+    paymentMethod: 'Bank Transfer'
   });
   await repository.recordDebtTransaction({
     debtId: lent.id,
@@ -2520,18 +2604,26 @@ test('Deleting Cash Borrowed origin income or Money Lent origin expense cascades
     paymentMethod: 'Bank Transfer'
   });
   assert.equal(repository.getExpenses().length, 1);
-  assert.equal(repository.getIncomes().length, 1);
+  assert.equal(repository.getIncomes().length, 2);
   assert.equal(repository.getDebtRepayments().length, 1);
 
   await repository.deleteExpense(lent.originExpenseId!);
   assert.equal(repository.getExpenses().length, 0);
-  assert.equal(repository.getIncomes().length, 0, 'Linked collection income must be purged when origin expense is deleted');
+  assert.equal(repository.getIncomes().filter(i => i.source === 'Debt Collection').length, 0, 'Linked collection income must be purged when origin expense is deleted');
   assert.equal(repository.getDebtRepayments().length, 0);
   assert.equal(repository.getDebts().length, 0);
 });
 
 test('Concurrent deleteDebtRepayment calls serialize under mutex and fractional cent installments settle with zero drift', async () => {
   resetLocalWorkspace();
+
+  await repository.addIncome({
+    title: 'Cash Opening Balance',
+    amount: 100,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Cash'
+  });
 
   const debt = await repository.addDebt({
     personName: 'Precision Lender',

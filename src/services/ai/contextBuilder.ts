@@ -502,7 +502,19 @@ export function buildSelectiveXosContext(params: {
         digitalWallet: globalTotals.accountBalances.digitalWallet,
         digitalWalletFormatted: fmt(globalTotals.accountBalances.digitalWallet),
         creditCardOutstanding: globalTotals.accountBalances.creditCardOutstanding,
-        creditCardOutstandingFormatted: fmt(globalTotals.accountBalances.creditCardOutstanding)
+        creditCardOutstandingFormatted: fmt(globalTotals.accountBalances.creditCardOutstanding),
+        hasNegativeAccountBalances: globalTotals.hasNegativeAccountBalances,
+        ...(globalTotals.hasNegativeAccountBalances
+          ? {
+              rawCash: globalTotals.accountBalances.rawCash,
+              rawBank: globalTotals.accountBalances.rawBank,
+              rawDigitalWallet: globalTotals.accountBalances.rawDigitalWallet,
+              accountDeficits: globalTotals.accountBalances.accountDeficits
+            }
+          : {}),
+        ...(globalTotals.savingsReserveShortfall > 0
+          ? { savingsReserveShortfall: globalTotals.savingsReserveShortfall }
+          : {})
       },
       allTimeGoalAllocations: globalTotals.goalAllocations,
       allTimeGoalAllocationsFormatted: fmt(globalTotals.goalAllocations),
@@ -992,6 +1004,15 @@ export function buildSelectiveXosContext(params: {
         availableBalanceFormatted: fmt(globalTotals.availableBalance),
         availableCashAfterSavings: globalTotals.availableBalance,
         availableCashAfterSavingsFormatted: fmt(globalTotals.availableBalance),
+        ...(globalTotals.savingsReserveShortfall > 0
+          ? {
+              savingsReserveShortfall: globalTotals.savingsReserveShortfall,
+              savingsReserveShortfallFormatted: fmt(globalTotals.savingsReserveShortfall)
+            }
+          : {}),
+        ...(globalTotals.hasNegativeAccountBalances
+          ? { hasNegativeAccountBalances: true }
+          : {}),
         totalDepositsAllTime: Number(totalDeposits.toFixed(2)),
         totalDepositsFormatted: fmt(totalDeposits),
         totalWithdrawalsAllTime: Number(totalWithdrawals.toFixed(2)),

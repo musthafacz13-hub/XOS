@@ -154,6 +154,17 @@
       "status": "draft",
       "preparedAt": "2026-12-24T03:52:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-24-liquid-account-balance-validation",
+      "versionNumber": null,
+      "title": "Liquid Account Balance Protection & Credit Card Safeguards",
+      "description": "Prevented Cash, Bank, and Digital Wallet balances from displaying or spending below zero, added strict balance checks across expenses, transfers, debt entries, and savings deposits, and surfaced any historical ledger deficits transparently without altering past records.",
+      "updateType": "Bug Fixed",
+      "changelogDetails": "- Clamped displayed Cash, Bank, and Digital Wallet balances to non-negative values and excluded negative historical account deficits from spendable Available Money.\n- Added a clear Dashboard ledger discrepancy notice whenever historical transactions leave an account in deficit, while keeping all past records intact.\n- Enforced available balance checks before saving Cash, Bank, Debit Card, and Digital Wallet expenses, transfers, Credit Card repayments, Money Lent entries, Debt repayments, and Goals & Savings deposits.\n- Kept Credit Card purchases separate from liquid account balances until repaid, and guarded Credit Card repayments against both overpayment and insufficient funds in the paying account.",
+      "status": "draft",
+      "preparedAt": "2026-12-24T04:43:00.000Z",
+      "publishedAt": null
     }
   ]
 }

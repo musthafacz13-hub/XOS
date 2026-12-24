@@ -295,6 +295,14 @@ async function runTests() {
   const status = repository.getBackendStatus();
   assert(status.isBackendConfigured === false && status.persistenceMode === 'in-memory', 'Pure in-memory session verified');
 
+  await repository.addIncome({
+    title: 'Opening Salary',
+    amount: 5000,
+    source: 'Salary',
+    paymentMethod: 'Bank Transfer',
+    date: '2026-05-01'
+  });
+
   const savingsGoal = await repository.addSavingsGoal({
     name: 'Emergency Fund',
     targetAmount: 5000,
@@ -341,7 +349,7 @@ async function runTests() {
   );
 
   const finTotals = calculateFinancialTotals(
-    [{ id: 'inc_1', title: 'Salary', amount: 5000, source: 'Salary', date: '2026-08-01', createdAt: '2026-08-01' }],
+    [{ id: 'inc_1', title: 'Salary', amount: 5000, source: 'Salary', date: '2026-08-01', paymentMethod: 'Bank Transfer', createdAt: '2026-08-01' }],
     [{ id: 'exp_1', title: 'Rent', amount: 1500, category: 'Housing', date: '2026-08-02', paymentMethod: 'Bank Transfer', createdAt: '2026-08-02' }],
     [{ id: 'sg_active', name: 'Active', targetAmount: 2000, currentAmount: 500, createdAt: '2026-08-01' }],
     [

@@ -5,6 +5,13 @@ import { mapPlannerCategoryToExpenseCategory, Note } from '../../types/notes';
 import { notesService } from '../../services/notesService';
 import { repository } from '../../services/repository';
 import { sanitizeDatabaseErrorMessage } from '../../utils/authValidation';
+import {
+  calculateAccountBalances,
+  getActiveSavingsGoalsFromSnapshot,
+  getSpendableAccountBalance,
+  resolveExpenseAccount,
+  validateExpenseLiquidSufficiency
+} from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getTodayString, isValidCalendarDateString } from '../../utils/formatters';
 import {
   LABEL_CLASS,
@@ -12,6 +19,16 @@ import {
   PRIMARY_BUTTON_CLASS,
   SECONDARY_BUTTON_CLASS
 } from '../ui';
+
+function isMissingConvertNoteRpcError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const code = (err as { code?: string })?.code || '';
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    /PGRST202|42883|could not find the function|schema cache|Supabase connection is required/i.test(msg)
+  );
+}
 
 const PAYMENT_METHODS: readonly PaymentMethod[] = [
   'Bank Transfer',
@@ -164,6 +181,21 @@ export const NoteToExpenseModal: React.FC<NoteToExpenseModalProps> = ({
       return;
     }
 
+    const roundedAmount = Number(numericAmount.toFixed(2));
+    if (repository.getHydrationState().hasHydrated) {
+      const liquidCheck = validateExpenseLiquidSufficiency(
+        repository.getLiquidLedgerSnapshot(),
+        {
+          paymentMethod,
+          amount: roundedAmount
+        }
+      );
+      if (!liquidCheck.ok) {
+        setErrorMsg(liquidCheck.error);
+        return;
+      }
+    }
+
     isSubmittingRef.current = true;
     setIsSubmitting(true);
     setErrorMsg(null);
@@ -177,7 +209,7 @@ export const NoteToExpenseModal: React.FC<NoteToExpenseModalProps> = ({
           note.id,
           {
             title: cleanTitle.slice(0, 160),
-            amount: Number(numericAmount.toFixed(2)),
+            amount: roundedAmount,
             category: category.trim() || 'Other',
             date,
             payment_method: paymentMethod,
@@ -186,23 +218,16 @@ export const NoteToExpenseModal: React.FC<NoteToExpenseModalProps> = ({
           'completed'
         );
 
-        savedExpense = {
-          id: atomicResult.expense.id,
-          title: atomicResult.expense.title,
-          amount: Number(atomicResult.expense.amount),
-          category: atomicResult.expense.category,
-          date: atomicResult.expense.date,
-          paymentMethod: atomicResult.expense.payment_method,
-          notes: atomicResult.expense.notes,
-          sourceNoteId: atomicResult.expense.source_note_id,
-          createdAt: atomicResult.expense.created_at
-        };
+        savedExpense = repository.applyConfirmedExpenseRow(atomicResult.expense);
         updatedNote = atomicResult.note;
       } catch (atomicErr) {
-        // Fallback to repository add + note update if atomic RPC is not yet migrated on remote database
+        if (!isMissingConvertNoteRpcError(atomicErr)) {
+          throw atomicErr;
+        }
+        // Fallback ONLY if atomic convert_note_to_expense RPC is missing on remote database or backend is local
         savedExpense = await repository.addExpense({
           title: cleanTitle.slice(0, 160),
-          amount: Number(numericAmount.toFixed(2)),
+          amount: roundedAmount,
           category: category.trim() || 'Other',
           date,
           paymentMethod,
@@ -495,6 +520,35 @@ export const NoteToExpenseModal: React.FC<NoteToExpenseModalProps> = ({
                     </option>
                   ))}
                 </select>
+                {(() => {
+                  if (!repository.getHydrationState().hasHydrated) return null;
+                  const resolved = resolveExpenseAccount(paymentMethod);
+                  if (resolved.account === 'credit_card') {
+                    return (
+                      <p className="mt-1 text-[11px] text-[#6e6e73]">
+                        Charged to Credit Card balance (does not reduce liquid cash now)
+                      </p>
+                    );
+                  }
+                  const snap = repository.getLiquidLedgerSnapshot();
+                  const balances = calculateAccountBalances(
+                    snap.incomes,
+                    snap.expenses,
+                    getActiveSavingsGoalsFromSnapshot(snap.goals, snap.savingsGoals),
+                    snap.savingsTransactions,
+                    {
+                      debts: snap.debts,
+                      debtRepayments: snap.debtRepayments,
+                      accountTransfers: snap.accountTransfers
+                    }
+                  );
+                  const bal = getSpendableAccountBalance(balances, resolved.account);
+                  return (
+                    <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
+                      Available: {formatCurrency(bal, currency)}
+                    </p>
+                  );
+                })()}
               </div>
             </div>
 

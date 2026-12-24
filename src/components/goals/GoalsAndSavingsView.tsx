@@ -15,8 +15,10 @@ import { useXOSData } from '../../hooks/useXOSData';
 import { Goal, GoalCategory, GoalPriority, SavingsGoal } from '../../types';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import {
+  calculateFinancialTotals,
   calculateUnifiedGoalTotals,
   filterRecordsByDateRange,
+  getActiveSavingsGoalsFromSnapshot,
   resolveGoalsWithSavings
 } from '../../utils/calculations';
 import { EmptyState } from '../common/EmptyState';
@@ -101,6 +103,30 @@ export const GoalsAndSavingsView: React.FC = () => {
     [data.goals, data.savingsGoals]
   );
 
+  const globalTotals = useMemo(() => {
+    const activeSavings = getActiveSavingsGoalsFromSnapshot(data.goals, data.savingsGoals);
+    return calculateFinancialTotals(
+      data.incomes,
+      data.expenses,
+      activeSavings,
+      data.savingsTransactions,
+      {
+        debts: data.debts,
+        debtRepayments: data.debtRepayments,
+        accountTransfers: data.accountTransfers
+      }
+    );
+  }, [
+    data.incomes,
+    data.expenses,
+    data.goals,
+    data.savingsGoals,
+    data.savingsTransactions,
+    data.debts,
+    data.debtRepayments,
+    data.accountTransfers
+  ]);
+
   const resolvedByGoalId = useMemo(
     () => new Map(resolvedGoals.map(item => [item.goal.id, item])),
     [resolvedGoals]
@@ -169,6 +195,12 @@ export const GoalsAndSavingsView: React.FC = () => {
     const parsedInitial = initialDeposit ? parseFloat(initialDeposit) : 0;
     if (isNaN(parsedInitial) || parsedInitial < 0) {
       setGoalFormError('Initial deposit cannot be negative.');
+      return;
+    }
+    if (!editingGoal && parsedInitial > 0 && Math.round(parsedInitial * 100) > Math.round(globalTotals.availableBalance * 100)) {
+      setGoalFormError(
+        `Insufficient Available Money (${formatCurrency(globalTotals.availableBalance, data.settings.currency)} available) for initial deposit.`
+      );
       return;
     }
 
@@ -241,6 +273,12 @@ export const GoalsAndSavingsView: React.FC = () => {
     const currentSaved = connectedSg.currentAmount || 0;
     if (txType === 'withdrawal' && parsedAmount > currentSaved + 0.001) {
       setTxError(`Withdrawal cannot exceed saved balance of ${formatCurrency(currentSaved, data.settings.currency)}.`);
+      return;
+    }
+    if (txType === 'deposit' && Math.round(parsedAmount * 100) > Math.round(globalTotals.availableBalance * 100)) {
+      setTxError(
+        `Insufficient Available Money (${formatCurrency(globalTotals.availableBalance, data.settings.currency)} available) to allocate to Goals & Savings.`
+      );
       return;
     }
 
@@ -720,6 +758,9 @@ export const GoalsAndSavingsView: React.FC = () => {
                   onChange={(e) => setInitialDeposit(e.target.value)}
                   className={MONO_INPUT_CLASS}
                 />
+                <p className="text-[11px] text-[#6e6e73] mt-1 font-mono tabular-nums">
+                  Available Money: {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+                </p>
               </div>
             )}
           </div>
@@ -998,7 +1039,11 @@ export const GoalsAndSavingsView: React.FC = () => {
               onChange={(e) => setTxAmount(e.target.value)}
               className={MONO_INPUT_CLASS}
             />
-            {txType === 'withdrawal' && selectedDetailGoal && (() => {
+            {txType === 'deposit' ? (
+              <p className="text-xs text-[#6e6e73] mt-1 font-mono tabular-nums">
+                Available Money: {formatCurrency(globalTotals.availableBalance, data.settings.currency)}
+              </p>
+            ) : selectedDetailGoal && (() => {
               const sg = getConnectedSavingsGoal(selectedDetailGoal);
               return sg ? (
                 <p className="text-xs text-[#6e6e73] mt-1 font-mono tabular-nums">

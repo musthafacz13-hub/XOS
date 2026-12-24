@@ -323,7 +323,7 @@ function runDashboardDateFilterTests() {
   assert(getLocalTodayDateString(refToday) === '2026-11-29', 'Local today helper matches 2026-11-29');
 
   const incomes: Income[] = [
-    { id: 'i1', title: 'Oct Bonus', amount: 1000, source: 'Business', date: '2026-10-25', createdAt: '' },
+    { id: 'i1', title: 'Oct Bonus', amount: 1000, source: 'Business', paymentMethod: 'Bank Transfer', date: '2026-10-25', createdAt: '' },
     { id: 'i2', title: 'Nov Client', amount: 2500, source: 'Freelance', date: '2026-11-12', createdAt: '' },
     { id: 'i3', title: 'Today Tip', amount: 300, source: 'Other', date: '2026-11-29', createdAt: '' }
   ];

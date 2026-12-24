@@ -388,7 +388,20 @@ test('Bug 2 >= 5 consecutive Expense, Income, and SavingsTransaction adds succee
   let seq = 0;
   let shouldFailNextExpense = false;
   const dbExpenses: Array<Record<string, any>> = [];
-  const dbIncomes: Array<Record<string, any>> = [];
+  const dbIncomes: Array<Record<string, any>> = [
+    {
+      id: 'inc-opening',
+      user_id: USER_A,
+      title: 'Opening Cash Balance',
+      amount: 1000,
+      source: 'Salary',
+      payment_method: 'Cash',
+      income_date: '2026-12-01',
+      income_time: '09:00:00',
+      notes: '',
+      created_at: '2026-12-01T09:00:00Z'
+    }
+  ];
   const dbSavingsGoals: Array<Record<string, any>> = [
     {
       id: 'sg-seq-1',
@@ -542,8 +555,8 @@ test('Bug 2 >= 5 consecutive Expense, Income, and SavingsTransaction adds succee
         notes: ''
       });
     }
-    assert.equal(dbIncomes.length, 5);
-    assert.equal(repository.getIncomes().length, 5);
+    assert.equal(dbIncomes.length, 6);
+    assert.equal(repository.getIncomes().length, 6);
 
     // 5 consecutive Goal deposits + 1 withdrawal
     for (let i = 1; i <= 5; i++) {
@@ -704,6 +717,7 @@ test('Bug 3 buildDashboardRecentActivity includes Goal Deposits & Withdrawals, r
       amount: 15000,
       source: 'Freelance',
       date: '2026-12-03',
+      paymentMethod: 'Bank Transfer',
       notes: '',
       createdAt: '2026-12-03T08:00:00Z'
     }

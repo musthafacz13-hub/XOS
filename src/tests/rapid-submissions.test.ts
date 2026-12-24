@@ -10,6 +10,18 @@ test('Rapid 10 sequential Expense and Income submissions succeed without hanging
   repository.saveExpenses([]);
   repository.saveIncomes([]);
 
+  repository.saveIncomes([
+    {
+      id: 'inc-opening-rapid',
+      title: 'Opening Cash',
+      amount: 5000,
+      source: 'Salary',
+      paymentMethod: 'Cash',
+      date: '2026-12-01',
+      createdAt: '2026-12-01T09:00:00Z'
+    }
+  ]);
+
   // 10 sequential expense submissions
   for (let i = 1; i <= 10; i++) {
     const exp = await repository.addExpense({
@@ -38,19 +50,29 @@ test('Rapid 10 sequential Expense and Income submissions succeed without hanging
   }
 
   assert.equal(repository.getExpenses().length, 10);
-  assert.equal(repository.getIncomes().length, 10);
+  assert.equal(repository.getIncomes().length, 11);
 
   // Verify unique IDs and no duplicates
   const expenseIds = new Set(repository.getExpenses().map(e => e.id));
   const incomeIds = new Set(repository.getIncomes().map(i => i.id));
   assert.equal(expenseIds.size, 10);
-  assert.equal(incomeIds.size, 10);
+  assert.equal(incomeIds.size, 11);
 });
 
 test('Concurrent rapid parallel Expense submissions succeed without race condition locks', async () => {
   configureRepositoryBackendForTests(null, false);
   repository.saveExpenses([]);
-  repository.saveIncomes([]);
+  repository.saveIncomes([
+    {
+      id: 'inc-opening-parallel',
+      title: 'Opening Wallet',
+      amount: 5000,
+      source: 'Salary',
+      paymentMethod: 'Digital Wallet',
+      date: '2026-12-01',
+      createdAt: '2026-12-01T09:00:00Z'
+    }
+  ]);
 
   const promises = Array.from({ length: 5 }, (_, i) =>
     repository.addExpense({
@@ -70,10 +92,20 @@ test('Concurrent rapid parallel Expense submissions succeed without race conditi
 test('Scalability: 120 sequential Expense and 120 Income submissions succeed in one session without hangs or duplicates', async () => {
   configureRepositoryBackendForTests(null, false);
   repository.saveExpenses([]);
-  repository.saveIncomes([]);
+  repository.saveIncomes([
+    {
+      id: 'inc-opening-120',
+      title: 'Opening Wallet Reserve',
+      amount: 50000,
+      source: 'Salary',
+      paymentMethod: 'Digital Wallet',
+      date: '2026-12-01',
+      createdAt: '2026-12-01T09:00:00Z'
+    }
+  ]);
 
   let expectedExpenseTotal = 0;
-  let expectedIncomeTotal = 0;
+  let expectedIncomeTotal = 50000;
 
   for (let i = 1; i <= 120; i++) {
     const expAmt = Number((10 + (i % 17) * 1.25).toFixed(2));
@@ -101,9 +133,9 @@ test('Scalability: 120 sequential Expense and 120 Income submissions succeed in 
   const expenses = repository.getExpenses();
   const incomes = repository.getIncomes();
   assert.equal(expenses.length, 120);
-  assert.equal(incomes.length, 120);
+  assert.equal(incomes.length, 121);
   assert.equal(new Set(expenses.map(e => e.id)).size, 120);
-  assert.equal(new Set(incomes.map(i => i.id)).size, 120);
+  assert.equal(new Set(incomes.map(i => i.id)).size, 121);
 
   const actualExpTotal = expenses.reduce((sum, e) => sum + e.amount, 0);
   const actualIncTotal = incomes.reduce((sum, i) => sum + i.amount, 0);
@@ -191,7 +223,17 @@ test('Supabase transient failure recovery reconciles committed inserts without d
 
     configureRepositoryBackendForTests(createMockSupabase('commit_then_drop'), true);
     repository.saveExpenses([]);
-    repository.saveIncomes([]);
+    repository.saveIncomes([
+      {
+        id: 'inc-opening-reconcile',
+        title: 'Opening Cash',
+        amount: 5000,
+        source: 'Salary',
+        paymentMethod: 'Cash',
+        date: '2026-12-01',
+        createdAt: '2026-12-01T09:00:00Z'
+      }
+    ]);
 
     const savedExpense = await repository.addExpense({
       title: 'Airport Taxi',
@@ -223,7 +265,17 @@ test('Supabase transient failure recovery reconciles committed inserts without d
 
     configureRepositoryBackendForTests(createMockSupabase('drop_then_succeed'), true);
     repository.saveExpenses([]);
-    repository.saveIncomes([]);
+    repository.saveIncomes([
+      {
+        id: 'inc-opening-retry',
+        title: 'Opening Cash',
+        amount: 5000,
+        source: 'Salary',
+        paymentMethod: 'Cash',
+        date: '2026-12-01',
+        createdAt: '2026-12-01T09:00:00Z'
+      }
+    ]);
 
     const savedExpense = await repository.addExpense({
       title: 'Coffee',

@@ -32,11 +32,15 @@ import {
   DateWiseDebtHistoryEntry,
   DebtHistoryEventKind,
   buildDateWiseDebtHistory,
+  calculateAccountBalances,
   calculatePeriodDebtSummary,
   filterRecordsByDateRange,
   getActiveMonthFromDateFilter,
+  getActiveSavingsGoalsFromSnapshot,
+  getSpendableAccountBalance,
   resolveDebtType,
   resolveDebtsWithRepayments,
+  resolveExpenseAccount,
   resolveMonthFilterState
 } from '../../utils/calculations';
 import {
@@ -199,6 +203,30 @@ export const DebtView: React.FC = () => {
     setCustomStart(resolved.customStart);
     setCustomEnd(resolved.customEnd);
   };
+
+  const globalAccountBalances = useMemo(() => {
+    const activeSavings = getActiveSavingsGoalsFromSnapshot(data.goals, data.savingsGoals);
+    return calculateAccountBalances(
+      data.incomes,
+      data.expenses,
+      activeSavings,
+      data.savingsTransactions,
+      {
+        debts: data.debts,
+        debtRepayments: data.debtRepayments,
+        accountTransfers: data.accountTransfers
+      }
+    );
+  }, [
+    data.incomes,
+    data.expenses,
+    data.goals,
+    data.savingsGoals,
+    data.savingsTransactions,
+    data.debts,
+    data.debtRepayments,
+    data.accountTransfers
+  ]);
 
   const periodDebts = useMemo(
     () => filterRecordsByDateRange(data.debts, datePreset, customStart, customEnd),
@@ -1552,6 +1580,23 @@ export const DebtView: React.FC = () => {
                       <option value="Debit Card">Debit Card</option>
                       <option value="Credit Card">Credit Card</option>
                     </select>
+                    {(() => {
+                      const resolved = resolveExpenseAccount(paymentMethod);
+                      if (resolved.account === 'credit_card') {
+                        return (
+                          <p className="mt-1 text-[11px] text-[#6e6e73]">
+                            Charged to Credit Card balance (does not reduce liquid accounts now)
+                          </p>
+                        );
+                      }
+                      const available = getSpendableAccountBalance(globalAccountBalances, resolved.account);
+                      return (
+                        <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
+                          Available in {resolved.account === 'bank' ? 'Bank' : resolved.account === 'cash' ? 'Cash' : 'Digital Wallet'}:{' '}
+                          {formatCurrency(available, currency)}
+                        </p>
+                      );
+                    })()}
                   </div>
                 )}
               </>
@@ -1765,6 +1810,25 @@ export const DebtView: React.FC = () => {
                         <option value="Debit Card">Debit Card</option>
                         <option value="Credit Card">Credit Card</option>
                       </select>
+                      {selectedDebtItem.debt.direction === 'pay' &&
+                        resolveDebtType(selectedDebtItem.debt) !== 'item_debt' &&
+                        (() => {
+                          const resolved = resolveExpenseAccount(txMethod);
+                          if (resolved.account === 'credit_card') {
+                            return (
+                              <p className="mt-1 text-[11px] text-[#a16207]">
+                                Choose Cash, Bank, or Digital Wallet for debt repayment.
+                              </p>
+                            );
+                          }
+                          const available = getSpendableAccountBalance(globalAccountBalances, resolved.account);
+                          return (
+                            <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
+                              Available in {resolved.account === 'bank' ? 'Bank' : resolved.account === 'cash' ? 'Cash' : 'Digital Wallet'}:{' '}
+                              {formatCurrency(available, currency)}
+                            </p>
+                          );
+                        })()}
                     </div>
                   </div>
 

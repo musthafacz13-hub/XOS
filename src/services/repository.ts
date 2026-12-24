@@ -54,7 +54,12 @@ import {
   isCreditCardPaymentMethod,
   resolveAttendanceDayType,
   resolveDebtType,
-  sanitizeIncomePaymentMethod
+  sanitizeIncomePaymentMethod,
+  validateAccountTransferSufficiency,
+  validateDebtLiquidSufficiency,
+  validateExpenseLiquidSufficiency,
+  validateIncomeUpdateLiquidSafety,
+  validateSavingsDepositSufficiency
 } from '../utils/calculations';
 import { isSafeExternalUrl, sanitizeDatabaseErrorMessage } from '../utils/authValidation';
 import { DashboardDateFilterPreset, resolveDashboardQueryBounds } from '../utils/dateRangeFilter';
@@ -341,6 +346,40 @@ function resolveLinkedDebtId(record?: { debtOriginId?: string; debtRepaymentId?:
 
 async function withOptionalDebtLock<T>(debtId: string | undefined, task: () => Promise<T>): Promise<T> {
   return debtId ? withDebtLock(debtId, task) : task();
+}
+
+let liquidLedgerLockChain: Promise<unknown> = Promise.resolve();
+
+async function withLiquidLedgerLock<T>(task: () => Promise<T>): Promise<T> {
+  const previous = liquidLedgerLockChain;
+  let releaseNext!: () => void;
+  const gate = new Promise<void>(resolve => {
+    releaseNext = resolve;
+  });
+  liquidLedgerLockChain = gate;
+
+  try {
+    await previous.catch(() => undefined);
+    return await task();
+  } finally {
+    releaseNext();
+    if (liquidLedgerLockChain === gate) {
+      liquidLedgerLockChain = Promise.resolve();
+    }
+  }
+}
+
+function getLiquidSnapshot() {
+  return {
+    incomes: memoryState.incomes,
+    expenses: memoryState.expenses,
+    savingsGoals: memoryState.savingsGoals,
+    savingsTransactions: memoryState.savingsTransactions,
+    goals: memoryState.goals,
+    debts: memoryState.debts,
+    debtRepayments: memoryState.debtRepayments,
+    accountTransfers: memoryState.accountTransfers
+  };
 }
 
 function sumDebtPaidCents(debtId: string, excludeRepaymentId?: string): number {
@@ -1489,6 +1528,10 @@ export const repository = {
 
   getFetchErrors(): FetchTableError[] {
     return getCachedFetchErrors();
+  },
+
+  getLiquidLedgerSnapshot() {
+    return getLiquidSnapshot();
   },
 
   async refreshUserData(): Promise<FetchAllResult> {
@@ -2907,130 +2950,142 @@ export const repository = {
     const dbPriority = toDbGoalPriority(goal.priority === undefined ? 'Medium' : goal.priority);
     const uiPriority = fromDbGoalPriority(dbPriority);
 
-    const ctx = await requirePersistenceContext();
+    return withLiquidLedgerLock(async () => {
+      const ctx = await requirePersistenceContext();
 
-    if (ctx.mode === 'supabase') {
-      const { data: rpcData, error: rpcError } = await ctx.client.rpc('xos_create_goal_with_savings', {
-        p_user_id: ctx.user.id,
-        p_title: goal.title.trim(),
-        p_description: goal.description?.trim() || '',
-        p_category: goal.category,
-        p_target_amount: roundedTargetAmount,
-        p_target_date: goal.targetDate || null,
-        p_priority: dbPriority,
-        p_initial_deposit: roundedInitialDeposit
-      });
-
-      if (rpcError) {
-        throw new Error(sanitizeDatabaseErrorMessage(rpcError, 'Database error: Could not create goal with connected savings.'));
+      if (roundedInitialDeposit > 0) {
+        const depositCheck = validateSavingsDepositSufficiency(
+          getLiquidSnapshot(),
+          roundedInitialDeposit
+        );
+        if (!depositCheck.ok) {
+          throw new Error(depositCheck.error);
+        }
       }
 
-      const { goalId, savingsGoalId } = extractCreatedGoalIds(rpcData);
+      if (ctx.mode === 'supabase') {
+        const { data: rpcData, error: rpcError } = await ctx.client.rpc('xos_create_goal_with_savings', {
+          p_user_id: ctx.user.id,
+          p_title: goal.title.trim(),
+          p_description: goal.description?.trim() || '',
+          p_category: goal.category,
+          p_target_amount: roundedTargetAmount,
+          p_target_date: goal.targetDate || null,
+          p_priority: dbPriority,
+          p_initial_deposit: roundedInitialDeposit
+        });
 
-      const [goalRes, sgRes, txRes] = await Promise.all([
-        ctx.client
-          .from('goals')
-          .select('*')
-          .eq('id', goalId)
-          .eq('user_id', ctx.user.id)
-          .single(),
-        ctx.client
-          .from('savings_goals')
-          .select('*')
-          .eq('id', savingsGoalId)
-          .eq('user_id', ctx.user.id)
-          .single(),
-        initialDeposit > 0
-          ? ctx.client
-              .from('savings_transactions')
-              .select('*')
-              .eq('savings_goal_id', savingsGoalId)
-              .eq('user_id', ctx.user.id)
-              .order('transaction_date', { ascending: false })
-          : Promise.resolve({ data: [], error: null })
-      ]);
+        if (rpcError) {
+          throw new Error(sanitizeDatabaseErrorMessage(rpcError, 'Database error: Could not create goal with connected savings.'));
+        }
 
-      if (goalRes.error || !goalRes.data) {
-        throw new Error(sanitizeDatabaseErrorMessage(goalRes.error, 'Goal created, but the created goal record could not be retrieved.'));
+        const { goalId, savingsGoalId } = extractCreatedGoalIds(rpcData);
+
+        const [goalRes, sgRes, txRes] = await Promise.all([
+          ctx.client
+            .from('goals')
+            .select('*')
+            .eq('id', goalId)
+            .eq('user_id', ctx.user.id)
+            .single(),
+          ctx.client
+            .from('savings_goals')
+            .select('*')
+            .eq('id', savingsGoalId)
+            .eq('user_id', ctx.user.id)
+            .single(),
+          initialDeposit > 0
+            ? ctx.client
+                .from('savings_transactions')
+                .select('*')
+                .eq('savings_goal_id', savingsGoalId)
+                .eq('user_id', ctx.user.id)
+                .order('transaction_date', { ascending: false })
+            : Promise.resolve({ data: [], error: null })
+        ]);
+
+        if (goalRes.error || !goalRes.data) {
+          throw new Error(sanitizeDatabaseErrorMessage(goalRes.error, 'Goal created, but the created goal record could not be retrieved.'));
+        }
+        if (sgRes.error || !sgRes.data) {
+          throw new Error(sanitizeDatabaseErrorMessage(sgRes.error, 'Goal created, but the connected savings account could not be retrieved.'));
+        }
+
+        const confirmedGoal = mapGoalRow(goalRes.data);
+        if (confirmedGoal.savingsGoalId !== savingsGoalId) {
+          throw new Error('Created goal savings_goal_id does not match the returned savings account ID.');
+        }
+        const confirmedSavingsGoal = mapSavingsGoalRow(sgRes.data);
+
+        memoryState.goals = [confirmedGoal, ...memoryState.goals.filter(g => g.id !== confirmedGoal.id)];
+        memoryState.savingsGoals = [
+          confirmedSavingsGoal,
+          ...memoryState.savingsGoals.filter(sg => sg.id !== confirmedSavingsGoal.id)
+        ];
+
+        if (!txRes.error && Array.isArray(txRes.data) && txRes.data.length > 0) {
+          const mappedTxs = txRes.data.map(mapSavingsTxRow);
+          const txIds = new Set(mappedTxs.map(t => t.id));
+          memoryState.savingsTransactions = [
+            ...mappedTxs,
+            ...memoryState.savingsTransactions.filter(t => !txIds.has(t.id))
+          ];
+        }
+
+        notifyListeners();
+        return confirmedGoal;
       }
-      if (sgRes.error || !sgRes.data) {
-        throw new Error(sanitizeDatabaseErrorMessage(sgRes.error, 'Goal created, but the connected savings account could not be retrieved.'));
-      }
 
-      const confirmedGoal = mapGoalRow(goalRes.data);
-      if (confirmedGoal.savingsGoalId !== savingsGoalId) {
-        throw new Error('Created goal savings_goal_id does not match the returned savings account ID.');
-      }
-      const confirmedSavingsGoal = mapSavingsGoalRow(sgRes.data);
+      const today = getTodayString();
+      const suffix = Date.now() + '_' + Math.random().toString(36).substr(2, 4);
+      const newSgId = 'sg_' + suffix;
+      const initialPct = Math.min(100, Math.round((initialDeposit / goal.targetAmount) * 100));
+      const isCompleted = initialDeposit >= goal.targetAmount;
 
-      memoryState.goals = [confirmedGoal, ...memoryState.goals.filter(g => g.id !== confirmedGoal.id)];
-      memoryState.savingsGoals = [
-        confirmedSavingsGoal,
-        ...memoryState.savingsGoals.filter(sg => sg.id !== confirmedSavingsGoal.id)
-      ];
+      const newSavingsGoal: SavingsGoal = {
+        id: newSgId,
+        name: goal.title.trim(),
+        targetAmount: goal.targetAmount,
+        currentAmount: initialDeposit,
+        targetDate: goal.targetDate || undefined,
+        description: goal.description?.trim() || '',
+        createdAt: today
+      };
 
-      if (!txRes.error && Array.isArray(txRes.data) && txRes.data.length > 0) {
-        const mappedTxs = txRes.data.map(mapSavingsTxRow);
-        const txIds = new Set(mappedTxs.map(t => t.id));
+      const newGoal: Goal = {
+        id: 'g_' + suffix,
+        title: goal.title.trim(),
+        description: goal.description?.trim() || '',
+        category: goal.category,
+        targetAmount: goal.targetAmount,
+        targetDate: goal.targetDate || undefined,
+        priority: uiPriority,
+        status: isCompleted ? 'Completed' : initialDeposit > 0 ? 'In Progress' : 'Not Started',
+        progressPercentage: initialPct,
+        completedAt: isCompleted ? today : undefined,
+        createdAt: today,
+        savingsGoalId: newSgId
+      };
+
+      memoryState.savingsGoals = [newSavingsGoal, ...memoryState.savingsGoals];
+      memoryState.goals = [newGoal, ...memoryState.goals];
+      if (initialDeposit > 0) {
         memoryState.savingsTransactions = [
-          ...mappedTxs,
-          ...memoryState.savingsTransactions.filter(t => !txIds.has(t.id))
+          {
+            id: 'stx_' + suffix,
+            savingsGoalId: newSgId,
+            amount: initialDeposit,
+            type: 'deposit',
+            date: today,
+            note: 'Initial deposit',
+            createdAt: today
+          },
+          ...memoryState.savingsTransactions
         ];
       }
-
       notifyListeners();
-      return confirmedGoal;
-    }
-
-    const today = getTodayString();
-    const suffix = Date.now() + '_' + Math.random().toString(36).substr(2, 4);
-    const newSgId = 'sg_' + suffix;
-    const initialPct = Math.min(100, Math.round((initialDeposit / goal.targetAmount) * 100));
-    const isCompleted = initialDeposit >= goal.targetAmount;
-
-    const newSavingsGoal: SavingsGoal = {
-      id: newSgId,
-      name: goal.title.trim(),
-      targetAmount: goal.targetAmount,
-      currentAmount: initialDeposit,
-      targetDate: goal.targetDate || undefined,
-      description: goal.description?.trim() || '',
-      createdAt: today
-    };
-
-    const newGoal: Goal = {
-      id: 'g_' + suffix,
-      title: goal.title.trim(),
-      description: goal.description?.trim() || '',
-      category: goal.category,
-      targetAmount: goal.targetAmount,
-      targetDate: goal.targetDate || undefined,
-      priority: uiPriority,
-      status: isCompleted ? 'Completed' : initialDeposit > 0 ? 'In Progress' : 'Not Started',
-      progressPercentage: initialPct,
-      completedAt: isCompleted ? today : undefined,
-      createdAt: today,
-      savingsGoalId: newSgId
-    };
-
-    memoryState.savingsGoals = [newSavingsGoal, ...memoryState.savingsGoals];
-    memoryState.goals = [newGoal, ...memoryState.goals];
-    if (initialDeposit > 0) {
-      memoryState.savingsTransactions = [
-        {
-          id: 'stx_' + suffix,
-          savingsGoalId: newSgId,
-          amount: initialDeposit,
-          type: 'deposit',
-          date: today,
-          note: 'Initial deposit',
-          createdAt: today
-        },
-        ...memoryState.savingsTransactions
-      ];
-    }
-    notifyListeners();
-    return newGoal;
+      return newGoal;
+    });
   },
 
   async updateGoal(id: string, updates: UpdateGoalInput): Promise<void> {
@@ -3277,150 +3332,162 @@ export const repository = {
       ? fromDbRecurrenceFrequency(true, dbRecurrenceFrequency)
       : 'None';
 
-    const currentTime = new Date().toTimeString().slice(0, 5);
-    const ctx = await requirePersistenceContext();
+    return withLiquidLedgerLock(async () => {
+      const ctx = await requirePersistenceContext();
+      const paymentMethod = expense.paymentMethod || 'Cash';
+      const liquidCheck = validateExpenseLiquidSufficiency(getLiquidSnapshot(), {
+        paymentMethod,
+        amount: roundedAmount
+      });
+      if (!liquidCheck.ok) {
+        throw new Error(liquidCheck.error);
+      }
 
-    if (ctx.mode === 'supabase') {
-      const formattedTime = normalizeDbTime(expense.time || currentTime);
-      const knownIds = new Set(memoryState.expenses.map(e => e.id));
-      const trimmedNotes = expense.notes?.trim() ? expense.notes.trim() : null;
-      const requestStartedMs = Date.now();
+      const currentTime = new Date().toTimeString().slice(0, 5);
 
-      const reconciledIds = new Set<string>();
-      const tryFindExistingExpense = async (): Promise<any | null> => {
-        try {
-          let checkQuery: any = ctx.client
-            .from('expenses')
-            .select('*')
-            .eq('user_id', ctx.user.id)
-            .eq('expense_date', expense.date)
-            .order('created_at', { ascending: false });
-          if (typeof checkQuery.limit === 'function') {
-            checkQuery = checkQuery.limit(10);
-          }
-          const { data: recentRows, error: checkErr } = await checkQuery;
-          if (!checkErr && Array.isArray(recentRows)) {
-            const matched = recentRows.find((row: any) => {
-              if (!row || !row.id) return false;
-              if (
-                knownIds.has(row.id) ||
-                reconciledIds.has(row.id) ||
-                memoryState.expenses.some(e => e.id === row.id)
-              ) {
-                return false;
-              }
-              const titleMatch = String(row.title || '').trim() === trimmedTitle;
-              const amtMatch = Math.abs(Number(row.amount) - roundedAmount) < 0.005;
-              const catMatch = row.category === expense.category;
-              const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
-              const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 300000;
-              return titleMatch && amtMatch && catMatch && recentEnough;
-            });
-            if (matched) {
-              reconciledIds.add(matched.id);
-              return matched;
+      if (ctx.mode === 'supabase') {
+        const formattedTime = normalizeDbTime(expense.time || currentTime);
+        const knownIds = new Set(memoryState.expenses.map(e => e.id));
+        const trimmedNotes = expense.notes?.trim() ? expense.notes.trim() : null;
+        const requestStartedMs = Date.now();
+
+        const reconciledIds = new Set<string>();
+        const tryFindExistingExpense = async (): Promise<any | null> => {
+          try {
+            let checkQuery: any = ctx.client
+              .from('expenses')
+              .select('*')
+              .eq('user_id', ctx.user.id)
+              .eq('expense_date', expense.date)
+              .order('created_at', { ascending: false });
+            if (typeof checkQuery.limit === 'function') {
+              checkQuery = checkQuery.limit(10);
             }
+            const { data: recentRows, error: checkErr } = await checkQuery;
+            if (!checkErr && Array.isArray(recentRows)) {
+              const matched = recentRows.find((row: any) => {
+                if (!row || !row.id) return false;
+                if (
+                  knownIds.has(row.id) ||
+                  reconciledIds.has(row.id) ||
+                  memoryState.expenses.some(e => e.id === row.id)
+                ) {
+                  return false;
+                }
+                const titleMatch = String(row.title || '').trim() === trimmedTitle;
+                const amtMatch = Math.abs(Number(row.amount) - roundedAmount) < 0.005;
+                const catMatch = row.category === expense.category;
+                const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
+                const recentEnough = !Number.isFinite(createdMs) || createdMs >= requestStartedMs - 300000;
+                return titleMatch && amtMatch && catMatch && recentEnough;
+              });
+              if (matched) {
+                reconciledIds.add(matched.id);
+                return matched;
+              }
+            }
+          } catch {
+            // Ignore reconciliation lookup failure and fall back to original error
           }
-        } catch {
-          // Ignore reconciliation lookup failure and fall back to original error
-        }
-        return null;
-      };
+          return null;
+        };
 
-      const maxRetries = 2;
-      let data: any = null;
-      let error: any = null;
+        const maxRetries = 2;
+        let data: any = null;
+        let error: any = null;
 
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        data = null;
-        error = null;
-        try {
-          const res = await ctx.client
-            .from('expenses')
-            .insert({
-              user_id: ctx.user.id,
-              title: trimmedTitle,
-              amount: roundedAmount,
-              category: expense.category,
-              expense_date: expense.date,
-              expense_time: formattedTime,
-              payment_method: expense.paymentMethod || 'Cash',
-              notes: trimmedNotes,
-              is_recurring: isRecurring,
-              recurrence_frequency: dbRecurrenceFrequency,
-              recurrence_end_date: isRecurring && expense.recurrenceEndDate ? expense.recurrenceEndDate : null,
-              source_note_id: expense.sourceNoteId?.trim() || null
-            })
-            .select()
-            .single();
-          data = res.data;
-          error = res.error;
-        } catch (thrown) {
-          error = thrown;
-        }
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          data = null;
+          error = null;
+          try {
+            const res = await ctx.client
+              .from('expenses')
+              .insert({
+                user_id: ctx.user.id,
+                title: trimmedTitle,
+                amount: roundedAmount,
+                category: expense.category,
+                expense_date: expense.date,
+                expense_time: formattedTime,
+                payment_method: paymentMethod,
+                notes: trimmedNotes,
+                is_recurring: isRecurring,
+                recurrence_frequency: dbRecurrenceFrequency,
+                recurrence_end_date: isRecurring && expense.recurrenceEndDate ? expense.recurrenceEndDate : null,
+                source_note_id: expense.sourceNoteId?.trim() || null
+              })
+              .select()
+              .single();
+            data = res.data;
+            error = res.error;
+          } catch (thrown) {
+            error = thrown;
+          }
 
-        if (data && !error) {
-          break;
-        }
-
-        const kind = classifyFetchError(error);
-        const status = Number((error as any)?.status || (error as any)?.statusCode || 0);
-        const isTransient =
-          kind === 'abort' ||
-          kind === 'timeout' ||
-          kind === 'network' ||
-          status === 429 ||
-          status >= 500;
-
-        if (kind === 'abort' || kind === 'timeout' || kind === 'network') {
-          const matched = await tryFindExistingExpense();
-          if (matched) {
-            data = matched;
-            error = null;
+          if (data && !error) {
             break;
           }
+
+          const kind = classifyFetchError(error);
+          const status = Number((error as any)?.status || (error as any)?.statusCode || 0);
+          const isTransient =
+            kind === 'abort' ||
+            kind === 'timeout' ||
+            kind === 'network' ||
+            status === 429 ||
+            status >= 500;
+
+          if (kind === 'abort' || kind === 'timeout' || kind === 'network') {
+            const matched = await tryFindExistingExpense();
+            if (matched) {
+              data = matched;
+              error = null;
+              break;
+            }
+          }
+
+          if (!isTransient || attempt === maxRetries) {
+            break;
+          }
+
+          const delayMs = 250 * Math.pow(2, attempt) + Math.random() * 100;
+          await new Promise(resolve => setTimeout(resolve, delayMs));
         }
 
-        if (!isTransient || attempt === maxRetries) {
-          break;
+        if (error || !data) {
+          throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not save expense.'));
         }
 
-        const delayMs = 250 * Math.pow(2, attempt) + Math.random() * 100;
-        await new Promise(resolve => setTimeout(resolve, delayMs));
+        const confirmedExpense = mapExpenseRow(data);
+        if (!confirmedExpense.time) {
+          confirmedExpense.time = expense.time || currentTime;
+        }
+
+        memoryState.expenses = [
+          confirmedExpense,
+          ...memoryState.expenses.filter(e => e.id !== confirmedExpense.id)
+        ];
+        invalidateDashboardPeriodCache(true);
+        notifyListeners();
+        return confirmedExpense;
       }
 
-      if (error || !data) {
-        throw new Error(sanitizeDatabaseErrorMessage(error, 'Database error: Could not save expense.'));
-      }
-
-      const confirmedExpense = mapExpenseRow(data);
-      if (!confirmedExpense.time) {
-        confirmedExpense.time = expense.time || currentTime;
-      }
-
-      memoryState.expenses = [
-        confirmedExpense,
-        ...memoryState.expenses.filter(e => e.id !== confirmedExpense.id)
-      ];
+      const newExpense: Expense = {
+        ...expense,
+        paymentMethod,
+        isRecurring,
+        recurringFrequency: normalizedUiFrequency,
+        recurrenceEndDate: isRecurring ? expense.recurrenceEndDate : undefined,
+        time: expense.time || currentTime,
+        sourceNoteId: expense.sourceNoteId?.trim() || undefined,
+        id: 'e_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+        createdAt: getTodayString()
+      };
+      memoryState.expenses = [newExpense, ...memoryState.expenses];
       invalidateDashboardPeriodCache(true);
       notifyListeners();
-      return confirmedExpense;
-    }
-
-    const newExpense: Expense = {
-      ...expense,
-      isRecurring,
-      recurringFrequency: normalizedUiFrequency,
-      recurrenceEndDate: isRecurring ? expense.recurrenceEndDate : undefined,
-      time: expense.time || currentTime,
-      sourceNoteId: expense.sourceNoteId?.trim() || undefined,
-      id: 'e_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-      createdAt: getTodayString()
-    };
-    memoryState.expenses = [newExpense, ...memoryState.expenses];
-    invalidateDashboardPeriodCache(true);
-    notifyListeners();
-    return newExpense;
+      return newExpense;
+    });
   },
 
   async updateExpense(id: string, updates: Partial<Expense>): Promise<void> {
@@ -3540,7 +3607,21 @@ export const repository = {
       }
     }
 
-    const ctx = await requirePersistenceContext();
+    return withLiquidLedgerLock(async () => {
+      const ctx = await requirePersistenceContext();
+
+      if (existing) {
+        const nextMethod = updates.paymentMethod ?? existing.paymentMethod ?? 'Cash';
+        const nextAmount = roundedAmount ?? existing.amount;
+        const liquidCheck = validateExpenseLiquidSufficiency(getLiquidSnapshot(), {
+          paymentMethod: nextMethod,
+          amount: nextAmount,
+          existingExpense: existing
+        });
+        if (!liquidCheck.ok) {
+          throw new Error(liquidCheck.error);
+        }
+      }
 
     if (ctx.mode === 'supabase') {
       const dbPayload: Record<string, any> = { ...resolvedRecurrencePayload };
@@ -3668,6 +3749,7 @@ export const repository = {
     }
     invalidateDashboardPeriodCache(true);
     notifyListeners();
+    });
     });
   },
 
@@ -4022,7 +4104,22 @@ export const repository = {
         }
       }
 
-    const ctx = await requirePersistenceContext();
+    return withLiquidLedgerLock(async () => {
+      const ctx = await requirePersistenceContext();
+
+      if (existingIncome) {
+        const nextAmt = roundedAmount ?? existingIncome.amount;
+        const nextPm = hasPaymentMethodUpdate ? nextPaymentMethod : existingIncome.paymentMethod;
+        const incomeCheck = validateIncomeUpdateLiquidSafety(
+          getLiquidSnapshot(),
+          existingIncome,
+          nextAmt,
+          nextPm
+        );
+        if (!incomeCheck.ok) {
+          throw new Error(incomeCheck.error);
+        }
+      }
 
     if (ctx.mode === 'supabase') {
       const dbPayload: Record<string, any> = {};
@@ -4155,6 +4252,7 @@ export const repository = {
     }
     invalidateDashboardPeriodCache(true);
     notifyListeners();
+    });
     });
   },
 
@@ -4545,6 +4643,16 @@ export const repository = {
 
     const ctx = await requirePersistenceContext();
 
+    if (roundedInitialDeposit && roundedInitialDeposit > 0) {
+      const depositCheck = validateSavingsDepositSufficiency(
+        getLiquidSnapshot(),
+        roundedInitialDeposit
+      );
+      if (!depositCheck.ok) {
+        throw new Error(depositCheck.error);
+      }
+    }
+
     if (ctx.mode === 'supabase') {
       const insertPayload: Record<string, any> = {
         user_id: ctx.user.id,
@@ -4721,11 +4829,22 @@ export const repository = {
       throw new Error('Savings goal fund not found.');
     }
 
-    if (normalizedTxType === 'withdrawal' && roundedAmount > targetGoal.currentAmount + 0.001) {
-      throw new Error('Withdrawal amount exceeds available balance.');
-    }
+    return withLiquidLedgerLock(async () => {
+      const ctx = await requirePersistenceContext();
 
-    const ctx = await requirePersistenceContext();
+      const latestGoal = memoryState.savingsGoals.find(g => g.id === tx.savingsGoalId);
+      if (!latestGoal) {
+        throw new Error('Savings goal fund not found.');
+      }
+      if (normalizedTxType === 'withdrawal' && roundedAmount > latestGoal.currentAmount + 0.001) {
+        throw new Error('Withdrawal amount exceeds available balance.');
+      }
+      if (normalizedTxType === 'deposit') {
+        const depositCheck = validateSavingsDepositSufficiency(getLiquidSnapshot(), roundedAmount);
+        if (!depositCheck.ok) {
+          throw new Error(depositCheck.error);
+        }
+      }
 
     if (ctx.mode === 'supabase') {
       const knownTxIds = new Set(memoryState.savingsTransactions.map(t => t.id));
@@ -4861,6 +4980,7 @@ export const repository = {
 
     notifyListeners();
     return newTx;
+    });
   },
 
   async deleteSavingsTransaction(id: string): Promise<void> {
@@ -5208,7 +5328,19 @@ export const repository = {
       }
     }
 
-    const ctx = await requirePersistenceContext();
+    return withLiquidLedgerLock(async () => {
+      const ctx = await requirePersistenceContext();
+
+      if (debtType === 'money_lent') {
+        const debtCheck = validateDebtLiquidSufficiency(getLiquidSnapshot(), {
+          kind: 'money_lent',
+          amount: roundedAmount,
+          paymentMethod
+        });
+        if (!debtCheck.ok) {
+          throw new Error(debtCheck.error);
+        }
+      }
 
     if (ctx.mode === 'supabase') {
       if (
@@ -5410,6 +5542,7 @@ export const repository = {
     }
     notifyListeners();
     return newDebt;
+    });
   },
 
   async updateDebt(id: string, updates: UpdateDebtInput): Promise<DebtRecord> {
@@ -5797,7 +5930,19 @@ export const repository = {
         );
       }
 
-      const ctx = await requirePersistenceContext();
+      return withLiquidLedgerLock(async () => {
+        const ctx = await requirePersistenceContext();
+        const latestDebtType = resolveDebtType(targetDebt);
+        const debtLiquidCheck = validateDebtLiquidSufficiency(getLiquidSnapshot(), {
+          kind: 'repayment',
+          amount: roundedAmount,
+          paymentMethod,
+          debtType: latestDebtType,
+          direction: targetDebt.direction
+        });
+        if (!debtLiquidCheck.ok) {
+          throw new Error(debtLiquidCheck.error);
+        }
 
       if (ctx.mode === 'supabase') {
         const { data: rpcResult, error: rpcError } = await ctx.client.rpc(
@@ -5934,6 +6079,7 @@ export const repository = {
         income: createdIncome,
         idempotentReplay: false
       };
+      });
     });
   },
 
@@ -6047,37 +6193,26 @@ export const repository = {
     const idempotencyKey =
       trimmedIdem || `xfer_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-    if (trimmedIdem) {
-      const existingReplay = memoryState.accountTransfers.find(
-        t => t.idempotencyKey === trimmedIdem
-      );
-      if (existingReplay) {
-        return { transfer: existingReplay, idempotentReplay: true };
-      }
-    }
+    return withLiquidLedgerLock(async () => {
+      const ctx = await requirePersistenceContext();
 
-    if (toAccount === 'credit_card') {
-      const snapshot = calculateFinancialTotals(
-        memoryState.incomes,
-        memoryState.expenses,
-        memoryState.savingsGoals,
-        memoryState.savingsTransactions,
-        {
-          debts: memoryState.debts,
-          debtRepayments: memoryState.debtRepayments,
-          accountTransfers: memoryState.accountTransfers
-        }
-      );
-      const outstandingCents = Math.round(snapshot.accountBalances.creditCardOutstanding * 100);
-      const amountCents = Math.round(roundedAmount * 100);
-      if (amountCents > outstandingCents) {
-        throw new Error(
-          `Credit card repayment cannot exceed outstanding balance (${snapshot.accountBalances.creditCardOutstanding.toFixed(2)}).`
+      if (trimmedIdem) {
+        const existingReplay = memoryState.accountTransfers.find(
+          t => t.idempotencyKey === trimmedIdem
         );
+        if (existingReplay) {
+          return { transfer: existingReplay, idempotentReplay: true };
+        }
       }
-    }
 
-    const ctx = await requirePersistenceContext();
+      const transferCheck = validateAccountTransferSufficiency(getLiquidSnapshot(), {
+        fromAccount,
+        toAccount,
+        amount: roundedAmount
+      });
+      if (!transferCheck.ok) {
+        throw new Error(transferCheck.error);
+      }
 
     if (ctx.mode === 'supabase') {
       const { data: rpcResult, error: rpcError } = await ctx.client.rpc(
@@ -6127,6 +6262,7 @@ export const repository = {
     invalidateDashboardPeriodCache(true);
     notifyListeners();
     return { transfer: created, idempotentReplay: false };
+    });
   },
 
   async recordCreditCardRepayment(input: {

@@ -753,6 +753,7 @@ async function runBackendDateRangeTests() {
           title: '2025 Salary',
           amount: 100000,
           source: 'Salary',
+          payment_method: 'Bank Transfer',
           income_date: '2025-11-01'
         },
         {
@@ -955,6 +956,15 @@ async function runBackendDateRangeTests() {
 
     await repository.deleteIncome(addedIncome.id);
     assert(repository.getDashboardPeriodState().revision > prevRev, 'deleteIncome invalidates dashboard period cache');
+    prevRev = repository.getDashboardPeriodState().revision;
+
+    await repository.addIncome({
+      title: 'Cash Float',
+      amount: 500,
+      source: 'Salary',
+      date: '2026-11-15',
+      paymentMethod: 'Cash'
+    });
     prevRev = repository.getDashboardPeriodState().revision;
 
     const addedExp = await repository.addExpense({

@@ -252,6 +252,10 @@ async function bootstrapDisposablePostgres(): Promise<PGlite> {
       USING (user_id = (select auth.uid())) WITH CHECK (user_id = (select auth.uid()));
     CREATE POLICY notes_all_own ON public.notes FOR ALL TO authenticated
       USING (user_id = (select auth.uid())) WITH CHECK (user_id = (select auth.uid()));
+    CREATE POLICY savings_goals_all_own ON public.savings_goals FOR ALL TO authenticated
+      USING (user_id = (select auth.uid())) WITH CHECK (user_id = (select auth.uid()));
+    CREATE POLICY savings_transactions_all_own ON public.savings_transactions FOR ALL TO authenticated
+      USING (user_id = (select auth.uid())) WITH CHECK (user_id = (select auth.uid()));
 
     GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
     REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon;
@@ -278,6 +282,10 @@ async function bootstrapDisposablePostgres(): Promise<PGlite> {
     path.resolve(process.cwd(), 'supabase/migrations/20261222_payment_method_accounting.sql'),
     'utf8'
   );
+  const m20261224 = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/20261224_liquid_account_validation.sql'),
+    'utf8'
+  );
 
   await db.exec(m20261204);
   await db.exec(m20261205);
@@ -290,6 +298,7 @@ async function bootstrapDisposablePostgres(): Promise<PGlite> {
   `);
 
   await db.exec(m20261222);
+  await db.exec(m20261224);
 
   await db.exec(`
     GRANT SELECT, INSERT, UPDATE, DELETE ON public.debts TO authenticated;
@@ -753,12 +762,6 @@ test('Scenario 8, 9 & 11: Repository local edits, deletes, missing-PM preservati
     paymentMethod: 'Cash'
   });
 
-  // Scenario 8: Edit Income Cash -> Bank Transfer and change amount
-  await repository.updateIncome(inc.id, {
-    amount: 3500,
-    paymentMethod: 'Bank Transfer'
-  });
-
   const exp = await repository.addExpense({
     title: 'Groceries',
     amount: 400,
@@ -767,10 +770,26 @@ test('Scenario 8, 9 & 11: Repository local edits, deletes, missing-PM preservati
     paymentMethod: 'Cash'
   });
 
-  // Edit Expense Cash -> Credit Card
+  // Trying to move Cash income while 400 Cash expense depends on it must be rejected
+  await assert.rejects(
+    () =>
+      repository.updateIncome(inc.id, {
+        amount: 3500,
+        paymentMethod: 'Bank Transfer'
+      }),
+    /funds from Cash have already been spent/i
+  );
+
+  // Edit Expense Cash -> Credit Card (frees Cash for income reclassification)
   await repository.updateExpense(exp.id, {
     amount: 600,
     paymentMethod: 'Credit Card'
+  });
+
+  // Scenario 8: Edit Income Cash -> Bank Transfer and change amount
+  await repository.updateIncome(inc.id, {
+    amount: 3500,
+    paymentMethod: 'Bank Transfer'
   });
 
   let totals = calculateFinancialTotals(
@@ -918,6 +937,12 @@ test('Scenario 12 & 13 (PostgreSQL PGlite): migration preserves legacy NULLs, bl
     assert.equal(debtSanitized.rows[0].res.income.payment_method, 'Cash');
 
     // 4. Debt collection RPC persists payment_method on Debt Collection income
+    await asUser(db, USER_A, () =>
+      db.query(
+        `INSERT INTO public.incomes (user_id, title, amount, source, income_date, payment_method)
+         VALUES ('${USER_A}', 'Wallet Opening Float', 600, 'Salary', '2026-12-01', 'Digital Wallet');`
+      )
+    );
     const recvDebt = await asUser(db, USER_A, () =>
       db.query<{ res: { debt: { id: string } } }>(
         `SELECT public.xos_create_debt_with_accounting(
@@ -1071,4 +1096,293 @@ test('Scenario 14: Digital Wallet Income & Expense isolate strictly to digitalWa
   assert.ok(pdfText.includes('$1,850'), 'PDF Net Position must equal $1,850 after CC outstanding and transfer');
 
   repository.clearAllData();
+});
+
+test('Scenario 15: Negative historical account balances clamp display to 0, expose deficit details, and exclude deficits from Available Money', () => {
+  // Exact screenshot state: Cash 2580, Bank 0, Digital Wallet raw -469, CC Due 10, Savings Reserve 2000
+  const incomes = [makeIncome({ amount: 2580, paymentMethod: 'Cash' })];
+  const expenses = [
+    makeExpense({ amount: 469, paymentMethod: 'Digital Wallet' }),
+    makeExpense({ amount: 10, paymentMethod: 'Credit Card' })
+  ];
+  const savingsGoals: SavingsGoal[] = [
+    { id: 'sg-1', name: 'Reserve', targetAmount: 5000, currentAmount: 2000, isArchived: false, createdAt: '2026-12-01' }
+  ];
+  const savingsTransactions: SavingsTransaction[] = [
+    { id: 'st-1', savingsGoalId: 'sg-1', amount: 2000, type: 'deposit', date: '2026-12-10', createdAt: '2026-12-10' }
+  ];
+
+  const totals = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions);
+  const b = totals.accountBalances;
+
+  assert.equal(b.cash, 2580);
+  assert.equal(b.bank, 0);
+  assert.equal(b.digitalWallet, 0, 'Displayed Digital Wallet balance must clamp >= 0');
+  assert.equal(b.rawCash, 2580);
+  assert.equal(b.rawBank, 0);
+  assert.equal(b.rawDigitalWallet, -469, 'Raw historical deficit must remain transparently computable');
+  assert.equal(b.hasNegativeAccountBalances, true);
+  assert.equal(b.accountDeficits.cash, 0);
+  assert.equal(b.accountDeficits.bank, 0);
+  assert.equal(b.accountDeficits.digitalWallet, 469);
+  assert.equal(b.creditCardOutstanding, 10);
+  assert.equal(b.totalLiquidBeforeSavings, 2580, 'Negative wallet must NOT drag down positive Cash');
+  assert.equal(totals.availableBalance, 580, '2580 Cash - 2000 Savings Reserve = 580');
+  assert.equal(totals.savingsReserveShortfall, 0);
+
+  // Historical expenses stay completely intact and unmutated
+  assert.equal(expenses.length, 2);
+  assert.equal(expenses[0].amount, 469);
+  assert.equal(expenses[0].paymentMethod, 'Digital Wallet');
+
+  // AI Context surfaces deficit audit metadata cleanly
+  const aiContext = buildSelectiveXosContext({
+    query: 'What are my account balances and available money?',
+    data: {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'INR', dateFormat: 'YYYY-MM-DD' },
+      expenses,
+      incomes,
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals,
+      savingsTransactions,
+      goals: [],
+      debts: [],
+      debtRepayments: [],
+      accountTransfers: []
+    }
+  });
+  const overview = aiContext.groundedContext.overview as Record<string, any>;
+  const aiAccountBalances = overview.accountBalances as Record<string, any>;
+  assert.equal(aiAccountBalances.hasNegativeAccountBalances, true);
+  assert.equal(aiAccountBalances.digitalWallet, 0);
+  assert.equal(aiAccountBalances.rawDigitalWallet, -469);
+  assert.equal(aiAccountBalances.accountDeficits.digitalWallet, 469);
+});
+
+test('Scenario 16: Repository enforces strict liquid balance sufficiency across Cash, Bank/Debit, Digital Wallet, CC Repayment, Savings, Debt, and concurrent races', async () => {
+  repository.clearAllData();
+
+  await repository.addIncome({ title: 'Cash In', amount: 500, source: 'Salary', date: '2026-12-01', paymentMethod: 'Cash' });
+  await repository.addIncome({ title: 'Bank In', amount: 1000, source: 'Salary', date: '2026-12-01', paymentMethod: 'Bank Transfer' });
+  await repository.addIncome({ title: 'Wallet In', amount: 300, source: 'Salary', date: '2026-12-01', paymentMethod: 'Digital Wallet' });
+
+  // Debit Card draws from Bank
+  const debitExp = await repository.addExpense({
+    title: 'Hardware',
+    amount: 400,
+    category: 'Shopping',
+    date: '2026-12-02',
+    paymentMethod: 'Debit Card'
+  });
+  assert.equal(debitExp.paymentMethod, 'Debit Card');
+
+  // Bank remaining is 600; 601 Debit Card expense must reject cleanly without mutating state
+  await assert.rejects(
+    () =>
+      repository.addExpense({
+        title: 'Overdraft Debit',
+        amount: 601,
+        category: 'Shopping',
+        date: '2026-12-03',
+        paymentMethod: 'Debit Card'
+      }),
+    /Insufficient Bank \(Debit Card\) balance/i
+  );
+
+  // Digital Wallet has 300; 301 must reject, 300 exact must succeed
+  await assert.rejects(
+    () =>
+      repository.addExpense({
+        title: 'Overdraft Wallet',
+        amount: 301,
+        category: 'Food & Dining',
+        date: '2026-12-03',
+        paymentMethod: 'Digital Wallet'
+      }),
+    /Insufficient Digital Wallet balance/i
+  );
+  await repository.addExpense({
+    title: 'Exact Wallet Spend',
+    amount: 300,
+    category: 'Food & Dining',
+    date: '2026-12-03',
+    paymentMethod: 'Digital Wallet'
+  });
+
+  // Credit Card works with 0 Wallet & 0 extra Cash because CC is liability, not liquid outflow
+  await repository.addExpense({
+    title: 'Laptop',
+    amount: 1200,
+    category: 'Shopping',
+    date: '2026-12-04',
+    paymentMethod: 'Credit Card'
+  });
+
+  // Paying Credit Card from Cash (500 avail) for 550 rejects for insufficient Cash (even though CC due is 1200)
+  await assert.rejects(
+    () =>
+      repository.recordCreditCardRepayment({
+        fromAccount: 'cash',
+        amount: 550,
+        date: '2026-12-05'
+      }),
+    /Insufficient Cash balance/i
+  );
+
+  // Available Money is Cash 500 + Bank 600 + Wallet 0 = 1100
+  // Trying to deposit 1150 to Savings/Goal rejects
+  await assert.rejects(
+    () =>
+      repository.addGoal({
+        title: 'Too Big Goal',
+        description: '',
+        category: 'Savings',
+        targetAmount: 5000,
+        priority: 'High',
+        initialDeposit: 1150
+      }),
+    /Insufficient Available Money/i
+  );
+
+  // Money Lent from empty Digital Wallet rejects
+  await assert.rejects(
+    () =>
+      repository.addDebt({
+        personName: 'Friend',
+        direction: 'receive',
+        debtType: 'money_lent',
+        originalAmount: 50,
+        date: '2026-12-05',
+        paymentMethod: 'Digital Wallet'
+      }),
+    /Insufficient Digital Wallet balance/i
+  );
+
+  // Concurrent Cash expenses serialize: two 300 expenses against 500 Cash -> 1 succeeds, 1 rejects cleanly
+  const cashRace = await Promise.allSettled([
+    repository.addExpense({ title: 'Race 1', amount: 300, category: 'Other', date: '2026-12-06', paymentMethod: 'Cash' }),
+    repository.addExpense({ title: 'Race 2', amount: 300, category: 'Other', date: '2026-12-06', paymentMethod: 'Cash' })
+  ]);
+  assert.equal(cashRace.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(cashRace.filter(r => r.status === 'rejected').length, 1);
+
+  repository.clearAllData();
+});
+
+test('Scenario 17 (PostgreSQL PGlite): 20261224 liquid validation blocks overdrafts, preserves historical deficits, and permits Credit Card & Reset', async () => {
+  const db = await bootstrapDisposablePostgres();
+  try {
+    await asUser(db, USER_A, async () => {
+      await db.query(
+        `INSERT INTO public.incomes (user_id, title, amount, source, income_date, payment_method)
+         VALUES
+           ('${USER_A}', 'Bank Pay', 1000, 'Salary', '2026-12-01', 'Bank Transfer'),
+           ('${USER_A}', 'Wallet Topup', 200, 'Salary', '2026-12-01', 'Digital Wallet');`
+      );
+      // Credit Card purchase succeeds without touching liquid accounts
+      await db.query(
+        `INSERT INTO public.expenses (user_id, title, amount, category, expense_date, payment_method)
+         VALUES ('${USER_A}', 'CC Airfare', 1500, 'Travel', '2026-12-02', 'Credit Card');`
+      );
+      // Debit Card spends from Bank (1000 - 300 = 700)
+      await db.query(
+        `INSERT INTO public.expenses (user_id, title, amount, category, expense_date, payment_method)
+         VALUES ('${USER_A}', 'Debit Shoes', 300, 'Shopping', '2026-12-02', 'Debit Card');`
+      );
+    });
+
+    // Overdrafting Bank via Debit Card must fail at SQL trigger level
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `INSERT INTO public.expenses (user_id, title, amount, category, expense_date, payment_method)
+             VALUES ('${USER_A}', 'Bank Overdraft', 701, 'Shopping', '2026-12-03', 'Debit Card');`
+          )
+        ),
+      /Insufficient Bank balance/i
+    );
+
+    // Overdrafting Digital Wallet must fail at SQL trigger level
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `INSERT INTO public.expenses (user_id, title, amount, category, expense_date, payment_method)
+             VALUES ('${USER_A}', 'Wallet Overdraft', 201, 'Shopping', '2026-12-03', 'Digital Wallet');`
+          )
+        ),
+      /Insufficient Digital Wallet balance/i
+    );
+
+    // Downgrading Wallet Topup income below Wallet expenses after spending 150 must fail
+    await asUser(db, USER_A, () =>
+      db.query(
+        `INSERT INTO public.expenses (user_id, title, amount, category, expense_date, payment_method)
+         VALUES ('${USER_A}', 'Wallet Spend', 150, 'Food & Dining', '2026-12-03', 'Digital Wallet');`
+      )
+    );
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `UPDATE public.incomes SET amount = 100
+             WHERE user_id = '${USER_A}' AND title = 'Wallet Topup';`
+          )
+        ),
+      /Digital Wallet expenses already depend/i
+    );
+
+    // Savings deposit exceeding Available Money (2500 legacy cash + 700 bank + 50 wallet = 3250) must fail
+    const sg = await asUser(db, USER_A, () =>
+      db.query<{ id: string }>(
+        `INSERT INTO public.savings_goals (user_id, name, target_amount, current_balance)
+         VALUES ('${USER_A}', 'Emergency', 5000, 0) RETURNING id;`
+      )
+    );
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `INSERT INTO public.savings_transactions (savings_goal_id, user_id, amount, transaction_type, transaction_date)
+             VALUES ('${sg.rows[0].id}', '${USER_A}', 3300, 'deposit', '2026-12-04');`
+          )
+        ),
+      /Insufficient Available Money balance/i
+    );
+
+    // Account transfer RPC rejects insufficient Digital Wallet (50 left -> transfer 100 fails)
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `SELECT public.xos_record_account_transfer('digital_wallet', 'cash', 100, '2026-12-05', NULL, 'Too high', NULL);`
+          )
+        ),
+      /Insufficient Digital Wallet balance/i
+    );
+
+    // Debt RPC rejects Money Lent on underfunded Bank
+    await assert.rejects(
+      () =>
+        asUser(db, USER_A, () =>
+          db.query(
+            `SELECT public.xos_create_debt_with_accounting(
+              'Friend D', 'receive', 'money_lent', 800, '2026-12-05', NULL, 'Too much', NULL, NULL, 'Bank Transfer', NULL, NULL
+            );`
+          )
+        ),
+      /Insufficient Bank balance/i
+    );
+
+    // NoteToExpenseModal source guard: atomic RPC error must not fall through to fallback insert
+    const noteModalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/notes/NoteToExpenseModal.tsx'),
+      'utf8'
+    );
+    assert.match(noteModalSrc, /if\s*\(!isMissingConvertNoteRpcError\(atomicErr\)\)\s*\{\s*throw atomicErr;/);
+  } finally {
+    await db.close();
+  }
 });

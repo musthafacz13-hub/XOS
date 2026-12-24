@@ -5,7 +5,14 @@ import { useConnectivity } from '../../hooks/useOnlineStatus';
 import { useMonthlySuggestions } from '../../hooks/useMonthlySuggestions';
 import { useXOSData } from '../../hooks/useXOSData';
 import { Expense, ExpenseCategory, PaymentMethod, RecurrenceFrequency } from '../../types';
-import { filterRecordsByDateRange, resolveDebtType } from '../../utils/calculations';
+import {
+  calculateAccountBalances,
+  filterRecordsByDateRange,
+  getActiveSavingsGoalsFromSnapshot,
+  getSpendableAccountBalance,
+  resolveDebtType,
+  resolveExpenseAccount
+} from '../../utils/calculations';
 import { formatCurrency, formatHumanDate, getTodayString } from '../../utils/formatters';
 import { EmptyState } from '../common/EmptyState';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -217,6 +224,30 @@ export const ExpensesView: React.FC = () => {
     () => filteredExpenses.reduce((sum, e) => sum + e.amount, 0),
     [filteredExpenses]
   );
+
+  const globalAccountBalances = useMemo(() => {
+    const activeSavings = getActiveSavingsGoalsFromSnapshot(data.goals, data.savingsGoals);
+    return calculateAccountBalances(
+      data.incomes,
+      data.expenses,
+      activeSavings,
+      data.savingsTransactions,
+      {
+        debts: data.debts,
+        debtRepayments: data.debtRepayments,
+        accountTransfers: data.accountTransfers
+      }
+    );
+  }, [
+    data.incomes,
+    data.expenses,
+    data.goals,
+    data.savingsGoals,
+    data.savingsTransactions,
+    data.debts,
+    data.debtRepayments,
+    data.accountTransfers
+  ]);
 
   const categoryChartData = useMemo(() => {
     const categoryMap: Record<string, number> = {};
@@ -741,6 +772,23 @@ export const ExpensesView: React.FC = () => {
                 <option value="Bank Transfer">Bank Transfer</option>
                 <option value="Digital Wallet">Digital Wallet</option>
               </select>
+              {(() => {
+                const resolved = resolveExpenseAccount(paymentMethod);
+                if (resolved.account === 'credit_card') {
+                  return (
+                    <p className="mt-1 text-[11px] text-[#6e6e73]">
+                      Charged to Credit Card balance (does not reduce liquid accounts now)
+                    </p>
+                  );
+                }
+                const available = getSpendableAccountBalance(globalAccountBalances, resolved.account);
+                return (
+                  <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
+                    Available in {resolved.account === 'bank' ? 'Bank' : resolved.account === 'cash' ? 'Cash' : 'Digital Wallet'}:{' '}
+                    {formatCurrency(available, data.settings.currency)}
+                  </p>
+                );
+              })()}
             </div>
             <div>
               <label className={LABEL_CLASS}>Notes</label>

@@ -262,6 +262,17 @@ async function runPersistenceTests() {
 
       repository.clearUserData();
       repository.setActiveUserId(USER_A);
+      repository.saveIncomes([
+        {
+          id: '00000000-0000-4000-8000-000000000099',
+          title: 'Opening Bank Balance',
+          amount: 50000,
+          source: 'Salary',
+          paymentMethod: 'Bank Transfer',
+          date: '2026-05-01',
+          createdAt: '2026-05-01T00:00:00Z'
+        }
+      ]);
       configureRepositoryBackendForTests(failUpdateClient, true);
 
       const exp = await repository.addExpense({ title: 'Rent', amount: 12000, category: 'Housing', date: '2026-05-01', time: '09:30', paymentMethod: 'Bank Transfer' });
@@ -288,7 +299,7 @@ async function runPersistenceTests() {
         incUpdateFailed = true;
       }
       assert(incUpdateFailed, 'Income update error must reject');
-      assert(repository.getIncomes()[0].title === 'Bonus', 'Income title must remain untouched after failed update');
+      assert(repository.getIncomes().find(i => i.id === UUID_2)?.title === 'Bonus', 'Income title must remain untouched after failed update');
     }
     console.log('✓ Test 2 passed.');
 
@@ -550,6 +561,17 @@ async function runPersistenceTests() {
 
       repository.clearUserData();
       repository.setActiveUserId(USER_A);
+      repository.saveIncomes([
+        {
+          id: 'inc-bank-seed-5',
+          title: 'Bank Float',
+          amount: 60000,
+          source: 'Salary',
+          date: '2026-04-30',
+          paymentMethod: 'Bank Transfer',
+          createdAt: '2026-04-30T00:00:00Z'
+        }
+      ]);
       configureRepositoryBackendForTests(noteExpClient, true);
 
       const added = await repository.addExpense({
@@ -658,6 +680,17 @@ async function runPersistenceTests() {
 
       repository.clearUserData();
       repository.setActiveUserId(USER_A);
+      repository.saveIncomes([
+        {
+          id: 'inc-savings-seed-6',
+          title: 'Salary Reserve',
+          amount: 20000,
+          source: 'Salary',
+          date: '2026-04-30',
+          paymentMethod: 'Bank Transfer',
+          createdAt: '2026-04-30T00:00:00Z'
+        }
+      ]);
       configureRepositoryBackendForTests(savingsClient, true);
 
       let goalRolledBack = false;
@@ -1438,6 +1471,17 @@ async function runPersistenceTests() {
       assert(dbGoals.map(g => g.priority).join(',') === 'low,medium,high', 'All 3 goal priorities written in lowercase');
 
       // Deposit 500 -> DB trigger sets current_balance=500, progress_percentage=100, status='completed', completed_at
+      repository.saveIncomes([
+        {
+          id: 'inc-t18-reserve',
+          title: 'Salary Reserve',
+          amount: 5000,
+          source: 'Salary',
+          date: '2026-05-01',
+          paymentMethod: 'Bank Transfer',
+          createdAt: '2026-05-01T00:00:00Z'
+        }
+      ]);
       const depTx = await repository.addSavingsTransaction({
         savingsGoalId: gHigh.savingsGoalId,
         amount: 500,
@@ -1521,6 +1565,26 @@ async function runPersistenceTests() {
 
       repository.clearUserData();
       repository.setActiveUserId(USER_A);
+      repository.saveIncomes([
+        {
+          id: 'inc-t19-cash',
+          title: 'Cash Float',
+          amount: 1000,
+          source: 'Salary',
+          date: '2026-05-01',
+          paymentMethod: 'Cash',
+          createdAt: '2026-05-01T00:00:00Z'
+        },
+        {
+          id: 'inc-t19-bank',
+          title: 'Bank Float',
+          amount: 2000,
+          source: 'Salary',
+          date: '2026-05-01',
+          paymentMethod: 'Bank Transfer',
+          createdAt: '2026-05-01T00:00:00Z'
+        }
+      ]);
       configureRepositoryBackendForTests(expClient, true);
 
       // Non-recurring with 'None' writes NULL
@@ -2583,7 +2647,22 @@ async function runPersistenceTests() {
             return { data: tx, error: null };
           }
           return { data: dbSavingsTxs, error: null };
-        }
+        },
+        incomes: () => ({
+          data: [
+            {
+              id: 'inc-t29-bank',
+              user_id: USER_A,
+              title: 'Salary Reserve',
+              amount: 5000,
+              source: 'Salary',
+              income_date: '2026-05-01',
+              payment_method: 'Bank Transfer',
+              created_at: '2026-05-01T00:00:00Z'
+            }
+          ],
+          error: null
+        })
       });
 
       repository.clearUserData();
@@ -3256,7 +3335,22 @@ async function runPersistenceTests() {
             return { data: [...dbExpenses], error: null };
           }
           return { data: [], error: null };
-        }
+        },
+        incomes: () => ({
+          data: [
+            {
+              id: 'inc-t33-cash',
+              user_id: USER_A,
+              title: 'Cash Reserve',
+              amount: 1000,
+              source: 'Salary',
+              income_date: '2026-08-01',
+              payment_method: 'Cash',
+              created_at: '2026-08-01T00:00:00Z'
+            }
+          ],
+          error: null
+        })
       });
 
       repository.clearUserData();

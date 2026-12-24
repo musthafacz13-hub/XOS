@@ -149,11 +149,24 @@ export interface AccountTransfer {
   updatedAt?: string;
 }
 
+export interface AccountDeficitSummary {
+  cash: number;
+  bank: number;
+  digitalWallet: number;
+  total: number;
+}
+
 export interface AccountBalancesSummary {
   cash: number;
   bank: number;
   digitalWallet: number;
+  rawCash: number;
+  rawBank: number;
+  rawDigitalWallet: number;
+  accountDeficits: AccountDeficitSummary;
+  hasNegativeAccountBalances: boolean;
   totalLiquidBeforeSavings: number;
+  rawTotalLiquidBeforeSavings: number;
   creditCardCharges: number;
   creditCardRepayments: number;
   creditCardOutstanding: number;

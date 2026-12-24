@@ -739,6 +739,9 @@ async function runNotesTests() {
           eq: (c: string, v: unknown) => { filters.push({ col: c, val: v }); return b; },
           order: () => b,
           single: async () => {
+            if (table === 'incomes' && op === 'insert') {
+              return { data: { id: 'inc-planner-1', ...payload, created_at: '2026-12-01T10:00:00Z' }, error: null };
+            }
             if (table === 'expenses' && op === 'insert') {
               if (expenseRows.some(r => r.source_note_id === payload.source_note_id)) {
                 return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "idx_expenses_source_note_unique"' } };
@@ -775,6 +778,14 @@ async function runNotesTests() {
     repository.clearUserData();
     repository.setActiveUserId('user-planner');
     configureRepositoryBackendForTests(expMockClient as never, true);
+
+    await repository.addIncome({
+      title: 'Opening Bank Balance',
+      amount: 10000,
+      source: 'Salary',
+      date: '2026-12-01',
+      paymentMethod: 'Bank Transfer'
+    });
 
     const savedExpense = await repository.addExpense({
       title: noteThisMonth.title,

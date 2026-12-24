@@ -672,11 +672,29 @@ export function calculateFinancialTotals(
     else if (toAcc === 'savings' || toAcc === 'goals') transferToSavings += amt;
   }
 
-  const cashBalance = incomeCash - expenseCash - debtRepayCash + transferInCash - transferOutCash;
-  const bankBalance = incomeBank - expenseBank - debtRepayBank + transferInBank - transferOutBank;
-  const digitalWalletBalance =
-    incomeDigitalWallet - expenseDigitalWallet - debtRepayDigitalWallet + transferInDigitalWallet - transferOutDigitalWallet;
-  const totalLiquidBeforeSavings = cashBalance + bankBalance + digitalWalletBalance;
+  const rawCash = incomeCash - expenseCash - debtRepayCash + transferInCash - transferOutCash;
+  const rawBank = incomeBank - expenseBank - debtRepayBank + transferInBank - transferOutBank;
+  const rawDigitalWallet =
+    incomeDigitalWallet -
+    expenseDigitalWallet -
+    debtRepayDigitalWallet +
+    transferInDigitalWallet -
+    transferOutDigitalWallet;
+
+  const cashDeficit = Math.max(0, -rawCash);
+  const bankDeficit = Math.max(0, -rawBank);
+  const digitalWalletDeficit = Math.max(0, -rawDigitalWallet);
+  const totalAccountDeficit = cashDeficit + bankDeficit + digitalWalletDeficit;
+  const hasNegativeAccountBalances = roundMoney(totalAccountDeficit) > 0;
+
+  // Displayed and spendable liquid account balances are never negative.
+  // Historical deficits remain exposed in raw* and accountDeficits without rewriting records.
+  const spendableCash = Math.max(0, rawCash);
+  const spendableBank = Math.max(0, rawBank);
+  const spendableDigitalWallet = Math.max(0, rawDigitalWallet);
+
+  const totalLiquidBeforeSavings = spendableCash + spendableBank + spendableDigitalWallet;
+  const rawTotalLiquidBeforeSavings = rawCash + rawBank + rawDigitalWallet;
 
   const creditCardCharges = standaloneCreditCardExpenses + creditCardDebtOriginCharges + transferCreditCardOut;
   const creditCardRepayments = transferCreditCardRepayments + creditPurchaseCardRepayments;
@@ -706,15 +724,34 @@ export function calculateFinancialTotals(
 
   // Reconciliation identity: cash + bank + digitalWallet - unaccountedSavingsReserve === availableBalance
   // Money reserved in Goals/Savings cannot be spent as ordinary Available Money, and is deducted at most once.
-  const availableBalance = totalLiquidBeforeSavings - unaccountedSavingsReserve;
+  // Negative account balances are never treated as spendable funds.
+  const availableBalance = Math.max(0, totalLiquidBeforeSavings - unaccountedSavingsReserve);
+  const savingsReserveShortfall = Math.max(0, unaccountedSavingsReserve - totalLiquidBeforeSavings);
   const netCashFlow = totalIncome - (cashExpenses + debtRepaymentOutflow + creditCardRepaymentOutflow);
-  const netPosition = availableBalance + currentSavingsBalance - creditCardOutstanding + creditCardOverpayment;
+  const netPosition =
+    availableBalance -
+    savingsReserveShortfall -
+    totalAccountDeficit +
+    currentSavingsBalance -
+    creditCardOutstanding +
+    creditCardOverpayment;
 
   const accountBalances: AccountBalancesSummary = {
-    cash: roundMoney(cashBalance),
-    bank: roundMoney(bankBalance),
-    digitalWallet: roundMoney(digitalWalletBalance),
+    cash: roundMoney(spendableCash),
+    bank: roundMoney(spendableBank),
+    digitalWallet: roundMoney(spendableDigitalWallet),
+    rawCash: roundMoney(rawCash),
+    rawBank: roundMoney(rawBank),
+    rawDigitalWallet: roundMoney(rawDigitalWallet),
+    accountDeficits: {
+      cash: roundMoney(cashDeficit),
+      bank: roundMoney(bankDeficit),
+      digitalWallet: roundMoney(digitalWalletDeficit),
+      total: roundMoney(totalAccountDeficit)
+    },
+    hasNegativeAccountBalances,
     totalLiquidBeforeSavings: roundMoney(totalLiquidBeforeSavings),
+    rawTotalLiquidBeforeSavings: roundMoney(rawTotalLiquidBeforeSavings),
     creditCardCharges: roundMoney(creditCardCharges),
     creditCardRepayments: roundMoney(creditCardRepayments),
     creditCardOutstanding: roundMoney(creditCardOutstanding),
@@ -737,6 +774,8 @@ export function calculateFinancialTotals(
     goalAllocations: roundMoney(netSavingsTransfer),
     totalOutflow: roundMoney(totalOutflow),
     availableBalance: roundMoney(availableBalance),
+    savingsReserveShortfall: roundMoney(savingsReserveShortfall),
+    hasNegativeAccountBalances,
     currentSavingsBalance: roundMoney(currentSavingsBalance),
     netCashFlow: roundMoney(netCashFlow),
     netPosition: roundMoney(netPosition),
@@ -756,6 +795,332 @@ export function calculateAccountBalances(
   options?: FinancialTotalsOptions
 ): AccountBalancesSummary {
   return calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions, options).accountBalances;
+}
+
+export interface LiquidLedgerSnapshot {
+  incomes: Income[];
+  expenses: Expense[];
+  savingsGoals: SavingsGoal[];
+  savingsTransactions: SavingsTransaction[];
+  goals?: Goal[];
+  debts?: DebtRecord[];
+  debtRepayments?: DebtRepayment[];
+  accountTransfers?: AccountTransfer[];
+}
+
+export function getActiveSavingsGoalsFromSnapshot(
+  goals: Goal[] = [],
+  savingsGoals: SavingsGoal[] = []
+): SavingsGoal[] {
+  const archivedGoalSavingsIds = new Set(
+    goals
+      .filter(g => g.status === 'Archived' && g.savingsGoalId)
+      .map(g => g.savingsGoalId as string)
+  );
+  return savingsGoals.filter(sg => !sg.isArchived && !archivedGoalSavingsIds.has(sg.id));
+}
+
+export function getLiquidAccountDisplayLabel(
+  account: LiquidAccountKey,
+  paymentMethod?: unknown
+): string {
+  const normalizedPm = String(paymentMethod || '').trim().toLowerCase();
+  if (account === 'bank' && normalizedPm === 'debit card') {
+    return 'Bank (Debit Card)';
+  }
+  return formatAccountLabel(account);
+}
+
+export function getSpendableAccountBalance(
+  accountBalances: Pick<AccountBalancesSummary, 'cash' | 'bank' | 'digitalWallet'>,
+  account: LiquidAccountKey
+): number {
+  switch (account) {
+    case 'cash':
+      return accountBalances.cash;
+    case 'bank':
+      return accountBalances.bank;
+    case 'digital_wallet':
+      return accountBalances.digitalWallet;
+  }
+}
+
+export function getRawAccountBalance(
+  accountBalances: Pick<AccountBalancesSummary, 'rawCash' | 'rawBank' | 'rawDigitalWallet'>,
+  account: LiquidAccountKey
+): number {
+  switch (account) {
+    case 'cash':
+      return accountBalances.rawCash;
+    case 'bank':
+      return accountBalances.rawBank;
+    case 'digital_wallet':
+      return accountBalances.rawDigitalWallet;
+  }
+}
+
+function toCents(amount: number): number {
+  return Math.round((Number.isFinite(amount) ? amount : 0) * 100);
+}
+
+function computeTotalsFromSnapshot(snapshot: LiquidLedgerSnapshot) {
+  const activeSavings = snapshot.goals
+    ? getActiveSavingsGoalsFromSnapshot(snapshot.goals, snapshot.savingsGoals)
+    : snapshot.savingsGoals;
+  return calculateFinancialTotals(
+    snapshot.incomes,
+    snapshot.expenses,
+    activeSavings,
+    snapshot.savingsTransactions,
+    {
+      debts: snapshot.debts,
+      debtRepayments: snapshot.debtRepayments,
+      accountTransfers: snapshot.accountTransfers
+    }
+  );
+}
+
+function isCreditPurchaseExpenseRow(
+  expense: Pick<Expense, 'id' | 'category' | 'debtOriginId'>,
+  debts: DebtRecord[] = []
+): boolean {
+  const creditDebtIds = new Set<string>();
+  const originExpIds = new Set<string>();
+  for (const d of debts) {
+    if (!d) continue;
+    if (resolveDebtType(d) === 'credit_purchase') {
+      creditDebtIds.add(d.id);
+      if (d.originExpenseId) originExpIds.add(d.originExpenseId);
+    }
+  }
+  return (
+    originExpIds.has(expense.id) ||
+    Boolean(
+      expense.debtOriginId &&
+        (creditDebtIds.has(expense.debtOriginId) ||
+          (!debts.some(d => d.id === expense.debtOriginId) && expense.category !== 'Debt'))
+    )
+  );
+}
+
+export function validateExpenseLiquidSufficiency(
+  snapshot: LiquidLedgerSnapshot,
+  candidate: {
+    paymentMethod: unknown;
+    amount: number;
+    existingExpense?: Expense;
+  }
+): { ok: true } | { ok: false; error: string; account: LiquidAccountKey; available: number; required: number } {
+  const resolved = resolveExpenseAccount(candidate.paymentMethod);
+  if (resolved.account === 'credit_card') {
+    return { ok: true };
+  }
+
+  const existing = candidate.existingExpense;
+  if (existing && isCreditPurchaseExpenseRow(existing, snapshot.debts)) {
+    return { ok: true };
+  }
+
+  const targetAccount = resolved.account;
+  const requiredAmount = roundMoney(candidate.amount);
+  const requiredCents = toCents(requiredAmount);
+
+  // Exclude existing expense from baseline so updates measure exact resulting balance.
+  const baselineSnapshot: LiquidLedgerSnapshot = existing
+    ? {
+        ...snapshot,
+        expenses: snapshot.expenses.filter(e => e.id !== existing.id)
+      }
+    : snapshot;
+
+  const baseBalances = computeTotalsFromSnapshot(baselineSnapshot).accountBalances;
+  const availableInTarget = getRawAccountBalance(baseBalances, targetAccount);
+  const availableCents = toCents(availableInTarget);
+
+  if (!existing) {
+    if (requiredCents > Math.max(0, availableCents)) {
+      const displayAvailable = roundMoney(Math.max(0, availableInTarget));
+      const label = getLiquidAccountDisplayLabel(targetAccount, candidate.paymentMethod);
+      return {
+        ok: false,
+        account: targetAccount,
+        available: displayAvailable,
+        required: requiredAmount,
+        error: `Insufficient ${label} balance (available: ${displayAvailable.toFixed(2)}, required: ${requiredAmount.toFixed(2)}). Choose another payment method or add funds first.`
+      };
+    }
+    return { ok: true };
+  }
+
+  // For updates: allow non-worsening edits (e.g., fixing notes/date or lowering amount on same account),
+  // but reject switching into or increasing outflow on an account when it creates/deepens a negative balance.
+  const oldResolved = resolveExpenseAccount(existing.paymentMethod);
+  const oldIsCreditPurchase = isCreditPurchaseExpenseRow(existing, snapshot.debts);
+  const sameLiquidAccount = !oldIsCreditPurchase && oldResolved.account === targetAccount;
+  const existingCents = toCents(existing.amount);
+
+  if (sameLiquidAccount && requiredCents <= existingCents) {
+    return { ok: true };
+  }
+
+  if (availableCents - requiredCents < 0) {
+    const displayAvailable = roundMoney(Math.max(0, availableInTarget));
+    const label = getLiquidAccountDisplayLabel(targetAccount, candidate.paymentMethod);
+    return {
+      ok: false,
+      account: targetAccount,
+      available: displayAvailable,
+      required: requiredAmount,
+      error: `Insufficient ${label} balance (available: ${displayAvailable.toFixed(2)}, required: ${requiredAmount.toFixed(2)}). Choose another payment method or add funds first.`
+    };
+  }
+
+  return { ok: true };
+}
+
+export function validateIncomeUpdateLiquidSafety(
+  snapshot: LiquidLedgerSnapshot,
+  existingIncome: Income,
+  nextAmount: number,
+  nextPaymentMethod: unknown
+): { ok: true } | { ok: false; error: string } {
+  const oldAccount = resolveIncomeAccount(existingIncome.paymentMethod).account;
+  if (!oldAccount) {
+    return { ok: true };
+  }
+  const newAccount = resolveIncomeAccount(nextPaymentMethod).account;
+  const oldCents = toCents(existingIncome.amount);
+  const nextCents = toCents(nextAmount);
+
+  // If account stayed the same and amount did not decrease, liquid safety cannot worsen.
+  if (oldAccount === newAccount && nextCents >= oldCents) {
+    return { ok: true };
+  }
+
+  const simulatedIncomes = snapshot.incomes.map(i =>
+    i.id === existingIncome.id
+      ? {
+          ...i,
+          amount: roundMoney(nextAmount),
+          paymentMethod: nextPaymentMethod as Income['paymentMethod']
+        }
+      : i
+  );
+  const currentBalances = computeTotalsFromSnapshot(snapshot).accountBalances;
+  const nextBalances = computeTotalsFromSnapshot({ ...snapshot, incomes: simulatedIncomes }).accountBalances;
+
+  const prevOldCents = toCents(getRawAccountBalance(currentBalances, oldAccount));
+  const nextOldCents = toCents(getRawAccountBalance(nextBalances, oldAccount));
+
+  if (nextOldCents < 0 && nextOldCents < prevOldCents) {
+    const label = formatAccountLabel(oldAccount);
+    return {
+      ok: false,
+      error: `Cannot update this income because funds from ${label} have already been spent or transferred.`
+    };
+  }
+
+  return { ok: true };
+}
+
+export function validateAccountTransferSufficiency(
+  snapshot: LiquidLedgerSnapshot,
+  input: {
+    fromAccount: FinancialAccountKey;
+    toAccount: FinancialAccountKey;
+    amount: number;
+  }
+): { ok: true } | { ok: false; error: string } {
+  const totals = computeTotalsFromSnapshot(snapshot);
+  const amountRounded = roundMoney(input.amount);
+  const amountCents = toCents(amountRounded);
+
+  if (input.toAccount === 'credit_card') {
+    const outstandingCents = toCents(totals.accountBalances.creditCardOutstanding);
+    if (amountCents > outstandingCents) {
+      return {
+        ok: false,
+        error: `Credit card repayment cannot exceed outstanding balance (${totals.accountBalances.creditCardOutstanding.toFixed(2)}).`
+      };
+    }
+  }
+
+  if (
+    input.fromAccount === 'cash' ||
+    input.fromAccount === 'bank' ||
+    input.fromAccount === 'digital_wallet'
+  ) {
+    const available = getSpendableAccountBalance(totals.accountBalances, input.fromAccount);
+    const availableCents = toCents(available);
+    if (amountCents > availableCents) {
+      const label = formatAccountLabel(input.fromAccount);
+      return {
+        ok: false,
+        error: `Insufficient ${label} balance (available: ${available.toFixed(2)}, required: ${amountRounded.toFixed(2)}).`
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
+export function validateDebtLiquidSufficiency(
+  snapshot: LiquidLedgerSnapshot,
+  input: {
+    kind: 'money_lent' | 'repayment';
+    amount: number;
+    paymentMethod: unknown;
+    debtType?: DebtType;
+    direction?: DebtDirection;
+  }
+): { ok: true } | { ok: false; error: string } {
+  if (input.kind === 'repayment') {
+    if (input.direction !== 'pay' || input.debtType === 'item_debt') {
+      return { ok: true };
+    }
+  }
+  const resolved = resolveExpenseAccount(input.paymentMethod);
+  if (resolved.account === 'credit_card') {
+    if (input.kind === 'repayment') {
+      return {
+        ok: false,
+        error: 'Please pay debt using Cash, Bank Transfer, Debit Card, or Digital Wallet.'
+      };
+    }
+    return { ok: true };
+  }
+
+  const totals = computeTotalsFromSnapshot(snapshot);
+  const available = getSpendableAccountBalance(totals.accountBalances, resolved.account);
+  const requiredAmount = roundMoney(input.amount);
+  if (toCents(requiredAmount) > toCents(available)) {
+    const label = getLiquidAccountDisplayLabel(resolved.account, input.paymentMethod);
+    return {
+      ok: false,
+      error: `Insufficient ${label} balance (available: ${available.toFixed(2)}, required: ${requiredAmount.toFixed(2)}). Choose another payment method or add funds first.`
+    };
+  }
+
+  return { ok: true };
+}
+
+export function validateSavingsDepositSufficiency(
+  snapshot: LiquidLedgerSnapshot,
+  depositAmount: number
+): { ok: true } | { ok: false; error: string } {
+  const requiredAmount = roundMoney(depositAmount);
+  if (toCents(requiredAmount) <= 0) {
+    return { ok: true };
+  }
+  const totals = computeTotalsFromSnapshot(snapshot);
+  const available = totals.availableBalance;
+  if (toCents(requiredAmount) > toCents(available)) {
+    return {
+      ok: false,
+      error: `Insufficient Available Money (available: ${available.toFixed(2)}, required: ${requiredAmount.toFixed(2)}) to allocate to Goals & Savings.`
+    };
+  }
+  return { ok: true };
 }
 
 export function calculateMonthlyExpenseTotal(

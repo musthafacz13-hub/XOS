@@ -7,7 +7,8 @@ import {
   CalendarCheck,
   Plus,
   ArrowUpRight,
-  ArrowDownLeft
+  ArrowDownLeft,
+  AlertTriangle
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useConnectivity } from '../../hooks/useOnlineStatus';
@@ -22,6 +23,7 @@ import {
   calculateFinancialTotals,
   calculateMonthlySalarySummary,
   filterTransactionsByDateBounds,
+  getSpendableAccountBalance,
   isSalaryConfigured,
   resolveDebtsWithRepayments,
   resolveGoalsWithSavings
@@ -495,6 +497,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       return;
     }
 
+    const roundedPayment = Math.round(parsedAmount * 100) / 100;
+    const spendable = getSpendableAccountBalance(globalTotals.accountBalances, payCardFromAccount);
+    if (Math.round(roundedPayment * 100) > Math.round(spendable * 100)) {
+      const accountLabel =
+        payCardFromAccount === 'bank'
+          ? 'Bank'
+          : payCardFromAccount === 'cash'
+            ? 'Cash'
+            : 'Digital Wallet';
+      setPayCardError(
+        `Insufficient ${accountLabel} balance (${formatCurrency(spendable, data.settings.currency)} available).`
+      );
+      return;
+    }
+
     if (!payCardDate.trim()) {
       setPayCardError('Please select a payment date.');
       return;
@@ -616,9 +633,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <p className="mt-1.5 text-xs text-[#86868b]">
                   {globalCashUnavailable
                     ? 'Unable to load liquid cash balance'
-                    : globalTotals.netSavingsTransfer > 0
-                      ? 'Spendable liquid balance after Goals & Savings reserves'
-                      : 'Total liquid cash balance across accounts'}
+                    : globalTotals.savingsReserveShortfall > 0
+                      ? `No spendable balance (${formatCurrency(globalTotals.savingsReserveShortfall, data.settings.currency)} reserve shortfall)`
+                      : globalTotals.netSavingsTransfer > 0
+                        ? 'Spendable liquid balance after Goals & Savings reserves'
+                        : 'Total liquid cash balance across accounts'}
                 </p>
               </div>
             </div>
@@ -836,6 +855,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
         </div>
+
+        {!globalCashUnavailable && globalTotals.hasNegativeAccountBalances && (() => {
+          const deficits: string[] = [];
+          if (globalTotals.accountBalances.accountDeficits.cash > 0) {
+            deficits.push(
+              `Cash (${formatCurrency(globalTotals.accountBalances.rawCash, data.settings.currency)}, deficit ${formatCurrency(globalTotals.accountBalances.accountDeficits.cash, data.settings.currency)})`
+            );
+          }
+          if (globalTotals.accountBalances.accountDeficits.bank > 0) {
+            deficits.push(
+              `Bank (${formatCurrency(globalTotals.accountBalances.rawBank, data.settings.currency)}, deficit ${formatCurrency(globalTotals.accountBalances.accountDeficits.bank, data.settings.currency)})`
+            );
+          }
+          if (globalTotals.accountBalances.accountDeficits.digitalWallet > 0) {
+            deficits.push(
+              `Digital Wallet (${formatCurrency(globalTotals.accountBalances.rawDigitalWallet, data.settings.currency)}, deficit ${formatCurrency(globalTotals.accountBalances.accountDeficits.digitalWallet, data.settings.currency)})`
+            );
+          }
+          return (
+            <div
+              role="status"
+              className="mt-3 rounded-2xl border border-[#a16207]/25 bg-[#fefce8] px-4 py-3 flex items-start gap-2.5 text-xs text-[#854d0e]"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#a16207]" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-[#713f12]">Historical Ledger Deficit Detected</p>
+                <p className="leading-relaxed">
+                  Historical transactions exceed recorded inflows in {deficits.join(', ')}. Negative balances are
+                  shown as {formatCurrency(0, data.settings.currency)} and excluded from spendable funds without
+                  modifying historical records.
+                </p>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Monthly Suggested Expenses Plan */}
@@ -1307,7 +1361,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <select
               id="pay-card-from"
               value={payCardFromAccount}
-              onChange={(e) => setPayCardFromAccount(e.target.value as LiquidAccountKey)}
+              onChange={(e) => {
+                setPayCardFromAccount(e.target.value as LiquidAccountKey);
+                if (payCardError) setPayCardError(null);
+              }}
               className={SELECT_CLASS}
               disabled={isPayingCard}
             >
@@ -1317,6 +1374,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 Digital Wallet ({formatCurrency(globalTotals.accountBalances.digitalWallet, data.settings.currency)})
               </option>
             </select>
+            <p className="mt-1 text-[11px] text-[#6e6e73] font-mono tabular-nums">
+              Available in {payCardFromAccount === 'bank' ? 'Bank' : payCardFromAccount === 'cash' ? 'Cash' : 'Digital Wallet'}:{' '}
+              {formatCurrency(getSpendableAccountBalance(globalTotals.accountBalances, payCardFromAccount), data.settings.currency)}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1332,7 +1393,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 max={globalTotals.accountBalances.creditCardOutstanding || undefined}
                 required
                 value={payCardAmount}
-                onChange={(e) => setPayCardAmount(e.target.value)}
+                onChange={(e) => {
+                  setPayCardAmount(e.target.value);
+                  if (payCardError) setPayCardError(null);
+                }}
                 className={MONO_INPUT_CLASS}
                 placeholder="0.00"
                 disabled={isPayingCard}

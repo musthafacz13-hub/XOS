@@ -330,6 +330,28 @@ async function runVoiceDataEntryTests(): Promise<void> {
         created_at: '2026-10-05T10:00:00Z'
       }
     );
+    stub.db.incomes.push(
+      {
+        id: 'inc_open_cash',
+        user_id: 'user-voice-test-1',
+        title: 'Opening Cash Balance',
+        amount: 20000,
+        source: 'Salary',
+        payment_method: 'Cash',
+        income_date: '2026-10-01',
+        created_at: '2026-10-01T09:00:00Z'
+      },
+      {
+        id: 'inc_open_wallet',
+        user_id: 'user-voice-test-1',
+        title: 'Opening Wallet Balance',
+        amount: 10000,
+        source: 'Other',
+        payment_method: 'Digital Wallet',
+        income_date: '2026-10-01',
+        created_at: '2026-10-01T09:05:00Z'
+      }
+    );
 
     configureRepositoryBackendForTests(stub.client, true);
     repository.clearUserData();
@@ -486,7 +508,12 @@ async function runVoiceDataEntryTests(): Promise<void> {
       confirmedByUser: true,
       confirmationSource: 'button'
     });
-    assert(stub.db.incomes.length === 1 && repository.getIncomes()[0].source === 'Freelance', 'Persists confirmed income to repository & DB');
+    assert(
+      stub.db.incomes.length === 3 &&
+        stub.db.incomes.some(i => i.source === 'Freelance' && Number(i.amount) === 1500) &&
+        repository.getIncomes().some(i => i.source === 'Freelance' && i.amount === 1500),
+      'Persists confirmed income to repository & DB'
+    );
 
     // 6–9. Unsupported legacy debt intents fall back safely to clarification without DB writes
     const unsupportedDebtRes = validateAndNormalizeProposal({
@@ -798,9 +825,21 @@ async function runVoiceDataEntryTests(): Promise<void> {
 
     // Abort-after-commit reconciliation in repository.addExpense / addIncome / addSavingsTransaction
     const abortStub = createInMemorySupabaseStub({ simulateAbortAfterInsertOnTable: 'expenses' });
+    abortStub.db.incomes.push({
+      id: 'inc-abort-cash-seed',
+      user_id: 'user-voice-test-1',
+      title: 'Cash Float',
+      amount: 1000,
+      source: 'Salary',
+      income_date: '2026-11-01',
+      payment_method: 'Cash',
+      notes: '',
+      created_at: new Date().toISOString()
+    });
     configureRepositoryBackendForTests(abortStub.client, true);
     repository.clearUserData();
     repository.setActiveUserId('user-voice-test-1');
+    await repository.fetchAllUserData('user-voice-test-1');
     resetTransactionExecutorState();
     const abortPropRes = validateAndNormalizeProposal({
       candidate: {
@@ -831,9 +870,21 @@ async function runVoiceDataEntryTests(): Promise<void> {
 
     // 21. Unauthenticated / DB RLS failure surfaces real error without fake success
     const rlsStub = createInMemorySupabaseStub({ simulateRlsErrorOnTable: 'expenses' });
+    rlsStub.db.incomes.push({
+      id: 'inc-rls-cash-seed',
+      user_id: 'user-voice-test-1',
+      title: 'Cash Float',
+      amount: 500,
+      source: 'Salary',
+      income_date: '2026-11-01',
+      payment_method: 'Cash',
+      notes: '',
+      created_at: new Date().toISOString()
+    });
     configureRepositoryBackendForTests(rlsStub.client, true);
     repository.clearUserData();
     repository.setActiveUserId('user-voice-test-1');
+    await repository.fetchAllUserData('user-voice-test-1');
     resetTransactionExecutorState();
     const rlsPropRes = validateAndNormalizeProposal({
       candidate: {
@@ -921,9 +972,21 @@ async function runVoiceDataEntryTests(): Promise<void> {
 
     // 23. Actionable query ("Add 150 rupees food expense.") prepares preview & ONLY saves after confirmation
     const actionStub = createInMemorySupabaseStub();
+    actionStub.db.incomes.push({
+      id: 'inc-action-cash-seed',
+      user_id: 'user-voice-test-1',
+      title: 'Cash Float',
+      amount: 1000,
+      source: 'Salary',
+      income_date: '2026-11-01',
+      payment_method: 'Cash',
+      notes: '',
+      created_at: new Date().toISOString()
+    });
     configureRepositoryBackendForTests(actionStub.client, true);
     repository.clearUserData();
     repository.setActiveUserId('user-voice-test-1');
+    await repository.fetchAllUserData('user-voice-test-1');
     resetTransactionExecutorState();
 
     const actionResp = await handleAssistantRequest(

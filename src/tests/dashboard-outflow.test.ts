@@ -17,6 +17,7 @@ test('Dashboard Outflow: Income 7,800, Expenses 5,727, Goal allocation 2,000 yie
       title: 'Monthly Income',
       amount: 7800,
       source: 'Salary',
+      paymentMethod: 'Bank Transfer',
       date: '2026-12-05',
       createdAt: '2026-12-05T10:00:00Z'
     }
@@ -110,6 +111,7 @@ test('Dashboard Outflow: Repository goal creation & savings deposit create zero 
     title: 'Salary Credit',
     amount: 7800,
     source: 'Salary',
+    paymentMethod: 'Bank Transfer',
     date: today,
     time: '09:00',
     notes: ''
@@ -184,8 +186,8 @@ test('Dashboard Outflow: Repository goal creation & savings deposit create zero 
 
 test('Dashboard Outflow: Period filtering & withdrawal reversal edge cases', () => {
   const incomes: Income[] = [
-    { id: 'i-nov', title: 'Nov Salary', amount: 5000, source: 'Salary', date: '2026-11-15', createdAt: '' },
-    { id: 'i-dec', title: 'Dec Freelance', amount: 7800, source: 'Freelance', date: '2026-12-07', createdAt: '' }
+    { id: 'i-nov', title: 'Nov Salary', amount: 5000, source: 'Salary', paymentMethod: 'Bank Transfer', date: '2026-11-15', createdAt: '' },
+    { id: 'i-dec', title: 'Dec Freelance', amount: 7800, source: 'Freelance', paymentMethod: 'Bank Transfer', date: '2026-12-07', createdAt: '' }
   ];
   const expenses: Expense[] = [
     { id: 'e-nov', title: 'Nov Rent', amount: 2000, category: 'Housing', date: '2026-11-15', paymentMethod: 'Bank Transfer', createdAt: '' },

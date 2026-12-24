@@ -64,6 +64,14 @@ test('OVELIS Backend Audit — Repository Numeric & Date Validation Regressions'
       /recurrence end date/i
     );
 
+    await repository.addIncome({
+      title: 'Cash Float',
+      amount: 500,
+      source: 'Salary',
+      paymentMethod: 'Cash',
+      date: '2026-05-01'
+    });
+
     const saved = await repository.addExpense({
       title: '  Lunch  ',
       amount: 120.456,
@@ -109,6 +117,14 @@ test('OVELIS Backend Audit — Repository Numeric & Date Validation Regressions'
       () => repository.addSavingsGoal({ name: 'Emergency', targetAmount: 1000, targetDate: '2026-02-30' }),
       /valid target date/i
     );
+
+    await repository.addIncome({
+      title: 'Reserve Funding',
+      amount: 1000,
+      source: 'Salary',
+      paymentMethod: 'Cash',
+      date: '2026-05-01'
+    });
 
     const sg = await repository.addSavingsGoal({ name: 'Reserve', targetAmount: 10000, initialDeposit: 500, initialDepositDate: '2026-05-01' });
     await assert.rejects(() => repository.updateSavingsGoal(sg.id, { name: '  ' }), /name is required/i);

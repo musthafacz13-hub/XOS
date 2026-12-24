@@ -400,9 +400,9 @@ test('OVELIS AI Personality, Data Grounding & Multilingual Behaviour', async (t)
             return Promise.resolve({ data: null, error: null });
           },
           then(resolve: (res: { data: unknown; error: unknown }) => void) {
-            if (op === 'insert' && payload && table === 'expenses') {
-              const row = { id: `exp_${insertedExpenses.length + 1}`, created_at: new Date().toISOString(), ...payload };
-              insertedExpenses.push(row);
+            if (op === 'insert' && payload && (table === 'expenses' || table === 'incomes')) {
+              const row = { id: `${table}_${insertedExpenses.length + 1}`, created_at: new Date().toISOString(), ...payload };
+              if (table === 'expenses') insertedExpenses.push(row);
               resolve({ data: row, error: null });
               return;
             }
@@ -414,7 +414,15 @@ test('OVELIS AI Personality, Data Grounding & Multilingual Behaviour', async (t)
     };
 
     configureRepositoryBackendForTests(mockClient as unknown as SupabaseClient, true);
+    repository.clearUserData();
     repository.setActiveUserId('ovelis-test-user-1');
+    await repository.addIncome({
+      title: 'Cash Float',
+      amount: 1000,
+      source: 'Salary',
+      paymentMethod: 'Cash',
+      date: catalog.todayIst
+    });
 
     // Manglish transaction proposal -> 0 DB writes before confirmation
     const proposalResp = await handleAssistantRequest(
