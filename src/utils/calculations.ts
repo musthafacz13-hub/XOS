@@ -648,20 +648,28 @@ export function calculateFinancialTotals(
   let transferCreditCardRepayments = 0;
   let transferCreditCardOut = 0;
 
+  let transferToSavings = 0;
+  let transferFromSavings = 0;
+
   for (const tx of options?.accountTransfers || []) {
     if (!tx || tx.fromAccount === tx.toAccount) continue;
     const amt = Math.max(0, Number(tx.amount) || 0);
     if (amt <= 0) continue;
 
-    if (tx.fromAccount === 'cash') transferOutCash += amt;
-    else if (tx.fromAccount === 'bank') transferOutBank += amt;
-    else if (tx.fromAccount === 'digital_wallet') transferOutDigitalWallet += amt;
-    else if (tx.fromAccount === 'credit_card') transferCreditCardOut += amt;
+    const fromAcc = String(tx.fromAccount || '').trim().toLowerCase();
+    const toAcc = String(tx.toAccount || '').trim().toLowerCase();
 
-    if (tx.toAccount === 'cash') transferInCash += amt;
-    else if (tx.toAccount === 'bank') transferInBank += amt;
-    else if (tx.toAccount === 'digital_wallet') transferInDigitalWallet += amt;
-    else if (tx.toAccount === 'credit_card') transferCreditCardRepayments += amt;
+    if (fromAcc === 'cash') transferOutCash += amt;
+    else if (fromAcc === 'bank') transferOutBank += amt;
+    else if (fromAcc === 'digital_wallet') transferOutDigitalWallet += amt;
+    else if (fromAcc === 'credit_card') transferCreditCardOut += amt;
+    else if (fromAcc === 'savings' || fromAcc === 'goals') transferFromSavings += amt;
+
+    if (toAcc === 'cash') transferInCash += amt;
+    else if (toAcc === 'bank') transferInBank += amt;
+    else if (toAcc === 'digital_wallet') transferInDigitalWallet += amt;
+    else if (toAcc === 'credit_card') transferCreditCardRepayments += amt;
+    else if (toAcc === 'savings' || toAcc === 'goals') transferToSavings += amt;
   }
 
   const cashBalance = incomeCash - expenseCash - debtRepayCash + transferInCash - transferOutCash;
@@ -689,12 +697,16 @@ export function calculateFinancialTotals(
   // Net Goal/Savings Allocations & Total Cash Outflow:
   // Liquid Operating Expenses + Goal/Savings Allocations + Direct Debt Repayments + Credit Card Repayments
   const netSavingsTransfer = Math.max(0, totalSavingsDeposits - totalSavingsWithdrawals);
+  // Safeguard against double deduction: if any account_transfer already moved funds from Cash/Bank/Wallet
+  // to a savings/goals destination, subtract only the remaining un-transferred reserve.
+  const transferDeductedSavingsNet = Math.max(0, transferToSavings - transferFromSavings);
+  const unaccountedSavingsReserve = Math.max(0, netSavingsTransfer - transferDeductedSavingsNet);
   const creditCardRepaymentOutflow = transferCreditCardRepayments;
   const totalOutflow = cashExpenses + netSavingsTransfer + debtRepaymentOutflow + creditCardRepaymentOutflow;
 
-  // Reconciliation identity: cash + bank + digitalWallet === availableBalance
-  // Savings Reserves and Credit Card Outstanding remain separate financial sections.
-  const availableBalance = totalLiquidBeforeSavings;
+  // Reconciliation identity: cash + bank + digitalWallet - unaccountedSavingsReserve === availableBalance
+  // Money reserved in Goals/Savings cannot be spent as ordinary Available Money, and is deducted at most once.
+  const availableBalance = totalLiquidBeforeSavings - unaccountedSavingsReserve;
   const netCashFlow = totalIncome - (cashExpenses + debtRepaymentOutflow + creditCardRepaymentOutflow);
   const netPosition = availableBalance + currentSavingsBalance - creditCardOutstanding + creditCardOverpayment;
 

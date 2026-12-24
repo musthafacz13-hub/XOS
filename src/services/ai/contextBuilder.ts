@@ -476,6 +476,8 @@ export function buildSelectiveXosContext(params: {
     payload.overview = {
       availableBalance: globalTotals.availableBalance,
       availableBalanceFormatted: fmt(globalTotals.availableBalance),
+      totalLiquidBeforeSavings: globalTotals.accountBalances.totalLiquidBeforeSavings,
+      totalLiquidBeforeSavingsFormatted: fmt(globalTotals.accountBalances.totalLiquidBeforeSavings),
       totalSavingsBalance: globalTotals.currentSavingsBalance,
       totalSavingsBalanceFormatted: fmt(globalTotals.currentSavingsBalance),
       allTimeTotalIncome: globalTotals.totalIncome,
@@ -988,6 +990,8 @@ export function buildSelectiveXosContext(params: {
         omittedReservesCount: Math.max(0, activeSavingsGoals.length - displayedReserves.length),
         availableBalance: globalTotals.availableBalance,
         availableBalanceFormatted: fmt(globalTotals.availableBalance),
+        availableCashAfterSavings: globalTotals.availableBalance,
+        availableCashAfterSavingsFormatted: fmt(globalTotals.availableBalance),
         totalDepositsAllTime: Number(totalDeposits.toFixed(2)),
         totalDepositsFormatted: fmt(totalDeposits),
         totalWithdrawalsAllTime: Number(totalWithdrawals.toFixed(2)),

@@ -351,8 +351,8 @@ async function runTests() {
   );
   assertClose(
     finTotals.availableBalance,
-    3500,
-    'Available balance equals Cash + Bank + Digital Wallet without deducting active or archived goal deposits'
+    2200,
+    'Available balance deducts active and archived goal deposits without silently releasing archived reserves'
   );
   assert(formatCurrency(0, 'INR') === '₹0', 'Currency formatting check');
 

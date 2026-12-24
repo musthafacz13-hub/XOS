@@ -147,12 +147,12 @@
     {
       "releaseKey": "2026-12-24-available-money-calculation-fix",
       "versionNumber": null,
-      "title": "Accurate Available Money Calculation on Dashboard",
-      "description": "Fixed Available Money so it reflects the exact sum of your Cash, Bank, and Digital Wallet balances without subtracting Savings Reserves or unpaid Credit Card balances.",
+      "title": "Accurate Available Money & Goals/Savings Accounting",
+      "description": "Fixed Available Money so money reserved in Goals and Savings is deducted once from total liquid balances instead of remaining spendable or being double-counted.",
       "updateType": "Bug Fixed",
-      "changelogDetails": "- Updated Available Money to equal Cash Balance + Bank Balance + Digital Wallet Balance.\n- Kept Savings Reserves and goal transfers completely separate from Available Money while preserving Total Outflow tracking.\n- Kept Credit Card Outstanding separate so Credit Card purchases only reduce liquid accounts when repaid.",
+      "changelogDetails": "- Subtracted outstanding Goals & Savings reserves from total liquid funds (Cash + Bank + Digital Wallet) so reserved money is never counted as spendable Available Money or double-counted in Net Position.\n- Added a safeguard against double-deduction if a goal contribution was already transferred out of a liquid account.\n- Kept Goals & Savings withdrawals, goal archiving, Reports, PDF exports, and OVELIS AI summaries consistent with the central calculation.",
       "status": "draft",
-      "preparedAt": "2026-12-24T03:18:00.000Z",
+      "preparedAt": "2026-12-24T03:52:00.000Z",
       "publishedAt": null
     }
   ]

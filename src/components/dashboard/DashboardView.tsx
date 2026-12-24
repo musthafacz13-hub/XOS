@@ -616,7 +616,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <p className="mt-1.5 text-xs text-[#86868b]">
                   {globalCashUnavailable
                     ? 'Unable to load liquid cash balance'
-                    : 'Total liquid cash balance across accounts'}
+                    : globalTotals.netSavingsTransfer > 0
+                      ? 'Spendable liquid balance after Goals & Savings reserves'
+                      : 'Total liquid cash balance across accounts'}
                 </p>
               </div>
             </div>

@@ -10,7 +10,7 @@ import { repository } from '../services/repository';
 import { getTodayString } from '../utils/formatters';
 import type { Expense, Income, SavingsGoal, SavingsTransaction } from '../types';
 
-test('Dashboard Outflow: Income 7,800, Expenses 5,727, Goal allocation 2,000 yields Available 2,073, Expense Summary 5,727, Total Outflow 7,727', () => {
+test('Dashboard Outflow: Income 7,800, Expenses 5,727, Goal allocation 2,000 yields Available 73, Expense Summary 5,727, Total Outflow 7,727', () => {
   const incomes: Income[] = [
     {
       id: 'inc-1',
@@ -65,13 +65,17 @@ test('Dashboard Outflow: Income 7,800, Expenses 5,727, Goal allocation 2,000 yie
   assert.equal(totals.totalSavingsWithdrawals, 0);
   assert.equal(totals.netSavingsTransfer, 2000);
   assert.equal(totals.goalAllocations, 2000);
-  // Available Money = Cash + Bank + Digital Wallet = 7,800 - 5,727 = 2,073 (Savings Reserves remain separate)
-  assert.equal(totals.availableBalance, 2073);
+  // Available Money = (Cash + Bank + Digital Wallet = 2,073) - Reserved Goals/Savings (2,000) = 73
+  assert.equal(totals.availableBalance, 73);
   // Total Outflow = Expenses (5,727) + Goal Allocations (2,000) = 7,727
   assert.equal(totals.totalOutflow, 7727);
-  // Liquid account reconciliation: Cash + Bank + Digital Wallet === Available Money
+  // Cash reconciliation: Income - Total Outflow = Available Money
+  assert.equal(totals.totalIncome - totals.totalOutflow, totals.availableBalance);
   assert.equal(
-    totals.accountBalances.cash + totals.accountBalances.bank + totals.accountBalances.digitalWallet,
+    totals.accountBalances.cash +
+      totals.accountBalances.bank +
+      totals.accountBalances.digitalWallet -
+      totals.netSavingsTransfer,
     totals.availableBalance
   );
 });
@@ -95,7 +99,7 @@ test('Dashboard Outflow: Pure Income -> Goal allocation (10,000 Income, 2,000 Go
   assert.equal(totals.goalAllocations, 2000);
   assert.equal(totals.totalOutflow, 2000);
   assert.equal(totals.currentSavingsBalance, 2000);
-  assert.equal(totals.availableBalance, 10000);
+  assert.equal(totals.availableBalance, 8000);
 });
 
 test('Dashboard Outflow: Repository goal creation & savings deposit create zero duplicate expenses while updating Total Outflow', async () => {
@@ -172,7 +176,7 @@ test('Dashboard Outflow: Repository goal creation & savings deposit create zero 
   assert.equal(periodTotals.totalOutflow, 7727);
 
   assert.equal(globalTotals.currentSavingsBalance, 2000);
-  assert.equal(globalTotals.availableBalance, 2073);
+  assert.equal(globalTotals.availableBalance, 73);
   assert.equal(globalTotals.totalOutflow, 7727);
 
   repository.clearUserData();
@@ -221,16 +225,11 @@ test('Dashboard Outflow: Period filtering & withdrawal reversal edge cases', () 
   assert.equal(withdrawalOnlyTotals.totalOutflow, 400);
 
   // Global Available Money remains exact across all time:
-  // Incomes (12,800) - Expenses (7,727) = 5,073 (Savings Reserves stay separate)
+  // Incomes (12,800) - Expenses (7,727) - Net Savings (2,000 + 2,000 - 500 = 3,500) = 1,573
   const globalTotals = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions);
-  assert.equal(globalTotals.availableBalance, 5073);
+  assert.equal(globalTotals.availableBalance, 1573);
   assert.equal(globalTotals.totalOutflow, 7727 + 3500);
-  assert.equal(
-    globalTotals.accountBalances.cash +
-      globalTotals.accountBalances.bank +
-      globalTotals.accountBalances.digitalWallet,
-    globalTotals.availableBalance
-  );
+  assert.equal(globalTotals.totalIncome - globalTotals.totalOutflow, globalTotals.availableBalance);
 });
 
 test('DashboardView wires period-filtered savings transactions and separates Total Outflow from Expense Summary', () => {

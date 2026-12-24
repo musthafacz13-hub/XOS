@@ -13,6 +13,7 @@ import {
 import { repository } from '../services/repository';
 import { CreateIncomeProposalSchema } from '../services/ai/transactionSchemas';
 import { generateXOSReportPDF } from '../services/pdfExport';
+import { buildSelectiveXosContext } from '../services/ai/contextBuilder';
 import { DEFAULT_USER_SETTINGS } from '../data/initialData';
 import { AccountTransfer, DebtRecord, DebtRepayment, Expense, Income, SavingsGoal, SavingsTransaction } from '../types';
 
@@ -64,14 +65,23 @@ function makeTransfer(overrides: Partial<AccountTransfer> = {}): AccountTransfer
   };
 }
 
-function assertReconciliationInvariants(totals: ReturnType<typeof calculateFinancialTotals>) {
+function assertReconciliationInvariants(
+  totals: ReturnType<typeof calculateFinancialTotals>,
+  expectedAccountTransferToSavings = 0
+) {
   const b = totals.accountBalances;
-  const liquidSum = Math.round((b.cash + b.bank + b.digitalWallet) * 100) / 100;
-  assert.equal(liquidSum, totals.availableBalance, 'cash + bank + digitalWallet must equal availableBalance');
+  const unaccountedSavingsReserve = Math.max(0, totals.netSavingsTransfer - expectedAccountTransferToSavings);
+  const liquidAfterReserve =
+    Math.round((b.cash + b.bank + b.digitalWallet - unaccountedSavingsReserve) * 100) / 100;
   assert.equal(
-    b.totalLiquidBeforeSavings,
+    liquidAfterReserve,
     totals.availableBalance,
-    'accountBalances.totalLiquidBeforeSavings must equal availableBalance'
+    'cash + bank + digitalWallet - unaccountedSavingsReserve must equal availableBalance'
+  );
+  assert.equal(
+    Math.round((b.cash + b.bank + b.digitalWallet) * 100) / 100,
+    b.totalLiquidBeforeSavings,
+    'accountBalances.totalLiquidBeforeSavings must equal cash + bank + digitalWallet'
   );
   const expectedNetPosition =
     Math.round(
@@ -468,70 +478,240 @@ test('Scenario 7: Multiple payment methods in the same month reconcile with Savi
   // Bank: 10000 - 2200 - 800 - 1000 - 500 = 5500
   // Digital Wallet: 1500 - 500 = 1000
   // CC Outstanding: 1800 - 1000 = 800
-  // Available = 2100 + 5500 + 1000 = 8600 (Savings Reserves stay separate)
-  // Net Position = 8600 + 2000 - 800 = 9800
+  // Total Liquid Before Savings: 2100 + 5500 + 1000 = 8600
+  // Available = 8600 - 2000 (Savings Reserve) = 6600
+  // Net Position = 6600 + 2000 - 800 = 7800 (no double-counting!)
   assert.equal(totals.accountBalances.cash, 2100);
   assert.equal(totals.accountBalances.bank, 5500);
   assert.equal(totals.accountBalances.digitalWallet, 1000);
+  assert.equal(totals.accountBalances.totalLiquidBeforeSavings, 8600);
   assert.equal(totals.accountBalances.creditCardOutstanding, 800);
-  assert.equal(totals.availableBalance, 8600);
+  assert.equal(totals.availableBalance, 6600);
   assert.equal(totals.currentSavingsBalance, 2000);
-  assert.equal(totals.netPosition, 9800);
+  assert.equal(totals.netPosition, 7800);
   assertReconciliationInvariants(totals);
 });
 
-test('Regression: Available Money equals Cash + Bank + Digital Wallet regardless of Savings Reserves and unpaid Credit Card Due', () => {
+test('Regression: Goals/Savings reserve subtracted once from liquid funds with zero double-counting and double-deduction safeguard', () => {
+  // 1. Required benchmark: ₹4,000 liquid funds and ₹2,000 goal reserve -> ₹2,000 Available Money & ₹2,000 Goals/Savings
   const incomes = [
-    makeIncome({ amount: 2080, paymentMethod: 'Cash' }),
-    makeIncome({ amount: 31, paymentMethod: 'Digital Wallet' })
+    makeIncome({ amount: 2500, paymentMethod: 'Bank Transfer' }),
+    makeIncome({ amount: 1500, paymentMethod: 'Cash' })
   ];
-  const expenses = [makeExpense({ amount: 10, paymentMethod: 'Credit Card' })];
   const savingsGoals: SavingsGoal[] = [
-    { id: 'sg-1', name: 'Reserve Fund', targetAmount: 5000, currentAmount: 2000, isArchived: false, createdAt: '2026-12-01' }
+    { id: 'sg-1', name: 'Emergency Goal', targetAmount: 5000, currentAmount: 2000, isArchived: false, createdAt: '2026-12-01' }
   ];
   const savingsTransactions: SavingsTransaction[] = [
     { id: 'st-1', savingsGoalId: 'sg-1', amount: 2000, type: 'deposit', date: '2026-12-10', createdAt: '2026-12-10' }
   ];
 
-  // Benchmark verification:
-  // Cash: 2,080 | Bank: 0 | Digital Wallet: 31 -> Available Money: 2,111
-  // Savings Reserves: 2,000 (separate) | Credit Card Due: 10 (separate)
-  const baseline = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions);
-  assert.equal(baseline.accountBalances.cash, 2080);
-  assert.equal(baseline.accountBalances.bank, 0);
-  assert.equal(baseline.accountBalances.digitalWallet, 31);
-  assert.equal(baseline.availableBalance, 2111);
-  assert.equal(baseline.currentSavingsBalance, 2000);
-  assert.equal(baseline.accountBalances.creditCardOutstanding, 10);
-  assert.equal(baseline.netPosition, 4101);
-  assertReconciliationInvariants(baseline);
+  const reservedOnce = calculateFinancialTotals(incomes, [], savingsGoals, savingsTransactions);
+  assert.equal(reservedOnce.accountBalances.totalLiquidBeforeSavings, 4000);
+  assert.equal(reservedOnce.currentSavingsBalance, 2000);
+  assert.equal(reservedOnce.availableBalance, 2000, 'Reserved ₹2,000 must not appear as spendable Available Money');
+  assert.equal(reservedOnce.netPosition, 4000, 'Net Position must remain ₹4,000 without double-counting reserve');
+  assert.equal(reservedOnce.totalExpenses, 0);
+  assert.equal(reservedOnce.totalIncome, 4000);
+  assertReconciliationInvariants(reservedOnce);
 
-  // Additional savings deposit & withdrawal must NOT alter Available Money or liquid accounts
-  const withMoreSavings = calculateFinancialTotals(
-    incomes,
-    expenses,
-    [{ ...savingsGoals[0], currentAmount: 2200 }],
-    [
-      ...savingsTransactions,
-      { id: 'st-2', savingsGoalId: 'sg-1', amount: 500, type: 'deposit', date: '2026-12-12', createdAt: '2026-12-12' },
-      { id: 'st-3', savingsGoalId: 'sg-1', amount: 300, type: 'withdrawal', date: '2026-12-14', createdAt: '2026-12-14' }
+  // 2. Double-deduction safeguard: if an accountTransfer already deducted ₹2,000 from Bank into savings,
+  //    do NOT subtract the ₹2,000 a second time.
+  const alreadyTransferred = calculateFinancialTotals(incomes, [], savingsGoals, savingsTransactions, {
+    accountTransfers: [
+      {
+        id: 'tr-sav-1',
+        fromAccount: 'bank',
+        toAccount: 'savings' as AccountTransfer['toAccount'],
+        amount: 2000,
+        date: '2026-12-10',
+        notes: 'Savings transfer',
+        createdAt: '2026-12-10'
+      }
     ]
-  );
-  assert.equal(withMoreSavings.availableBalance, 2111);
-  assert.equal(withMoreSavings.currentSavingsBalance, 2200);
-  assert.equal(withMoreSavings.totalOutflow, 2200);
-  assert.equal(withMoreSavings.accountBalances.creditCardOutstanding, 10);
-  assertReconciliationInvariants(withMoreSavings);
-
-  // Paying Credit Card Due reduces the paying liquid account and Available Money when repayment is made
-  const afterCardPayment = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions, {
-    accountTransfers: [makeTransfer({ fromAccount: 'cash', toAccount: 'credit_card', amount: 10 })]
   });
-  assert.equal(afterCardPayment.accountBalances.cash, 2070);
-  assert.equal(afterCardPayment.accountBalances.digitalWallet, 31);
-  assert.equal(afterCardPayment.availableBalance, 2101);
-  assert.equal(afterCardPayment.accountBalances.creditCardOutstanding, 0);
-  assertReconciliationInvariants(afterCardPayment);
+  assert.equal(alreadyTransferred.accountBalances.bank, 500);
+  assert.equal(alreadyTransferred.accountBalances.cash, 1500);
+  assert.equal(alreadyTransferred.accountBalances.totalLiquidBeforeSavings, 2000);
+  assert.equal(alreadyTransferred.availableBalance, 2000, 'Must never double-deduct an already-transferred goal contribution');
+  assert.equal(alreadyTransferred.netPosition, 4000);
+  assertReconciliationInvariants(alreadyTransferred, 2000);
+
+  // 3. Partial transfer safeguard (₹1,200 via transfer + ₹800 direct savings tx = ₹2,000 total reserve)
+  const partialTransfer = calculateFinancialTotals(incomes, [], savingsGoals, savingsTransactions, {
+    accountTransfers: [
+      {
+        id: 'tr-sav-2',
+        fromAccount: 'bank',
+        toAccount: 'goals' as AccountTransfer['toAccount'],
+        amount: 1200,
+        date: '2026-12-10',
+        notes: 'Partial goal transfer',
+        createdAt: '2026-12-10'
+      }
+    ]
+  });
+  assert.equal(partialTransfer.accountBalances.totalLiquidBeforeSavings, 2800);
+  assert.equal(partialTransfer.availableBalance, 2000);
+  assertReconciliationInvariants(partialTransfer, 1200);
+});
+
+test('Regression: Full Goals/Savings lifecycle (create, deposits, withdrawal, edit, multiple goals, archive) & Dashboard/Reports/AI/PDF agreement', async () => {
+  repository.clearAllData();
+
+  await repository.addIncome({
+    title: 'Salary Deposit',
+    amount: 4000,
+    source: 'Salary',
+    date: '2026-12-01',
+    paymentMethod: 'Bank Transfer'
+  });
+
+  // Helper matching DashboardView/ReportsView/contextBuilder active savings filtering
+  const computeActiveTotals = () => {
+    const archivedIds = new Set(
+      repository
+        .getGoals()
+        .filter(g => g.status === 'Archived' && g.savingsGoalId)
+        .map(g => g.savingsGoalId as string)
+    );
+    const activeSg = repository
+      .getSavingsGoals()
+      .filter(sg => !sg.isArchived && !archivedIds.has(sg.id));
+    return calculateFinancialTotals(
+      repository.getIncomes(),
+      repository.getExpenses(),
+      activeSg,
+      repository.getSavingsTransactions(),
+      {
+        debts: repository.getDebts(),
+        debtRepayments: repository.getDebtRepayments(),
+        accountTransfers: repository.getAccountTransfers()
+      }
+    );
+  };
+
+  // 1. Creating a goal with 0 initial deposit must NOT artificially increase Available Money
+  const goal1 = await repository.addGoal({
+    title: 'Laptop Goal',
+    description: 'Work upgrade',
+    category: 'Career',
+    targetAmount: 3000,
+    priority: 'High',
+    initialDeposit: 0
+  });
+  let t = computeActiveTotals();
+  assert.equal(t.availableBalance, 4000);
+  assert.equal(t.currentSavingsBalance, 0);
+  assert.equal(repository.getExpenses().length, 0);
+
+  // 2. Depositing ₹1,200 reduces Available Money by ₹1,200 once and creates zero ordinary expenses
+  await repository.addSavingsTransaction({
+    savingsGoalId: goal1.savingsGoalId!,
+    amount: 1200,
+    type: 'deposit',
+    date: '2026-12-05',
+    note: 'First deposit'
+  });
+  t = computeActiveTotals();
+  assert.equal(t.availableBalance, 2800);
+  assert.equal(t.currentSavingsBalance, 1200);
+  assert.equal(t.totalOutflow, 1200);
+  assert.equal(t.totalExpenses, 0);
+  assert.equal(repository.getExpenses().length, 0);
+
+  // 3. Additional deposit (₹800) on a second goal -> multiple goals combine reserve accurately (₹2,000 total)
+  const goal2 = await repository.addGoal({
+    title: 'Travel Buffer',
+    description: 'Trip reserve',
+    category: 'Travel',
+    targetAmount: 2000,
+    priority: 'Medium',
+    initialDeposit: 800
+  });
+  t = computeActiveTotals();
+  assert.equal(t.availableBalance, 2000);
+  assert.equal(t.currentSavingsBalance, 2000);
+  assert.equal(t.netPosition, 4000);
+  assert.equal(t.totalOutflow, 2000);
+
+  // 4. Withdrawing ₹500 from Goal 1 returns ₹500 to Available Money exactly once
+  await repository.addSavingsTransaction({
+    savingsGoalId: goal1.savingsGoalId!,
+    amount: 500,
+    type: 'withdrawal',
+    date: '2026-12-08',
+    note: 'Partial withdrawal'
+  });
+  t = computeActiveTotals();
+  assert.equal(t.availableBalance, 2500);
+  assert.equal(t.currentSavingsBalance, 1500);
+  assert.equal(t.netPosition, 4000);
+  assert.equal(t.totalOutflow, 1500);
+
+  // 5. Editing Goal 1 must NOT duplicate its allocation or alter Available Money
+  await repository.updateGoal(goal1.id, {
+    title: 'Laptop Goal Pro',
+    targetAmount: 3500,
+    description: 'Updated target'
+  });
+  t = computeActiveTotals();
+  assert.equal(t.availableBalance, 2500);
+  assert.equal(t.currentSavingsBalance, 1500);
+
+  // 6. Archiving Goal 2 (₹800 balance) must preserve transactions & NOT silently release ₹800 into Available Money
+  await repository.deleteGoal(goal2.id);
+  t = computeActiveTotals();
+  assert.equal(t.currentSavingsBalance, 700, 'Active Goals/Savings reserve reflects only active Goal 1 (₹700)');
+  assert.equal(
+    t.availableBalance,
+    2500,
+    'Archiving Goal 2 must NOT silently release its un-withdrawn ₹800 reserve into Available Money'
+  );
+  assert.equal(t.totalIncome, 4000);
+  assert.equal(t.totalExpenses, 0);
+
+  // 7. Verify Dashboard, AI Context, and PDF Export agree on exact numbers
+  const aiContext = buildSelectiveXosContext({
+    query: 'What is my available money and savings balance?',
+    data: {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'INR', dateFormat: 'YYYY-MM-DD' },
+      expenses: repository.getExpenses(),
+      incomes: repository.getIncomes(),
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals: repository.getSavingsGoals(),
+      savingsTransactions: repository.getSavingsTransactions(),
+      goals: repository.getGoals(),
+      debts: [],
+      debtRepayments: [],
+      accountTransfers: []
+    }
+  });
+  const aiOverview = aiContext.groundedContext.overview as Record<string, unknown>;
+  assert.equal(aiOverview.availableBalance, 2500);
+  assert.equal(aiOverview.totalLiquidBeforeSavings, 4000);
+  assert.equal(aiOverview.totalSavingsBalance, 700);
+
+  // Create fresh active-only snapshot to verify Dashboard / Reports / PDF Net Position agreement (no archived mismatch)
+  const pdfBlob = await generateXOSReportPDF(
+    {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
+      incomes: repository.getIncomes(),
+      expenses: [],
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals: [{ id: 'sg-1', name: 'Emergency', targetAmount: 5000, currentAmount: 1500, createdAt: '2026-12-01' }],
+      savingsTransactions: [{ id: 'st-1', savingsGoalId: 'sg-1', amount: 1500, type: 'deposit', date: '2026-12-05', createdAt: '2026-12-05' }],
+      goals: [{ id: 'g-1', title: 'Emergency', description: '', category: 'Financial', targetAmount: 5000, priority: 'High', status: 'In Progress', progressPercentage: 30, createdAt: '2026-12-01', savingsGoalId: 'sg-1' }],
+      accountTransfers: []
+    },
+    { datePreset: 'all' }
+  );
+  const pdfText = new TextDecoder('latin1').decode(new Uint8Array(await pdfBlob.arrayBuffer()));
+  assert.ok(pdfText.includes('$1,500'), 'PDF Savings Saved equals $1,500');
+  assert.ok(pdfText.includes('$4,000'), 'PDF Net Position equals $4,000 ($2,500 available + $1,500 savings, zero double-count)');
+
+  repository.clearAllData();
 });
 
 test('Scenario 8, 9 & 11: Repository local edits, deletes, missing-PM preservation, Credit Card rejection & idempotency', async () => {

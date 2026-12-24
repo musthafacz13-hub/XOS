@@ -750,7 +750,7 @@ test('Bug 3 buildDashboardRecentActivity includes Goal Deposits & Withdrawals, r
   const totals = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions);
   assert.equal(totals.totalIncome, 15000);
   assert.equal(totals.totalExpenses, 2200);
-  // currentSavingsBalance reflects active savingsGoals (3500), while Available Money stays equal to liquid account totals (15000 - 2200)
+  // currentSavingsBalance reflects active savingsGoals (3500), while netSavingsTransfer sums all savingsTransactions (5000 - 1500 + 800 + 300 = 4600)
   assert.equal(totals.currentSavingsBalance, 3500);
-  assert.equal(totals.availableBalance, 15000 - 2200);
+  assert.equal(totals.availableBalance, 15000 - 2200 - 4600);
 });

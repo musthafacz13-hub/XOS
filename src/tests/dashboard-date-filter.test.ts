@@ -341,8 +341,8 @@ function runDashboardDateFilterTests() {
 
   // Global Available Money (must NOT change across dashboard filter selections)
   const globalTotals = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions);
-  // (1000 + 2500 + 300) - (400 + 600 + 50) = 3800 - 1050 = 2750 (savings deposit 500 stays separate)
-  assert(globalTotals.availableBalance === 2750, `Global Available Money stays 2750 (got ${globalTotals.availableBalance})`);
+  // (1000 + 2500 + 300) - (400 + 600 + 50) - 500 = 3800 - 1050 - 500 = 2250
+  assert(globalTotals.availableBalance === 2250, `Global Available Money stays 2250 (got ${globalTotals.availableBalance})`);
   assert(globalTotals.currentSavingsBalance === 500, `Global Savings Reserves stays 500 (got ${globalTotals.currentSavingsBalance})`);
   assert(globalTotals.totalOutflow === 1550, `Global Total Outflow = Expenses (1050) + Goal Allocation (500) = 1550 (got ${globalTotals.totalOutflow})`);
 
