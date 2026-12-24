@@ -187,6 +187,17 @@
       "status": "draft",
       "preparedAt": "2026-12-24T05:43:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-24-dashboard-savings-summary-visibility",
+      "versionNumber": null,
+      "title": "Cleaner Dashboard Account Summary",
+      "description": "Removed the Savings Reserves total from the Home dashboard overview summary so Available Money and individual liquid account balances stand out clearly, while keeping all Goals & Savings records and history fully preserved.",
+      "updateType": "Feature Improved",
+      "changelogDetails": "- Hid the Savings Reserves balance card from the Home dashboard Financial Overview summary.\n- Kept Earned Salary displayed across the bottom row of the summary grid for a balanced layout.\n- Updated the Available Money caption to reflect Cash + Bank + Digital Wallet directly.\n- Preserved all Goals & Savings records, transactions, history, and accounting calculations without deleting or modifying any data.",
+      "status": "draft",
+      "preparedAt": "2026-12-24T17:42:00.000Z",
+      "publishedAt": null
     }
   ]
 }

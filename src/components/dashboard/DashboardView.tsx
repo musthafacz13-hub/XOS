@@ -427,10 +427,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       data.savingsGoals.length === 0 &&
       data.debts.length === 0
   );
-  const savingsReservesError = getSectionFetchError(data.fetchErrors, ['savings_goals', 'goals']);
-  const savingsReservesUnavailable = Boolean(
-    savingsReservesError && data.savingsGoals.length === 0 && data.goals.length === 0
-  );
   const workLoadError = getSectionFetchError(data.fetchErrors, [
     'attendance_records',
     'salary_payouts',
@@ -635,9 +631,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ? 'Unable to load liquid cash balance'
                     : globalTotals.savingsReserveShortfall > 0
                       ? `No spendable balance (${formatCurrency(globalTotals.savingsReserveShortfall, data.settings.currency)} reserve shortfall)`
-                      : globalTotals.netSavingsTransfer > 0
-                        ? 'Spendable liquid balance after Goals & Savings reserves'
-                        : 'Total liquid cash balance across accounts'}
+                      : 'Cash + Bank + Digital Wallet'}
                 </p>
               </div>
             </div>
@@ -693,7 +687,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          {/* Unified 4-Cell Financial Ledger Rail */}
+          {/* Unified 3-Cell Financial Ledger Rail */}
           <div className="lg:col-span-8 rounded-2xl bg-white border border-black/[0.06] grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:grid-rows-2 overflow-hidden">
             <div
               aria-busy={isPeriodLoading}
@@ -745,7 +739,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
 
-            <div className="p-5 sm:border-r border-black/[0.06] flex flex-col justify-between gap-1.5">
+            <div className="p-5 sm:col-span-2 flex flex-col justify-between gap-1.5">
               <span className="text-xs font-medium text-[#6e6e73]">Earned Salary ({currentMonthStr})</span>
               <div className="text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#1d1d1f]">
                 {salarySummaryUnavailable ? (
@@ -773,20 +767,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </span>
                 )}
               </div>
-            </div>
-
-            <div className="p-5 flex flex-col justify-between gap-1.5">
-              <span className="text-xs font-medium text-[#6e6e73]">Savings Reserves</span>
-              <div className="text-[22px] font-semibold font-mono tabular-nums tracking-[-0.02em] text-[#0071e3]">
-                {savingsReservesUnavailable
-                  ? '—'
-                  : formatCurrency(globalTotals.currentSavingsBalance, data.settings.currency)}
-              </div>
-              <span className="text-xs text-[#86868b] font-mono tabular-nums">
-                {savingsReservesUnavailable
-                  ? 'Unable to load savings reserves'
-                  : `${activeSavingsGoals.length} active ${activeSavingsGoals.length === 1 ? 'fund' : 'funds'} · ${activeGoalItems.length} ${activeGoalItems.length === 1 ? 'goal' : 'goals'}`}
-              </span>
             </div>
           </div>
         </div>
@@ -895,7 +875,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   deficit is clamped to {formatCurrency(0, data.settings.currency)} rather than deducted from positive
                   accounts, Available Money is higher than Income minus Total Outflow by that amount.
                   {globalTotals.accountBalances.unattributedSavingsReserve > 0
-                    ? ` ${formatCurrency(globalTotals.accountBalances.unattributedSavingsReserve, data.settings.currency)} in historical Savings Reserves has no recorded funding account and is deducted from Available Money.`
+                    ? ' Historical reserved funds without a recorded funding account are deducted from Available Money.'
                     : ''}
                 </p>
                 {missingItems.length > 0 && (

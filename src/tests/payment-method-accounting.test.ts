@@ -1,3 +1,5 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,6 +17,8 @@ import { CreateIncomeProposalSchema } from '../services/ai/transactionSchemas';
 import { generateXOSReportPDF } from '../services/pdfExport';
 import { buildSelectiveXosContext } from '../services/ai/contextBuilder';
 import { DEFAULT_USER_SETTINGS } from '../data/initialData';
+import { AuthProvider } from '../context/AuthContext';
+import { DashboardView } from '../components/dashboard/DashboardView';
 import { AccountTransfer, DebtRecord, DebtRepayment, Expense, Income, SavingsGoal, SavingsTransaction } from '../types';
 
 const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -2260,6 +2264,91 @@ test('Scenario 22 (PostgreSQL PGlite): 20261224_savings_source_account.sql prese
   } finally {
     await db.close();
   }
+});
+
+test('Scenario 23: Dashboard summary displays Available Money ₹111, Cash ₹80, Digital Wallet ₹31, Bank ₹0, Credit Card Due ₹0, hides ₹2,000 Savings Reserves, and preserves all Savings records', async () => {
+  repository.clearAllData();
+  await repository.saveSettings({ ...DEFAULT_USER_SETTINGS, currency: 'INR', dateFormat: 'YYYY-MM-DD' });
+
+  await repository.addIncome({ title: 'Primary Cash Income', amount: 8270, source: 'Salary', date: '2026-12-01', paymentMethod: 'Cash' });
+  await repository.addIncome({ title: 'Wallet Funding', amount: 500, source: 'Other', date: '2026-12-01', paymentMethod: 'Digital Wallet' });
+
+  await repository.addExpense({ title: 'Operating Cash Spend', amount: 6180, category: 'Bills & Utilities', date: '2026-12-02', paymentMethod: 'Cash' });
+  await repository.addExpense({ title: 'Reclassified Ten', amount: 10, category: 'Other', date: '2026-12-02', paymentMethod: 'Cash' });
+  await repository.addExpense({ title: 'Book', amount: 469, category: 'Shopping', date: '2026-12-02', paymentMethod: 'Digital Wallet' });
+
+  const sg = await repository.addSavingsGoal({ name: 'Reserve', targetAmount: 5000 });
+  await repository.addSavingsTransaction({
+    savingsGoalId: sg.id,
+    amount: 2000,
+    type: 'deposit',
+    date: '2026-12-03',
+    sourceAccount: 'cash',
+    note: 'Cash-funded reserve'
+  });
+
+  // Verify no duplicate records were created
+  assert.equal(repository.getIncomes().length, 2);
+  assert.equal(repository.getIncomes().filter(i => i.paymentMethod === 'Digital Wallet' && i.amount === 500).length, 1);
+  assert.equal(repository.getExpenses().length, 3);
+  assert.equal(repository.getExpenses().filter(e => e.title === 'Book' && e.amount === 469).length, 1);
+
+  // Verify existing Savings records remain intact
+  const savedGoals = repository.getSavingsGoals();
+  const savedTxs = repository.getSavingsTransactions();
+  assert.equal(savedGoals.length, 1);
+  assert.equal(savedGoals[0].currentAmount, 2000);
+  assert.equal(savedTxs.length, 1);
+  assert.equal(savedTxs[0].amount, 2000);
+  assert.equal(savedTxs[0].sourceAccount, 'cash');
+
+  // Render DashboardView and inspect the Financial Overview summary section
+  const html = renderToStaticMarkup(
+    React.createElement(
+      AuthProvider,
+      null,
+      React.createElement(DashboardView, {
+        onOpenQuickAction: () => {},
+        onNavigateTab: () => {}
+      })
+    )
+  );
+  const overviewMatch = html.match(/<section aria-label="Financial Overview"[\s\S]*?<\/section>/);
+  assert.ok(overviewMatch, 'Dashboard must render the Financial Overview section');
+  const overviewHtml = overviewMatch[0];
+
+  assert.ok(overviewHtml.includes('Available Money'), 'Overview must label Available Money');
+  assert.ok(overviewHtml.includes('₹111'), 'Overview must display Available Money ₹111');
+  assert.ok(overviewHtml.includes('Cash'), 'Overview must label Cash');
+  assert.ok(overviewHtml.includes('₹80'), 'Overview must display Cash ₹80');
+  assert.ok(overviewHtml.includes('Digital Wallet'), 'Overview must label Digital Wallet');
+  assert.ok(overviewHtml.includes('₹31'), 'Overview must display Digital Wallet ₹31');
+  assert.ok(overviewHtml.includes('Bank'), 'Overview must label Bank');
+  assert.ok(overviewHtml.includes('Credit Card Due'), 'Overview must label Credit Card Due');
+  assert.ok(overviewHtml.includes('₹0'), 'Overview must display ₹0 for Bank and Credit Card Due');
+
+  assert.ok(!overviewHtml.includes('Savings Reserves'), 'Overview must NOT display Savings Reserves');
+  assert.ok(!overviewHtml.includes('₹2,000'), 'Overview must NOT display ₹2,000');
+  assert.ok(!overviewHtml.includes('₹2,080'), 'Overview must NOT display pre-reserve Cash ₹2,080');
+  assert.ok(!overviewHtml.includes('₹2,580'), 'Overview must NOT display misrouted Cash ₹2,580');
+
+  // Central calculation shared with Reports & PDF stays completely accurate
+  const totals = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(totals.availableBalance, 111);
+  assert.equal(totals.accountBalances.cash, 80);
+  assert.equal(totals.accountBalances.bank, 0);
+  assert.equal(totals.accountBalances.digitalWallet, 31);
+  assert.equal(totals.accountBalances.creditCardOutstanding, 0);
+  assert.equal(totals.currentSavingsBalance, 2000);
+  assertReconciliationInvariants(totals);
+
+  repository.clearAllData();
 });
 
 

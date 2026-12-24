@@ -244,6 +244,7 @@ test('DashboardView wires period-filtered savings transactions and separates Tot
   assert.ok(source.includes('financialTotals.totalOutflow'), 'DashboardView must bind financialTotals.totalOutflow');
   assert.ok(source.includes('Expense Summary'), 'DashboardView must preserve separate Expense Summary');
   assert.ok(source.includes('financialTotals.totalExpenses'), 'Expense Summary must continue reading totalExpenses');
-  assert.ok(source.includes('Savings Reserves'), 'DashboardView must preserve Savings Reserves');
+  assert.ok(!source.includes('>Savings Reserves<'), 'DashboardView must hide the Savings Reserves balance from the summary');
+  assert.ok(source.includes('activeSavingsGoals'), 'DashboardView must preserve activeSavingsGoals for accurate accounting');
   assert.ok(source.includes('Available Money'), 'DashboardView must preserve Available Money');
 });
