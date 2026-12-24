@@ -692,8 +692,9 @@ export function calculateFinancialTotals(
   const creditCardRepaymentOutflow = transferCreditCardRepayments;
   const totalOutflow = cashExpenses + netSavingsTransfer + debtRepaymentOutflow + creditCardRepaymentOutflow;
 
-  // Reconciliation identity: cash + bank + digitalWallet - netSavingsTransfer === availableBalance
-  const availableBalance = totalLiquidBeforeSavings - netSavingsTransfer;
+  // Reconciliation identity: cash + bank + digitalWallet === availableBalance
+  // Savings Reserves and Credit Card Outstanding remain separate financial sections.
+  const availableBalance = totalLiquidBeforeSavings;
   const netCashFlow = totalIncome - (cashExpenses + debtRepaymentOutflow + creditCardRepaymentOutflow);
   const netPosition = availableBalance + currentSavingsBalance - creditCardOutstanding + creditCardOverpayment;
 

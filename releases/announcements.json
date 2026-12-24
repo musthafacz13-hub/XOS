@@ -143,6 +143,17 @@
       "status": "draft",
       "preparedAt": "2026-12-22T06:09:00.000Z",
       "publishedAt": null
+    },
+    {
+      "releaseKey": "2026-12-24-available-money-calculation-fix",
+      "versionNumber": null,
+      "title": "Accurate Available Money Calculation on Dashboard",
+      "description": "Fixed Available Money so it reflects the exact sum of your Cash, Bank, and Digital Wallet balances without subtracting Savings Reserves or unpaid Credit Card balances.",
+      "updateType": "Bug Fixed",
+      "changelogDetails": "- Updated Available Money to equal Cash Balance + Bank Balance + Digital Wallet Balance.\n- Kept Savings Reserves and goal transfers completely separate from Available Money while preserving Total Outflow tracking.\n- Kept Credit Card Outstanding separate so Credit Card purchases only reduce liquid accounts when repaid.",
+      "status": "draft",
+      "preparedAt": "2026-12-24T03:18:00.000Z",
+      "publishedAt": null
     }
   ]
 }

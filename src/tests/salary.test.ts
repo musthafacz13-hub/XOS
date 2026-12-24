@@ -349,7 +349,11 @@ async function runTests() {
       { id: 'st_archived', savingsGoalId: 'sg_archived_goal', amount: 800, type: 'deposit', date: '2026-08-04', createdAt: '2026-08-04' }
     ]
   );
-  assertClose(finTotals.availableBalance, 2200, 'Available balance deducts archived goal deposits too');
+  assertClose(
+    finTotals.availableBalance,
+    3500,
+    'Available balance equals Cash + Bank + Digital Wallet without deducting active or archived goal deposits'
+  );
   assert(formatCurrency(0, 'INR') === '₹0', 'Currency formatting check');
 
   console.log('✓ Test 6 passed.');

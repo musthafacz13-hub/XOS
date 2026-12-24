@@ -66,8 +66,13 @@ function makeTransfer(overrides: Partial<AccountTransfer> = {}): AccountTransfer
 
 function assertReconciliationInvariants(totals: ReturnType<typeof calculateFinancialTotals>) {
   const b = totals.accountBalances;
-  const liquidSum = Math.round((b.cash + b.bank + b.digitalWallet - totals.netSavingsTransfer) * 100) / 100;
-  assert.equal(liquidSum, totals.availableBalance, 'cash + bank + digitalWallet - netSavingsTransfer must equal availableBalance');
+  const liquidSum = Math.round((b.cash + b.bank + b.digitalWallet) * 100) / 100;
+  assert.equal(liquidSum, totals.availableBalance, 'cash + bank + digitalWallet must equal availableBalance');
+  assert.equal(
+    b.totalLiquidBeforeSavings,
+    totals.availableBalance,
+    'accountBalances.totalLiquidBeforeSavings must equal availableBalance'
+  );
   const expectedNetPosition =
     Math.round(
       (totals.availableBalance + totals.currentSavingsBalance - b.creditCardOutstanding + b.creditCardOverpayment) * 100
@@ -463,16 +468,70 @@ test('Scenario 7: Multiple payment methods in the same month reconcile with Savi
   // Bank: 10000 - 2200 - 800 - 1000 - 500 = 5500
   // Digital Wallet: 1500 - 500 = 1000
   // CC Outstanding: 1800 - 1000 = 800
-  // Available = 2100 + 5500 + 1000 - 2000 = 6600
-  // Net Position = 6600 + 2000 - 800 = 7800
+  // Available = 2100 + 5500 + 1000 = 8600 (Savings Reserves stay separate)
+  // Net Position = 8600 + 2000 - 800 = 9800
   assert.equal(totals.accountBalances.cash, 2100);
   assert.equal(totals.accountBalances.bank, 5500);
   assert.equal(totals.accountBalances.digitalWallet, 1000);
   assert.equal(totals.accountBalances.creditCardOutstanding, 800);
-  assert.equal(totals.availableBalance, 6600);
+  assert.equal(totals.availableBalance, 8600);
   assert.equal(totals.currentSavingsBalance, 2000);
-  assert.equal(totals.netPosition, 7800);
+  assert.equal(totals.netPosition, 9800);
   assertReconciliationInvariants(totals);
+});
+
+test('Regression: Available Money equals Cash + Bank + Digital Wallet regardless of Savings Reserves and unpaid Credit Card Due', () => {
+  const incomes = [
+    makeIncome({ amount: 2080, paymentMethod: 'Cash' }),
+    makeIncome({ amount: 31, paymentMethod: 'Digital Wallet' })
+  ];
+  const expenses = [makeExpense({ amount: 10, paymentMethod: 'Credit Card' })];
+  const savingsGoals: SavingsGoal[] = [
+    { id: 'sg-1', name: 'Reserve Fund', targetAmount: 5000, currentAmount: 2000, isArchived: false, createdAt: '2026-12-01' }
+  ];
+  const savingsTransactions: SavingsTransaction[] = [
+    { id: 'st-1', savingsGoalId: 'sg-1', amount: 2000, type: 'deposit', date: '2026-12-10', createdAt: '2026-12-10' }
+  ];
+
+  // Benchmark verification:
+  // Cash: 2,080 | Bank: 0 | Digital Wallet: 31 -> Available Money: 2,111
+  // Savings Reserves: 2,000 (separate) | Credit Card Due: 10 (separate)
+  const baseline = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions);
+  assert.equal(baseline.accountBalances.cash, 2080);
+  assert.equal(baseline.accountBalances.bank, 0);
+  assert.equal(baseline.accountBalances.digitalWallet, 31);
+  assert.equal(baseline.availableBalance, 2111);
+  assert.equal(baseline.currentSavingsBalance, 2000);
+  assert.equal(baseline.accountBalances.creditCardOutstanding, 10);
+  assert.equal(baseline.netPosition, 4101);
+  assertReconciliationInvariants(baseline);
+
+  // Additional savings deposit & withdrawal must NOT alter Available Money or liquid accounts
+  const withMoreSavings = calculateFinancialTotals(
+    incomes,
+    expenses,
+    [{ ...savingsGoals[0], currentAmount: 2200 }],
+    [
+      ...savingsTransactions,
+      { id: 'st-2', savingsGoalId: 'sg-1', amount: 500, type: 'deposit', date: '2026-12-12', createdAt: '2026-12-12' },
+      { id: 'st-3', savingsGoalId: 'sg-1', amount: 300, type: 'withdrawal', date: '2026-12-14', createdAt: '2026-12-14' }
+    ]
+  );
+  assert.equal(withMoreSavings.availableBalance, 2111);
+  assert.equal(withMoreSavings.currentSavingsBalance, 2200);
+  assert.equal(withMoreSavings.totalOutflow, 2200);
+  assert.equal(withMoreSavings.accountBalances.creditCardOutstanding, 10);
+  assertReconciliationInvariants(withMoreSavings);
+
+  // Paying Credit Card Due reduces the paying liquid account and Available Money when repayment is made
+  const afterCardPayment = calculateFinancialTotals(incomes, expenses, savingsGoals, savingsTransactions, {
+    accountTransfers: [makeTransfer({ fromAccount: 'cash', toAccount: 'credit_card', amount: 10 })]
+  });
+  assert.equal(afterCardPayment.accountBalances.cash, 2070);
+  assert.equal(afterCardPayment.accountBalances.digitalWallet, 31);
+  assert.equal(afterCardPayment.availableBalance, 2101);
+  assert.equal(afterCardPayment.accountBalances.creditCardOutstanding, 0);
+  assertReconciliationInvariants(afterCardPayment);
 });
 
 test('Scenario 8, 9 & 11: Repository local edits, deletes, missing-PM preservation, Credit Card rejection & idempotency', async () => {
