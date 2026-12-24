@@ -1644,3 +1644,172 @@ test('Scenario 19: Missing 20261222 migration protection contract and UI diagnos
   repository.clearAllData();
 });
 
+test('Scenario 20: Reconciles ₹8,770 income - ₹8,659 outflow = ₹111 Available Money, diagnoses ₹2,469 gap, and verifies CC->Cash edit across Dashboard, Reports, AI, and PDF', async () => {
+  const cashIncome1 = makeIncome({ id: 'inc-c1', title: 'Primary Income', amount: 8270, paymentMethod: 'Cash' });
+  const walletFunding = makeIncome({ id: 'inc-w1', title: 'Wallet Funding', amount: 500, paymentMethod: 'Digital Wallet' });
+  const cashExpenses = makeExpense({ id: 'exp-c-ops', title: 'Operating Cash Spend', amount: 6180, paymentMethod: 'Cash' });
+  const movedTenCash = makeExpense({ id: 'exp-ten', title: 'Reclassified Expense', amount: 10, paymentMethod: 'Cash' });
+  const bookWallet = makeExpense({ id: 'exp-book', title: 'Book', amount: 469, paymentMethod: 'Digital Wallet' });
+  const savingsGoals: SavingsGoal[] = [
+    { id: 'sg-1', name: 'Reserve', targetAmount: 5000, currentAmount: 2000, isArchived: false, createdAt: '2026-12-01' }
+  ];
+  const savingsTx: SavingsTransaction[] = [
+    { id: 'st-1', savingsGoalId: 'sg-1', amount: 2000, type: 'deposit', date: '2026-12-10', createdAt: '2026-12-10' }
+  ];
+
+  // 1. Reconciled ground truth: ₹8,770 income - ₹8,659 total outflow = ₹111 Available Money
+  const reconciled = calculateFinancialTotals(
+    [cashIncome1, walletFunding],
+    [cashExpenses, movedTenCash, bookWallet],
+    savingsGoals,
+    savingsTx
+  );
+  assert.equal(reconciled.totalIncome, 8770);
+  assert.equal(reconciled.cashExpenses, 6659, '6180 + 10 + 469 = 6659 operating outflow');
+  assert.equal(reconciled.netSavingsTransfer, 2000);
+  assert.equal(reconciled.totalOutflow, 8659, '6659 operating + 2000 reserve = 8659 total outflow');
+  assert.equal(reconciled.accountBalances.cash, 2080, '8270 - 6190 = 2080 pre-reserve Cash');
+  assert.equal(reconciled.accountBalances.bank, 0);
+  assert.equal(reconciled.accountBalances.digitalWallet, 31, '500 - 469 = 31 Digital Wallet');
+  assert.equal(reconciled.accountBalances.totalLiquidBeforeSavings, 2111);
+  assert.equal(reconciled.accountBalances.creditCardOutstanding, 0, '₹10 moved from CC to Cash leaves ₹0 CC due');
+  assert.equal(reconciled.currentSavingsBalance, 2000);
+  assert.equal(reconciled.availableBalance, 111, '2111 - 2000 = 111 === 8770 - 8659');
+  assert.equal(reconciled.hasNegativeAccountBalances, false);
+  // 7. No phantom money or unexplained opening balance
+  assert.equal(reconciled.accountBalances.rawTotalLiquidBeforeSavings, reconciled.accountBalances.totalLiquidBeforeSavings);
+  assert.equal(reconciled.totalIncome - reconciled.totalOutflow, reconciled.availableBalance);
+  assertReconciliationInvariants(reconciled);
+
+  // Exact reproduction of the ₹2,469 gap (₹2,580 Cash vs ₹111 expected) when ₹500 falls back to Cash
+  const misroutedWalletFunding = makeIncome({ id: 'inc-w1-null', title: 'Wallet Funding', amount: 500, paymentMethod: undefined });
+  const misrouted = calculateFinancialTotals(
+    [cashIncome1, misroutedWalletFunding],
+    [cashExpenses, movedTenCash, bookWallet],
+    savingsGoals,
+    savingsTx
+  );
+  assert.equal(misrouted.accountBalances.rawCash, 2580);
+  assert.equal(misrouted.accountBalances.rawDigitalWallet, -469);
+  assert.equal(misrouted.accountBalances.digitalWallet, 0);
+  assert.equal(misrouted.accountBalances.accountDeficits.digitalWallet, 469);
+  assert.equal(misrouted.availableBalance, 580, 'Clamping -469 to 0 leaves Available Money higher by 469 than 111');
+  assert.equal(misrouted.accountBalances.rawCash - reconciled.availableBalance, 2469);
+  assert.equal(misrouted.netSavingsTransfer + misrouted.accountBalances.accountDeficits.digitalWallet, 2469);
+
+  // 2. Editing the ₹10 expense from Credit Card to Cash via repository.updateExpense
+  //    moves it cleanly without duplicating it or double-counting across CC and Cash
+  repository.clearAllData();
+  await repository.addIncome({ title: 'Primary Income', amount: 8270, source: 'Salary', date: '2026-12-01', paymentMethod: 'Cash' });
+  await repository.addIncome({ title: 'Wallet Funding', amount: 500, source: 'Other', date: '2026-12-01', paymentMethod: 'Digital Wallet' });
+  await repository.addExpense({ title: 'Operating Cash Spend', amount: 6180, category: 'Bills & Utilities', date: '2026-12-02', paymentMethod: 'Cash' });
+  const ccTen = await repository.addExpense({ title: 'Small Expense', amount: 10, category: 'Other', date: '2026-12-02', paymentMethod: 'Credit Card' });
+  await repository.addExpense({ title: 'Book', amount: 469, category: 'Shopping', date: '2026-12-02', paymentMethod: 'Digital Wallet' });
+  const sg = await repository.addSavingsGoal({ name: 'Reserve', targetAmount: 5000 });
+  await repository.addSavingsTransaction({ savingsGoalId: sg.id, amount: 2000, type: 'deposit', date: '2026-12-10' });
+
+  const beforeEdit = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(beforeEdit.accountBalances.creditCardOutstanding, 10);
+  assert.equal(beforeEdit.accountBalances.cash, 2090);
+
+  await repository.updateExpense(ccTen.id, { paymentMethod: 'Cash' });
+  assert.equal(repository.getExpenses().length, 3, 'Updating paymentMethod must not duplicate the expense');
+
+  const afterEdit = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(afterEdit.accountBalances.creditCardOutstanding, 0);
+  assert.equal(afterEdit.accountBalances.cash, 2080, '₹10 deducted exactly once from Cash');
+  assert.equal(afterEdit.accountBalances.bank, 0);
+  assert.equal(afterEdit.accountBalances.digitalWallet, 31);
+  assert.equal(afterEdit.availableBalance, 111);
+  assert.equal(afterEdit.totalExpenses, 6659);
+  assert.equal(afterEdit.totalOutflow, 8659);
+  assert.equal(afterEdit.hasNegativeAccountBalances, false);
+  assertReconciliationInvariants(afterEdit);
+
+  // 3, 4 & 5. Independent accounts, single reserve deduction, and transfer neutrality
+  const transferNeutral = await repository.addAccountTransfer({
+    fromAccount: 'cash',
+    toAccount: 'bank',
+    amount: 80,
+    date: '2026-12-12',
+    notes: 'Move to bank'
+  });
+  assert.ok(transferNeutral.transfer.id);
+  const afterTransfer = calculateFinancialTotals(
+    repository.getIncomes(),
+    repository.getExpenses(),
+    repository.getSavingsGoals(),
+    repository.getSavingsTransactions(),
+    { accountTransfers: repository.getAccountTransfers() }
+  );
+  assert.equal(afterTransfer.accountBalances.cash, 2000);
+  assert.equal(afterTransfer.accountBalances.bank, 80);
+  assert.equal(afterTransfer.accountBalances.digitalWallet, 31);
+  assert.equal(afterTransfer.accountBalances.totalLiquidBeforeSavings, 2111);
+  assert.equal(afterTransfer.totalIncome, 8770, 'Transfer must not count as income');
+  assert.equal(afterTransfer.totalExpenses, 6659, 'Transfer must not count as expense');
+  assert.equal(afterTransfer.currentSavingsBalance, 2000);
+  assert.equal(afterTransfer.availableBalance, 111, '2000 + 80 + 31 - 2000 = 111');
+  assertReconciliationInvariants(afterTransfer);
+
+  // 6. Cross-view parity: AI context and PDF match central calculation identically
+  const aiCtx = buildSelectiveXosContext({
+    query: 'Reconcile my cash balance, available money, savings reserve, and credit card due.',
+    data: {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
+      incomes: [cashIncome1, walletFunding],
+      expenses: [cashExpenses, movedTenCash, bookWallet],
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals,
+      savingsTransactions: savingsTx,
+      goals: [],
+      debts: [],
+      debtRepayments: [],
+      accountTransfers: []
+    }
+  });
+  const aiOverview = aiCtx.groundedContext.overview as Record<string, any>;
+  assert.equal(aiOverview.availableBalance, 111);
+  assert.equal(aiOverview.accountBalances.cash, 2080);
+  assert.equal(aiOverview.accountBalances.bank, 0);
+  assert.equal(aiOverview.accountBalances.digitalWallet, 31);
+  assert.equal(aiOverview.accountBalances.creditCardOutstanding, 0);
+  assert.equal(aiOverview.accountBalances.hasNegativeAccountBalances, false);
+
+  const pdfBlob = await generateXOSReportPDF(
+    {
+      settings: { ...DEFAULT_USER_SETTINGS, currency: 'USD', dateFormat: 'YYYY-MM-DD' },
+      incomes: [cashIncome1, walletFunding],
+      expenses: [cashExpenses, movedTenCash, bookWallet],
+      attendance: [],
+      salaryPayouts: [],
+      savingsGoals,
+      savingsTransactions: savingsTx,
+      goals: [],
+      accountTransfers: []
+    },
+    { datePreset: 'all' }
+  );
+  const pdfText = new TextDecoder('latin1').decode(new Uint8Array(await pdfBlob.arrayBuffer()));
+  assert.ok(pdfText.includes('$2,080'), 'PDF must show Cash balance $2,080');
+  assert.ok(pdfText.includes('$31'), 'PDF must show Digital Wallet balance $31');
+  assert.ok(pdfText.includes('Available Money: $111'), 'PDF must show Available Money: $111');
+  assert.ok(pdfText.includes('Credit Card Due: $0'), 'PDF must show Credit Card Due: $0');
+
+  repository.clearAllData();
+});
+
+

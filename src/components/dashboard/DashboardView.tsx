@@ -890,8 +890,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <p className="font-semibold text-[#713f12]">Historical Ledger Deficit Detected</p>
                 <p className="leading-relaxed">
                   Historical transactions exceed recorded inflows in {deficits.join(', ')}. Negative balances are
-                  shown as {formatCurrency(0, data.settings.currency)} and excluded from spendable funds without
-                  modifying historical records.
+                  shown as {formatCurrency(0, data.settings.currency)} without modifying historical records. Because
+                  the {formatCurrency(globalTotals.accountBalances.accountDeficits.total, data.settings.currency)}{' '}
+                  deficit is clamped to {formatCurrency(0, data.settings.currency)} rather than deducted from positive
+                  accounts, Available Money is higher than Income minus Total Outflow by that amount.
+                  {globalTotals.currentSavingsBalance > 0
+                    ? ' Cash, Bank, and Digital Wallet show pre-reserve balances before deducting Savings Reserves.'
+                    : ''}
                 </p>
                 {missingItems.length > 0 && (
                   <p className="leading-relaxed font-medium text-[#713f12]">
